@@ -93,6 +93,7 @@
       "SCENGEN_UNIVERSAL_PROPERTIES": "0-0",
       "SECTIONS": "#{sections}#",
       "MAXSPEEDNONEGO": 20,
+      "FACTORED_CROSSING_CHECKS": true,
       "MINSTARTSPEEDNONEGO_UCD": 10,
       "MAXSTARTSPEEDNONEGO_UCD": 15,
       "UCD_CONFIG_PRIOS": "_config_vehlen=9_vehwidth=9;_config_vehlen=8_vehwidth=9;_config_vehlen=7_vehwidth=9;_config_vehlen=6_vehwidth=9;_config_vehlen=9_vehwidth=8;_config_vehlen=8_vehwidth=8;_config_vehlen=7_vehwidth=8;_config_vehlen=6_vehwidth=8;_config_vehlen=9_vehwidth=7;_config_vehlen=8_vehwidth=7;_config_vehlen=7_vehwidth=7;_config_vehlen=6_vehwidth=7;_config_vehlen=9_vehwidth=6;_config_vehlen=8_vehwidth=6;_config_vehlen=7_vehwidth=6;_config_vehlen=6_vehwidth=6;",

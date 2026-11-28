@@ -72,6 +72,7 @@
 @{UCD}@*******.defaultValue[false]
 @{UCD_EXP_NUM}@*******.defaultValue[-1]
 @{UCD_TASK7_COMPACT}@*******.defaultValue[false]
+@{FACTORED_CROSSING_CHECKS}@*******.defaultValue[false]
 @{NONEGOS}@*******.defaultValue[5]
 @{LEFTLC}@*******.defaultValue[true]
 @{RIGHTLC}@*******.defaultValue[false]

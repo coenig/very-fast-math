@@ -355,8 +355,8 @@ TEST(SmvTemplateTests, Task11ConnectorOverspeedCanOnlyRecover) {
     EXPECT_EQ(model.find("next(veh___609___.is_traversing_from_sec_0_to_sec_1) = 1 -> veh___609___.lane_single;"), std::string::npos);
 }
 
-TEST(SmvTemplateTests, PerpendicularCrossingUsesVehicleBoxExtents) {
-    const auto model = expandCompactUcdTemplate(R"(
+static std::string expandCrossingTemplate(const std::string& settings = "") {
+    return expandCompactUcdTemplate(R"(
 @{@SECTIONS=4; @NONEGOS=2; @MODEL_INTERSECTION_GEOMETRY=true; @UCD_TASK7_COMPACT=false; @UCD_EXP_NUM=11;
   @VEHICLE_LENGTH=5; @VEHICLE_WIDTH=200; @CROSSING_SAFETY_MARGIN=20;}@***********.eval.nil
 @{@(0)@@(1)@@(2)@@(3)@}@***********.stringToHeap[FIXED_SECTION_IDs].nil
@@ -365,11 +365,30 @@ TEST(SmvTemplateTests, PerpendicularCrossingUsesVehicleBoxExtents) {
 @{@(0)@@(0)@@(90)@@(90)@}@***********.stringToHeap[FIXED_SECTION_ANGLEs].nil
 @{@(100)@@(100)@@(100)@@(100)@}@***********.stringToHeap[FIXED_SECTION_LENGTHs].nil
 @{@(@(0)@@(@(1)@)@)@@(@(1)@@(@(-1)@)@)@@(@(2)@@(@(3)@)@)@@(@(3)@@(@(-1)@)@)@}@***********.stringToHeap[FIXED_SECTION_CONNECTORS].nil
-)");
+)" + settings);
+}
+
+TEST(SmvTemplateTests, PerpendicularCrossingUsesVehicleBoxExtents) {
+    const auto model = expandCrossingTemplate();
     ASSERT_EQ(model.find("@{"), std::string::npos);
     ASSERT_NE(model.find("station_on_straight_route_0_to_1"), std::string::npos);
     EXPECT_NE(model.find("abs(veh___609___.station_on_straight_route_0_to_1 - -14) < 14"), std::string::npos);
     EXPECT_EQ(model.find("Swept OBB check"), std::string::npos);
+}
+
+TEST(SmvTemplateTests, FactoredCrossingPreservesPairsAndLegacySwitch) {
+    const std::string settings = "@{@NONEGOS=8; @NUMLANES=3; @LATERAL_LC_GRANULARITY=0;}@***********.eval.nil";
+    const auto legacy = expandCrossingTemplate(settings);
+    const auto factored = expandCrossingTemplate(settings + "@{@FACTORED_CROSSING_CHECKS=true;}@***********.eval.nil");
+    ASSERT_EQ(factored.find("@{"), std::string::npos);
+    ASSERT_EQ(factored.find("#error"), std::string::npos);
+    EXPECT_EQ(legacy.find("_lane_0_first :="), std::string::npos);
+    EXPECT_NE(legacy.find("veh_0_on_0_to_1_and_veh_0_on_2_to_3_lanes_"), std::string::npos);
+    EXPECT_EQ(factored.find("_lanes_0_overlapping"), std::string::npos);
+    EXPECT_NE(factored.find("veh_0_on_0_to_1_and_veh_0_on_2_to_3_overlapping := FALSE"), std::string::npos);
+    EXPECT_NE(factored.find("INVAR cnt = 0 | !veh_7_on_0_to_1_and_veh_7_on_2_to_3_overlapping;"), std::string::npos);
+    EXPECT_NE(factored.find("veh_0_crossing_0_1_2_3_lane_0_first"), std::string::npos);
+    EXPECT_LT(factored.size(), legacy.size());
 }
 
 TEST(SmvTemplateTests, AllVehiclesHavePositionUpdates) {
