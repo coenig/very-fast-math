@@ -685,7 +685,8 @@ for run_id, seedo in scheduler:
         "scaling": 3,
         "real_time_rendering": False,
         "offscreen_rendering": args.headless,
-        "show_trajectories": False
+        "show_trajectories": False,
+        "duration": (args.steps_per_run + 1) / POLICY_FREQUENCY
     })
 
     # Monkey-patch WorldSurface/RoadGraphics for morty's multi-car camera and the
