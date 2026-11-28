@@ -100,7 +100,7 @@
       "UCD_EXP_NUM": 11,
       "UCD_MC_SELECTION": "priority",
       "UCD_START_SEED": 0,
-      "UCD_STEPS_PER_RUN": 55,
+      "UCD_STEPS_PER_RUN": 550,
       "UCD_HEADING_ADAPTATION": -0.5,
       "UCD_ALLOW_BLIND_STEPS": 0,
       "UCD_ALLOW_CRASHED_STEPS": 0,

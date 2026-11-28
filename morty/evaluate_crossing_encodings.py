@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
+import tempfile
 import time
 
 from .evaluate_smv_encodings import pin_trace, read_trace
@@ -74,7 +75,9 @@ def verify(original, factored):
         terms = set()
         for alternative in expression.strip().split('|')[1:]:
             first, second = alternative.strip().removeprefix('(').removesuffix(')').split('&')
-            terms.add(atoms(definitions[first.strip()] + ' & ' + definitions[second.strip()]))
+            first_expression, second_expression = definitions[first.strip()], definitions[second.strip()]
+            if first_expression.strip() != 'FALSE' and second_expression.strip() != 'FALSE':
+                terms.add(atoms(first_expression + ' & ' + second_expression))
         if terms:
             actual[match.groups()] = terms
     if not expected or actual != expected:
@@ -119,6 +122,7 @@ def self_test():
                   FIXED_SECTION_SOURCE_Ys='@(0)@@(0)@@(-100)@@(10)@')
     original, factored = generate(config, False), generate(config, True)
     print('CHECK filtered_lane_cases', verify(original, factored), flush=True)
+    print('CHECK filtered_lane_native_miter', verify_native_relation(original, factored, 4), flush=True)
     config.update(FIXED_SECTION_SOURCE_Xs='@(0)@@(130)@@(0)@@(130)@',
                   FIXED_SECTION_SOURCE_Ys='@(0)@@(0)@@(-115)@@(15)@',
                   FIXED_SECTION_ANGLEs='@(0)@@(0)@@(45)@@(45)@')
@@ -126,6 +130,43 @@ def self_test():
     if ''.join(original.split()) != ''.join(factored.split()):
         raise AssertionError('Oblique crossing did not retain the legacy encoding')
     print('CHECK oblique_fallback', len(original), flush=True)
+
+
+def verify_native_relation(original, factored, max_lane):
+    references = {}
+    candidates = {}
+    definitions = []
+    for name, expression in DEFINITION.findall(original):
+        match = PAIR.fullmatch(name)
+        if match:
+            references.setdefault(match.groups(), []).append('reference_' + name)
+            definitions.append(f'DEFINE reference_{name} := {expression};')
+    for name, expression in DEFINITION.findall(factored):
+        definitions.append(f'DEFINE {name} := {expression};')
+        match = PAIR.fullmatch(name)
+        if match:
+            candidates.setdefault(match.groups(), []).append(name)
+    variables = sorted(set(re.findall(
+        r'veh___6\d+9___\.(?:on_straight_route_\d+_to_\d+|station_on_straight_route_\d+_to_\d+|on_normalized_lane)',
+        '\n'.join(definitions))))
+    declarations = []
+    for variable in variables:
+        kind = ('boolean' if '.on_straight_route_' in variable else
+                f'0..{max_lane}' if variable.endswith('.on_normalized_lane') else 'integer')
+        declarations.append(f'{variable} : {kind};')
+    properties = [f'(({" | ".join(names)}) <-> ({" | ".join(candidates.get(pair, ["FALSE"]))}))'
+                  for pair, names in references.items()]
+    if not properties or candidates.keys() - references.keys():
+        raise AssertionError('Unexpected pair coverage in native miter')
+    with tempfile.TemporaryDirectory(prefix='vfm-crossing-miter-') as temporary:
+        package = Path(temporary)
+        (package / 'main.smv').write_text('MODULE main\nVAR\n' + '\n'.join(declarations)
+                                         + '\n' + '\n'.join(definitions)
+                                         + '\nINVARSPEC ' + ' & '.join(properties) + ';\n')
+        result = solve(package, 1, 30, package / 'solver.log')
+        if result['outcome'] != 'bounded_unsat':
+            raise AssertionError(f'Native collision relation miter failed: {result}')
+        return result
 
 
 def solve(package, bound, timeout, output, pool=None):

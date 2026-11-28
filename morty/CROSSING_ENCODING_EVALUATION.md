@@ -2,15 +2,19 @@
 
 Date: 2026-11-28. Linux, bundled nuXmv, existing Release native library.
 
-## Current Blocker
+## Status
 
-This prototype is **not ready to enable**. The additional omitted-lane-combination
-fixture fails: an aggregate pair predicate references a shared predicate that was
-not emitted. Three local template repair attempts have not resolved the staged
-macro evaluation issue. `FACTORED_CROSSING_CHECKS` remains off by default, and the
-active configuration is unchanged. Resolve this failure before further adoption
-testing. The timing results below apply only to the successfully checked fixtures,
-where all 25 lane combinations are eligible.
+The omitted-lane-combination blocker was resolved on 2026-11-28. Eligibility was
+previously decided at predicate emission and read again during aggregate expansion;
+the second lookup could include references to predicates that had not been emitted.
+The original geometry decision now emits either real predicates or literal `FALSE`
+predicates. The aggregate references all lane combinations without another eligibility
+lookup. This preserves excluded cases as false and guarantees references exist.
+
+The option still defaults to `false`. The repair does not modify active or master
+configurations. Earlier all-lane benchmark encodings were checked against the repaired
+generator and match apart from whitespace, so the recorded results remain applicable.
+Closed-loop adoption checks remain necessary as described below.
 
 ## Implementation
 
@@ -20,9 +24,10 @@ the existing perpendicular test (`sin(angle difference)^2 > 0.999`). Oblique
 crossings retain the original encoding. No task number or permanent vehicle-route
 assignment is required.
 
-For each eligible lane combination, the generator shares the two individual
+For each lane combination, the generator shares the two individual
 vehicle crossing-zone predicates across ordered vehicle pairs. Each pair then
-has one collision predicate combining the eligible lane alternatives. All ordered
+has one collision predicate combining the lane alternatives. Excluded combinations
+have literal `FALSE` predicates. All ordered
 pairs, including self-pairs, remain. The existing lane-combination eligibility,
 scaled station constants, strict inequalities and `cnt = 0` exemption are unchanged.
 
@@ -37,14 +42,17 @@ No active or master configuration was modified.
 
 ## Validation
 
-- Native regressions pass for the original vehicle-box extents and the opt-in
-  branch, including retention of all pairs and the legacy switch.
+- Three native regressions pass for the original vehicle-box extents, the opt-in
+  branch and excluded lane cases, including retention of all pairs and the legacy switch.
 - The evaluator reconstructs every conjunction in the factored Boolean DAG and
   compares it with the original conjunctions, grouped by ordered pair. It also
   checks that every collision definition has the original invariant guard.
-- Passing native-generated fixtures cover two/eight/three cars, two/three lanes
-  and varied scaling. The omitted-lane fixture currently fails; the following
-  oblique-fallback check has not yet run to completion.
+- Passing native-generated fixtures cover two/eight/three cars, two/three lanes,
+  varied scaling, omitted lane combinations and the unchanged oblique fallback.
+- An independent nuXmv combinational miter checks each ordered pair in the filtered
+  fixture over arbitrary integer stations, independent route flags and all legal
+  lane positions. It finds no collision-relation difference. This is a local
+  collision-encoding check, not a whole-driving-model equivalence proof.
 - All timed solves agree on bounded feasibility and first witness depth.
 - Both successful persistent-query fixtures pass bidirectional projected witness
   replay in fresh nuXmv processes, covering positions, velocities, lanes and
@@ -105,7 +113,7 @@ model text remain unchanged. Input packages and the active configuration are not
 written. Unsupported layouts, solver errors, mismatched outcomes/depths and
 timeouts fail the evaluation rather than counting as successful comparisons.
 
-After the blocker is resolved, to try the encoding, add `"FACTORED_CROSSING_CHECKS": true` under
+To try the encoding, add `"FACTORED_CROSSING_CHECKS": true` under
 `#TEMPLATE` and regenerate models. Setting it to `false` and regenerating restores
 the original encoding. No native rebuild is needed for this template-only change.
 

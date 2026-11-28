@@ -391,6 +391,18 @@ TEST(SmvTemplateTests, FactoredCrossingPreservesPairsAndLegacySwitch) {
     EXPECT_LT(factored.size(), legacy.size());
 }
 
+TEST(SmvTemplateTests, FactoredCrossingDefinesExcludedLaneCasesAsFalse) {
+    const auto model = expandCrossingTemplate(
+        "@{@NONEGOS=2; @NUMLANES=3; @LATERAL_LC_GRANULARITY=0;"
+        " @FACTORED_CROSSING_CHECKS=true;}@***********.eval.nil");
+    ASSERT_EQ(model.find("@{"), std::string::npos);
+    ASSERT_EQ(model.find("#error"), std::string::npos);
+    EXPECT_NE(model.find("DEFINE veh_0_crossing_0_1_2_3_lane_0_first := FALSE;"), std::string::npos);
+    EXPECT_NE(model.find("DEFINE veh_1_crossing_0_1_2_3_lane_0_second := FALSE;"), std::string::npos);
+    EXPECT_NE(model.find("veh_0_crossing_0_1_2_3_lane_1_first :=\n"), std::string::npos);
+    EXPECT_NE(model.find("| (veh_0_crossing_0_1_2_3_lane_0_first & veh_1_crossing_0_1_2_3_lane_0_second)"), std::string::npos);
+}
+
 TEST(SmvTemplateTests, AllVehiclesHavePositionUpdates) {
     for (const bool compact : {false, true}) {
         SCOPED_TRACE(compact ? "compact" : "legacy");
