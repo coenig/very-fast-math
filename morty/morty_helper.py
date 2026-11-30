@@ -1079,6 +1079,54 @@ def get_background_content_world_rect(image, world_ref_x_m, world_ref_y_m, num_l
     return x_min, y_min, x_max - x_min, y_max - y_min
 
 
+class SimulationWindowClosed(SystemExit):
+    pass
+
+
+def install_window_close_handler():
+    """Exit cleanly (running atexit hooks) when the window gets a quit event.
+
+    highway-env would call env.close() and then crash in render() on the dropped viewer.
+    SDL also posts a quit event when the Wayland connection is lost.
+    """
+    import pygame
+    from highway_env.envs.common.graphics import EnvViewer
+
+    original_handle_events = EnvViewer.handle_events
+
+    def handle_events(self):
+        if pygame.event.peek(pygame.QUIT):
+            pygame.display.quit()
+            raise SimulationWindowClosed("Simulation window closed (by the user or a lost display connection).")
+        original_handle_events(self)
+
+    EnvViewer.handle_events = handle_events
+
+
+_x11_io_error_hook = None
+
+
+def install_x11_io_error_hook(callback):
+    """Run callback before Xlib terminates the process (bypassing atexit) on a lost X server connection."""
+    global _x11_io_error_hook
+    library = ctypes.util.find_library('X11')
+    if _x11_io_error_hook is not None or library is None:
+        return
+    xlib = CDLL(library)
+    xlib.XSetIOErrorHandler.restype = ctypes.c_void_p
+    xlib.XSetIOErrorHandler.argtypes = [ctypes.c_void_p]
+    handler_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+    previous = None
+
+    def on_io_error(display):
+        callback()
+        return previous(display) if previous else 0
+
+    _x11_io_error_hook = handler_type(on_io_error)
+    address = xlib.XSetIOErrorHandler(ctypes.cast(_x11_io_error_hook, ctypes.c_void_p))
+    previous = handler_type(address) if address else None
+
+
 def install_vehicle_graphics_patches(args, viz_state):
     """Patch highway-env's VehicleGraphics for morty's rendering.
 

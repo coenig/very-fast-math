@@ -34,7 +34,30 @@ def _update_recorded_cycle_frame(env):
     if frame is not None:
         frames[-1] = frame
 
+
+_active_recording = None  # (RecordVideo env, video folder, video name prefix) of the current run.
+
+
+def _save_interrupted_recording():
+    global _active_recording
+    if _active_recording is None:
+        return
+    env, folder, prefix = _active_recording
+    _active_recording = None
+    if not getattr(env, 'recording', False):
+        return
+    print("Run interrupted; saving the video recorded so far...", flush=True)
+    try:
+        _stop_recording(env)
+        for video_file in glob.glob(f"{folder}/{prefix}[-.]*"):
+            name = os.path.basename(video_file).replace(prefix, f"{prefix}_interrupted", 1)
+            os.rename(video_file, os.path.join(folder, name))
+        print(f"Saved {folder}/{prefix}_interrupted*", flush=True)
+    except Exception as error:
+        print(f"Could not save the interrupted video: {error}", flush=True)
+
 import os
+import sys
 import shutil
 import argparse
 import numpy as np
@@ -53,6 +76,7 @@ from .morty_helper import (
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
     recycle_junction_vehicles, reset_world_surface_camera,
+    install_window_close_handler, install_x11_io_error_hook,
 )
 from .persistent_solver import PersistentSolverPool
 import platform
@@ -156,6 +180,16 @@ if args.press:
 viz_state = VizState()
 if not args.live or args.force_head or args.force_snapshots:
     install_vehicle_graphics_patches(args, viz_state)
+if not args.headless:
+    install_window_close_handler()
+if args.record_video:
+    import atexit
+    import signal
+    atexit.register(_save_interrupted_recording)
+    install_x11_io_error_hook(_save_interrupted_recording)
+    for _signal_name in ('SIGTERM', 'SIGHUP'):
+        if hasattr(signal, _signal_name):
+            signal.signal(getattr(signal, _signal_name), lambda signum, frame: sys.exit(128 + signum))
 
 def show_sim_status(text, mc_running=False):
     if not args.headless:
@@ -801,6 +835,7 @@ for run_id, seedo in scheduler:
         env.unwrapped.set_record_video_wrapper(env)
         # env.unwrapped.update_metadata(video_real_time_ratio=1)
         _start_recording(env, f"vid_{run_id}")
+        _active_recording = (env, f"{generated_path_prefix}/videos", f"vid_{run_id}")
         try:
             import highway_env as _he
             _he._display_env = env
