@@ -1174,13 +1174,87 @@ class LiveModeTests(unittest.TestCase):
         vehicle = SimpleNamespace(position=[0, 0], speed=10)
         surface = Mock()
         surface.is_visible.return_value = False
-        with patch.object(VehicleGraphics, 'display', classmethod(lambda *args, **kwargs: None)):
+        native_display = Mock()
+        with patch.object(VehicleGraphics, 'display', classmethod(native_display)):
             with patch.object(VehicleGraphics, 'get_color'):
                 helper.install_vehicle_graphics_patches(args, state)
                 for position in range(5):
                     vehicle.position[0] = position
                     VehicleGraphics.display(vehicle, surface)
         self.assertEqual(state.trajectories, {})
+        self.assertEqual(native_display.call_count, 5)
+
+    def test_car_images_are_opt_in_and_keep_vehicle_status(self):
+        import numpy as np
+        import pygame
+        from highway_env.road.graphics import WorldSurface
+        from highway_env.vehicle.graphics import VehicleGraphics
+        from highway_env.vehicle.kinematics import Vehicle
+
+        self.assertFalse(self.parse_driver_options().car_images)
+        args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
+        state = helper.VizState()
+        vehicle = Vehicle(None, [12, 8])
+        vehicle.road = SimpleNamespace(vehicles=[vehicle])
+        vehicle.color = (100, 100, 255)
+        with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
+            pygame.init()
+            try:
+                surface = WorldSurface((240, 160), 0, pygame.Surface((240, 160)))
+                surface.scaling = 10
+                surface.fill((30, 40, 50))
+                with patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
+                     patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']), \
+                     patch.object(pygame.image, 'load', wraps=pygame.image.load) as load, \
+                     patch.object(pygame.transform, 'smoothscale', wraps=pygame.transform.smoothscale) as scale, \
+                     patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    self.assertEqual(surface.get_at((93, 80))[:3], vehicle.color)
+                    self.assertEqual(surface.get_at((96, 71))[:3], (30, 40, 50))
+                    vehicle.crashed = True
+                    vehicle.heading = np.pi / 2
+                    VehicleGraphics.display(vehicle, surface, transparent=True, offscreen=True)
+                    self.assertEqual(load.call_count, 1)
+                    self.assertEqual(scale.call_count, 1)
+                    image = rotate.call_args.args[1]
+                    self.assertEqual(image.get_size(), (54, 24))
+                    self.assertEqual(image.get_at((0, 0))[:3], VehicleGraphics.RED)
+                    self.assertEqual(image.get_alpha(), 30)
+                    self.assertAlmostEqual(rotate.call_args.args[3], -90)
+                    vehicle.position[:] = [1000, 1000]
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    self.assertEqual(rotate.call_count, 2)
+            finally:
+                pygame.quit()
+
+    def test_car_images_render_in_highway_env_offscreen(self):
+        import gymnasium
+        import numpy as np
+        import pygame
+        from highway_env.vehicle.graphics import VehicleGraphics
+
+        config = {'controlled_vehicles': 1, 'vehicles_count': 0, 'lanes_count': 2,
+                  'screen_width': 400, 'screen_height': 160, 'offscreen_rendering': True}
+        args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
+        with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}), \
+             patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
+             patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']):
+            env = gymnasium.make('highway-v0', render_mode='rgb_array', config=config)
+            try:
+                env.reset(seed=1)
+                env.render()
+                env.unwrapped.viewer.enabled = True
+                boxes = env.render()
+                helper.install_vehicle_graphics_patches(args, helper.VizState())
+                cars = env.render()
+                self.assertEqual(boxes.shape, cars.shape)
+                self.assertTrue(np.any(boxes != cars))
+                self.assertTrue(np.any((cars[:, :, 0] > 180) & (cars[:, :, 1] < 60)
+                                       & (cars[:, :, 2] < 80)))
+            finally:
+                env.close()
+                pygame.quit()
 
     def test_live_viewer_draws_once_per_step_without_changing_physics(self):
         import gymnasium
