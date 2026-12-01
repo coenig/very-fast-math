@@ -1353,6 +1353,97 @@ class LiveModeTests(unittest.TestCase):
             finally:
                 pygame.quit()
 
+    def test_car_images_match_planned_position_palette(self):
+        from itertools import product
+        import pygame
+        from highway_env.road.graphics import WorldSurface
+        from highway_env.vehicle.graphics import VehicleGraphics
+        from highway_env.vehicle.kinematics import Vehicle
+
+        args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
+        state = helper.VizState()
+        self.assertEqual(len(helper.PLANNED_POSITION_COLORS), 8)
+        self.assertEqual(set(helper.PLANNED_POSITION_COLORS), set(product((0, 255), repeat=3)))
+        vehicles = [Vehicle(None, [12, 8]) for _ in range(9)]
+        road = SimpleNamespace(vehicles=vehicles)
+        state.car_colors = {id(vehicle): helper.PLANNED_POSITION_COLORS[index % len(helper.PLANNED_POSITION_COLORS)]
+                            for index, vehicle in enumerate(vehicles)}
+        for vehicle in vehicles:
+            vehicle.road = road
+        with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
+            pygame.init()
+            try:
+                surface = WorldSurface((240, 160), 0, pygame.Surface((240, 160)))
+                surface.scaling = 10
+                source = pygame.Surface((100, 40))
+                source.fill((220, 30, 30))
+                pygame.draw.rect(source, (100, 100, 100), (40, 14, 20, 12))
+                with patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
+                     patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']), \
+                     patch.object(pygame.image, 'load', return_value=source) as load, \
+                     patch.object(pygame.transform, 'smoothscale', wraps=pygame.transform.smoothscale) as scale, \
+                     patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    for index, vehicle in enumerate(vehicles):
+                        VehicleGraphics.display(vehicle, surface, offscreen=True)
+                        image = rotate.call_args.args[1]
+                        paint = image.get_at((20, 20))
+                        expected = helper.PLANNED_POSITION_COLORS[index % len(helper.PLANNED_POSITION_COLORS)]
+                        for channel, component in enumerate(expected):
+                            if component:
+                                self.assertGreater(paint[channel], 180)
+                            else:
+                                self.assertLess(paint[channel], 50)
+                        window = image.get_at((37, 21))
+                        self.assertLess(max(window[:3]) - min(window[:3]), 3)
+                    self.assertEqual(load.call_count, 1)
+                    self.assertEqual(scale.call_count, 8)
+            finally:
+                pygame.quit()
+
+    def test_car_colors_follow_controlled_vehicle_order_each_run(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        assignment = next(node for node in ast.walk(module) if isinstance(node, ast.Assign)
+                          and any(ast.unparse(target) == 'viz_state.car_colors' for target in node.targets))
+        code = compile(ast.Module(body=[assignment], type_ignores=[]), '<car colors>', 'exec')
+        state = helper.VizState()
+        for count in (8, 3):
+            vehicles = [object() for _ in range(count)]
+            env = SimpleNamespace(unwrapped=SimpleNamespace(controlled_vehicles=vehicles))
+            exec(code, {'env': env, 'viz_state': state, 'PLANNED_POSITION_COLORS': helper.PLANNED_POSITION_COLORS})
+            self.assertEqual(state.car_colors, {
+                id(vehicle): helper.PLANNED_POSITION_COLORS[index % len(helper.PLANNED_POSITION_COLORS)]
+                for index, vehicle in enumerate(vehicles)
+            })
+
+    def test_real_car_image_tints_follow_palette(self):
+        import pygame
+        from highway_env.road.graphics import WorldSurface
+        from highway_env.vehicle.graphics import VehicleGraphics
+        from highway_env.vehicle.kinematics import Vehicle
+
+        args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
+        state = helper.VizState()
+        vehicle = Vehicle(None, [12, 8])
+        vehicle.road = SimpleNamespace(vehicles=[vehicle])
+        with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
+            pygame.init()
+            try:
+                surface = WorldSurface((240, 160), 0, pygame.Surface((240, 160)))
+                surface.scaling = 10
+                with patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
+                     patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']), \
+                     patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    for index in range(3):
+                        state.car_colors[id(vehicle)] = helper.PLANNED_POSITION_COLORS[index]
+                        VehicleGraphics.display(vehicle, surface, offscreen=True)
+                        paint = rotate.call_args.args[1].get_at((38, 21))
+                        self.assertGreater(paint[index], 180)
+                        self.assertLess(max(paint[channel] for channel in range(3) if channel != index), 80)
+            finally:
+                pygame.quit()
+
     def test_car_images_render_in_highway_env_offscreen(self):
         import gymnasium
         import numpy as np

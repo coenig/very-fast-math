@@ -70,7 +70,7 @@ from .morty_helper import (
     ensure_empty_file, min_max_curr, dpoint_following_angle,
     maxDifferenceArray, inverseSortingArray, _latest_nuxmv_runtime_seconds,
     _hash_file, _snapshot_configs, _save_configs_to_archive, archive, morty_script_context,
-    VizState, install_vehicle_graphics_patches, install_world_surface_patches,
+    VizState, PLANNED_POSITION_COLORS, install_vehicle_graphics_patches, install_world_surface_patches,
     RunScheduler, MCConfigSelector, load_run_settings, snapshot_mc_results_offsets, run_reached_threshold, discard_run,
     clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound,
     save_simulation_snapshot,
@@ -769,6 +769,8 @@ for run_id, seedo in scheduler:
         egos_backward[i] = -1
         
     env.reset(seed=seedo)
+    viz_state.car_colors = {id(vehicle): PLANNED_POSITION_COLORS[index % len(PLANNED_POSITION_COLORS)]
+                            for index, vehicle in enumerate(env.unwrapped.controlled_vehicles)}
 
     # Calculate valid y range for initialization (same as used in pure pursuit later)
     LANE_WIDTH_HE = 4.0  # highway-env lane width in meters
@@ -1144,7 +1146,6 @@ for run_id, seedo in scheduler:
         positions = [[els.split(',') for els in line.split(';')] for line in res_pos_str.split('\n')]
         positions = clean_and_convert_to_float(positions)
         
-        POS_COLOR = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (255, 0, 255), (0, 255, 255)]
 
         viz_state.pos_to_draw.clear()
         coords_for_pp = [(0, 0)] * nonegos
@@ -1215,7 +1216,7 @@ for run_id, seedo in scheduler:
                     
                 coord = (abspos, latpos)
                 if not args.hide_planned_positions:
-                    viz_state.pos_to_draw.append([coord, POS_COLOR[j % len(POS_COLOR)]])                
+                    viz_state.pos_to_draw.append([coord, PLANNED_POSITION_COLORS[j % len(PLANNED_POSITION_COLORS)]])
                 
                 if i <= 5: # second-next point (index 5) used as the pure-pursuit lookahead target for steering.
                     frame_x, frame_y = world_to_frame(egos_frames[j], coord[0], coord[1], lat_center)

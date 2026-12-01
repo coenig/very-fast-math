@@ -783,6 +783,11 @@ def reset_world_surface_camera(env):
         viewer.sim_surface._morty_camera_framing = None
 
 
+PLANNED_POSITION_COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255),
+                           (255, 255, 0), (255, 0, 255), (0, 255, 255),
+                           (0, 0, 0), (255, 255, 255))
+
+
 class VizState:
     """Shared mutable state for the visualization monkey-patches.
 
@@ -794,6 +799,7 @@ class VizState:
     def __init__(self):
         self.trajectories = {}    # vehicle id -> list of [x, y, priority]
         self.pp_targets = {}      # vehicle id -> [x, y] pure-pursuit target
+        self.car_colors = {}      # vehicle id -> planned-position color
         self.selected_cnt = None  # currently active CEX priority (for coloring)
         self.pos_to_draw = []     # list of [coord, color] planned MC positions
         self.status = ""
@@ -1159,6 +1165,7 @@ def install_vehicle_graphics_patches(args, viz_state):
     # before the frame blit/flip done by EnvViewer.display.
     _original_display = VehicleGraphics.display.__func__
     car_image = None
+    colored_car_images = {}
     scaled_car_images = {}
 
     @classmethod
@@ -1242,12 +1249,25 @@ def install_vehicle_graphics_patches(args, viz_state):
                 source.set_colorkey((255, 255, 255))
                 car_image = pygame.Surface(source.get_size(), pygame.SRCALPHA)
                 car_image.blit(source, (0, 0))
+            color = viz_state.car_colors.get(vehicle_id, PLANNED_POSITION_COLORS[0])
+            if color not in colored_car_images:
+                colored = car_image.copy()
+                if color != PLANNED_POSITION_COLORS[0]:
+                    pixels = pygame.surfarray.pixels3d(colored)
+                    original = pixels.copy()
+                    red = original[:, :, 0].astype(np.int16)
+                    mask = (red > original[:, :, 1].astype(np.int16) + 15) & (red > original[:, :, 2].astype(np.int16) + 15)
+                    for channel in range(3):
+                        pixels[:, :, channel][mask] = original[:, :, 0 if color[channel] else 1][mask]
+                    del pixels
+                colored_car_images[color] = colored
             vehicle_size = (max(1, surface.pix(vehicle.LENGTH)), max(1, surface.pix(vehicle.WIDTH)))
             size = (max(1, surface.pix(vehicle.LENGTH * 1.1)), max(1, surface.pix(vehicle.WIDTH * 1.1)))
-            if size not in scaled_car_images:
+            cache_key = (size, color)
+            if cache_key not in scaled_car_images:
                 if len(scaled_car_images) >= 64:
                     scaled_car_images.clear()
-                scaled_car_images[size] = pygame.transform.smoothscale(car_image, size)
+                scaled_car_images[cache_key] = pygame.transform.smoothscale(colored_car_images[color], size)
             tire_length = max(1, surface.pix(1))
             tire_width = max(1, surface.pix(0.3))
             image = pygame.Surface((size[0] + 2 * tire_length, size[1] + 2 * tire_length), pygame.SRCALPHA)
@@ -1258,7 +1278,7 @@ def install_vehicle_graphics_patches(args, viz_state):
             for lateral in (-vehicle_size[1] / 2, vehicle_size[1] / 2):
                 wheel_y = round(image.get_height() / 2 + lateral)
                 image.blit(tire, tire.get_rect(center=(wheel_x, wheel_y)))
-            image.blit(scaled_car_images[size], (tire_length, tire_length))
+            image.blit(scaled_car_images[cache_key], (tire_length, tire_length))
             if transparent:
                 image.set_alpha(30)
             heading = vehicle.heading if abs(vehicle.heading) > 2 * np.pi / 180 else 0
