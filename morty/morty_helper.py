@@ -942,9 +942,12 @@ def install_vehicle_graphics_patches(args, viz_state):
     # Important: Draw trajectories from inside VehicleGraphics.display so lines are rendered
     # before the frame blit/flip done by EnvViewer.display.
     _original_display = VehicleGraphics.display.__func__
+    car_image = None
+    scaled_car_images = {}
 
     @classmethod
     def _patched_display(cls, vehicle, surface, transparent=False, offscreen=False, label=False, draw_roof=False):
+        nonlocal car_image
         try:
             import pygame
 
@@ -1017,7 +1020,26 @@ def install_vehicle_graphics_patches(args, viz_state):
             print(f"Warning: Error drawing trajectories: {e}")
             input("Press Enter to continue..." + str(e))
 
-        _original_display(cls, vehicle, surface, transparent=transparent, offscreen=offscreen, label=False, draw_roof=draw_roof)
+        if args.car_images and surface.is_visible(vehicle.position):
+            if car_image is None:
+                source = pygame.image.load(str(Path(__file__).resolve().parent.parent / 'parking' / 'ego_car.png'))
+                source.set_colorkey((255, 255, 255))
+                car_image = pygame.Surface(source.get_size(), pygame.SRCALPHA)
+                car_image.blit(source, (0, 0))
+            size = (max(1, surface.pix(vehicle.LENGTH)), max(1, surface.pix(vehicle.WIDTH)))
+            if size not in scaled_car_images:
+                if len(scaled_car_images) >= 64:
+                    scaled_car_images.clear()
+                scaled_car_images[size] = pygame.transform.smoothscale(car_image, size)
+            image = pygame.Surface((size[0] + 4, size[1] + 4), pygame.SRCALPHA)
+            pygame.draw.rect(image, cls.get_color(vehicle), image.get_rect(), 2)
+            image.blit(scaled_car_images[size], (2, 2))
+            if transparent:
+                image.set_alpha(30)
+            heading = vehicle.heading if abs(vehicle.heading) > 2 * np.pi / 180 else 0
+            cls.blit_rotate(surface, image, surface.pos2pix(*vehicle.position), np.rad2deg(-heading))
+        elif not args.car_images:
+            _original_display(cls, vehicle, surface, transparent=transparent, offscreen=offscreen, label=False, draw_roof=draw_roof)
 
         try:
             import pygame
