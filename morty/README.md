@@ -87,10 +87,11 @@ as an exception to the headless default:
 python3 -m morty.morty --live --force_head
 ```
 
-Add `--car_images` to use the parking car image for vehicles instead of the default boxes.
+Vehicles use the parking car image by default. Add `--legacy_car_boxes` (alias
+`--legacy-car-boxes`) to use the original box rendering instead.
 Cars use the same repeating color palette as their planned-position points. Vehicle planning
-and crash status colors are not shown in this mode. This option also applies to recorded video
-and snapshots.
+and crash status colors are not shown in image mode. The choice also applies to recorded video
+and snapshots. The former `--car_images` option has been removed.
 
 Use `--vehicle_label_size 24` to set the vehicle ID font size (default: `18`),
 and `--planned_position_marker_size 5` to set the planned-position marker radius

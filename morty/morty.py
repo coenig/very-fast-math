@@ -101,8 +101,8 @@ parser.add_argument('--vehicle_label_size', '--vehicle-label-size', type=int, de
                     help='Vehicle ID font size in pixels (positive integer). Default: 18')
 parser.add_argument('--planned_position_marker_size', '--planned-position-marker-size', type=int, default=3,
                     help='Planned-position marker radius in pixels (positive integer). Default: 3')
-parser.add_argument('--car_images', action='store_true',
-                    help='Render vehicles using the parking car image instead of boxes. Default: False')
+parser.add_argument('--legacy_car_boxes', '--legacy-car-boxes', dest='car_images', action='store_false',
+                    help='Render legacy vehicle boxes instead of the default car images. Default: False')
 parser.add_argument('--detailed_archive', action='store_true',
                     help='Stores detailed archive of the run in a subfolder. Default: False')
 parser.add_argument('--force', action='store_true',

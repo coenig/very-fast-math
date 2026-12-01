@@ -1294,7 +1294,7 @@ class LiveModeTests(unittest.TestCase):
     def test_hidden_trajectories_do_not_collect_drawing_history(self):
         from highway_env.vehicle.graphics import VehicleGraphics
 
-        args = self.parse_driver_options('--live', '--force_head')
+        args = self.parse_driver_options('--live', '--force_head', '--legacy_car_boxes')
         state = helper.VizState()
         vehicle = SimpleNamespace(position=[0, 0], speed=10)
         surface = Mock()
@@ -1334,7 +1334,7 @@ class LiveModeTests(unittest.TestCase):
         try:
             for label_size, marker_size in ((18, 3), (30, 7)):
                 args = self.parse_driver_options(
-                    '--hide_trajectories', '--hide_pure_pursuit',
+                    '--legacy_car_boxes', '--hide_trajectories', '--hide_pure_pursuit',
                     '--vehicle_label_size', str(label_size),
                     '--planned_position_marker_size', str(marker_size))
                 state = helper.VizState()
@@ -1356,15 +1356,19 @@ class LiveModeTests(unittest.TestCase):
         finally:
             pygame.font.quit()
 
-    def test_car_images_are_opt_in_and_have_no_box(self):
+    def test_car_images_are_default_and_have_no_box(self):
         import numpy as np
         import pygame
         from highway_env.road.graphics import WorldSurface
         from highway_env.vehicle.graphics import VehicleGraphics
         from highway_env.vehicle.kinematics import Vehicle
 
-        self.assertFalse(self.parse_driver_options().car_images)
-        args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
+        self.assertTrue(self.parse_driver_options().car_images)
+        for option in ('--legacy_car_boxes', '--legacy-car-boxes'):
+            self.assertFalse(self.parse_driver_options(option).car_images)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.parse_driver_options('--car_images')
+        args = self.parse_driver_options('--hide_trajectories', '--hide_pure_pursuit')
         state = helper.VizState()
         vehicle = Vehicle(None, [12, 8])
         vehicle.road = SimpleNamespace(vehicles=[vehicle])
@@ -1424,7 +1428,7 @@ class LiveModeTests(unittest.TestCase):
         from highway_env.vehicle.graphics import VehicleGraphics
         from highway_env.vehicle.kinematics import Vehicle
 
-        args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
+        args = self.parse_driver_options('--hide_trajectories', '--hide_pure_pursuit')
         vehicle = Vehicle(None, [12, 8])
         vehicle.road = SimpleNamespace(vehicles=[vehicle])
         state = helper.VizState()
@@ -1470,7 +1474,7 @@ class LiveModeTests(unittest.TestCase):
         from highway_env.vehicle.graphics import VehicleGraphics
         from highway_env.vehicle.kinematics import Vehicle
 
-        args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
+        args = self.parse_driver_options('--hide_trajectories', '--hide_pure_pursuit')
         state = helper.VizState()
         self.assertTrue(helper.PLANNED_POSITION_COLORS)
         vehicles = [Vehicle(None, [12, 8]) for _ in range(len(helper.PLANNED_POSITION_COLORS) + 1)]
@@ -1529,7 +1533,7 @@ class LiveModeTests(unittest.TestCase):
         from highway_env.vehicle.graphics import VehicleGraphics
         from highway_env.vehicle.kinematics import Vehicle
 
-        args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
+        args = self.parse_driver_options('--hide_trajectories', '--hide_pure_pursuit')
         state = helper.VizState()
         vehicle = Vehicle(None, [12, 8])
         vehicle.road = SimpleNamespace(vehicles=[vehicle])
@@ -1574,7 +1578,7 @@ class LiveModeTests(unittest.TestCase):
 
         config = {'controlled_vehicles': 1, 'vehicles_count': 0, 'lanes_count': 2,
                   'screen_width': 400, 'screen_height': 160, 'offscreen_rendering': True}
-        args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
+        args = self.parse_driver_options('--hide_trajectories', '--hide_pure_pursuit')
         with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}), \
              patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
              patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']):
