@@ -97,6 +97,10 @@ parser.add_argument('--hide_pure_pursuit', action='store_true',
                     help='Hide live pure-pursuit target dot and line for each vehicle. Default: False')
 parser.add_argument('--hide_planned_positions', action='store_true',
                     help='Hide live planned positions for each vehicle. Default: False')
+parser.add_argument('--vehicle_label_size', '--vehicle-label-size', type=int, default=18,
+                    help='Vehicle ID font size in pixels (positive integer). Default: 18')
+parser.add_argument('--planned_position_marker_size', '--planned-position-marker-size', type=int, default=3,
+                    help='Planned-position marker radius in pixels (positive integer). Default: 3')
 parser.add_argument('--car_images', action='store_true',
                     help='Render vehicles using the parking car image instead of boxes. Default: False')
 parser.add_argument('--detailed_archive', action='store_true',
@@ -122,6 +126,10 @@ args = parser.parse_args()
 
 if args.num_runs < 0:
     parser.error('--num_runs must be a nonnegative integer')
+if args.vehicle_label_size <= 0:
+    parser.error('--vehicle_label_size must be a positive integer')
+if args.planned_position_marker_size <= 0:
+    parser.error('--planned_position_marker_size must be a positive integer')
 try:
     with open('morty/envmodel_config.tpl.json') as config_file:
         d = json.load(config_file)

@@ -1309,6 +1309,53 @@ class LiveModeTests(unittest.TestCase):
         self.assertEqual(state.trajectories, {})
         self.assertEqual(native_display.call_count, 5)
 
+    def test_overlay_size_options(self):
+        defaults = self.parse_driver_options()
+        self.assertEqual(defaults.vehicle_label_size, 18)
+        self.assertEqual(defaults.planned_position_marker_size, 3)
+        for label_option, marker_option in (
+            ('--vehicle_label_size', '--planned_position_marker_size'),
+            ('--vehicle-label-size', '--planned-position-marker-size'),
+        ):
+            args = self.parse_driver_options(label_option, '30', marker_option, '7')
+            self.assertEqual(args.vehicle_label_size, 30)
+            self.assertEqual(args.planned_position_marker_size, 7)
+            for option in (label_option, marker_option):
+                for value in ('0', '-1', '1.5', 'nan', 'invalid'):
+                    with self.subTest(option=option, value=value), \
+                         contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        self.parse_driver_options(option, value)
+
+    def test_overlay_sizes_are_applied_when_drawing(self):
+        import pygame
+        from highway_env.vehicle.graphics import VehicleGraphics
+
+        pygame.font.init()
+        try:
+            for label_size, marker_size in ((18, 3), (30, 7)):
+                args = self.parse_driver_options(
+                    '--hide_trajectories', '--hide_pure_pursuit',
+                    '--vehicle_label_size', str(label_size),
+                    '--planned_position_marker_size', str(marker_size))
+                state = helper.VizState()
+                state.pos_to_draw = [([12, 8], (200, 0, 0))]
+                vehicle = SimpleNamespace(position=[12, 8], speed=0)
+                vehicle.road = SimpleNamespace(vehicles=[vehicle])
+                surface = Mock()
+                surface.is_visible.return_value = True
+                surface.pos2pix.return_value = (100, 80)
+                with patch.object(VehicleGraphics, 'display', classmethod(Mock())), \
+                     patch.object(VehicleGraphics, 'get_color'), \
+                     patch.object(pygame.draw, 'circle') as circle, \
+                     patch.object(pygame.font, 'Font', wraps=pygame.font.Font) as font:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    circle.assert_called_once_with(surface, (200, 0, 0), (100, 80), marker_size)
+                    font.assert_called_once_with(None, label_size)
+                    self.assertEqual(surface.blit.call_args.args[1].midbottom, (100, 77))
+        finally:
+            pygame.font.quit()
+
     def test_car_images_are_opt_in_and_have_no_box(self):
         import numpy as np
         import pygame

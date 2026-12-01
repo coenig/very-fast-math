@@ -92,6 +92,12 @@ Cars use the same repeating color palette as their planned-position points. Vehi
 and crash status colors are not shown in this mode. This option also applies to recorded video
 and snapshots.
 
+Use `--vehicle_label_size 24` to set the vehicle ID font size (default: `18`),
+and `--planned_position_marker_size 5` to set the planned-position marker radius
+(default: `3`). Both accept positive integer pixel sizes and also have hyphenated
+aliases (`--vehicle-label-size`, `--planned-position-marker-size`). They affect
+windows, videos, and snapshots only; hidden overlays remain hidden.
+
 `--force_head` cannot be combined with `--headless`. Plain `--live` remains fully headless. The
 live viewer shows the road, vehicles, and vehicle IDs, updating once per control cycle without a
 frame-rate delay; regular windows also show intermediate simulation frames. Physics stepping is

@@ -1335,7 +1335,7 @@ def install_vehicle_graphics_patches(args, viz_state):
 
             for pos in viz_state.pos_to_draw:
                 pixx = surface.pos2pix(pos[0][0], pos[0][1])
-                pygame.draw.circle(surface, pos[1], pixx, 3)
+                pygame.draw.circle(surface, pos[1], pixx, args.planned_position_marker_size)
 
         except Exception as e:
             raise RuntimeError(f"Error drawing global positions: {e}")
@@ -1345,10 +1345,10 @@ def install_vehicle_graphics_patches(args, viz_state):
         try:
             import pygame
             idx = vehicle.road.vehicles.index(vehicle)
-            font = pygame.font.Font(None, 18)
+            font = pygame.font.Font(None, args.vehicle_label_size)
             text = font.render(str(idx), True, (0, 0, 0), (255, 255, 255))
             position = [*surface.pos2pix(vehicle.position[0], vehicle.position[1])]
-            surface.blit(text, (position[0] - 5, position[1] - 15))
+            surface.blit(text, text.get_rect(midbottom=(position[0], position[1] - 3)))
         except (ValueError, AttributeError):
             pass
     VehicleGraphics.display = _patched_display
