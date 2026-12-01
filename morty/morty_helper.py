@@ -760,13 +760,13 @@ class CameraFramingState:
         return self.bounding_box
 
 
-def set_world_surface_camera(surface, bounding_box):
+def set_world_surface_camera(surface, bounding_box, zoom=1.0):
     """Apply a world-coordinate bounding box to a highway-env WorldSurface."""
     target_width_m = max(1.0, bounding_box["xmax"] - bounding_box["xmin"])
     target_height_m = max(1.0, bounding_box["ymax"] - bounding_box["ymin"])
     scale_x = surface.get_width() / target_width_m
     scale_y = surface.get_height() / target_height_m
-    surface.scaling = min(scale_x, scale_y)
+    surface.scaling = min(scale_x, scale_y) * zoom
     surface.origin = np.array([
         (bounding_box["xmin"] + bounding_box["xmax"]) / 2.0,
         (bounding_box["ymin"] + bounding_box["ymax"]) / 2.0,
@@ -1242,7 +1242,8 @@ def install_vehicle_graphics_patches(args, viz_state):
                 source.set_colorkey((255, 255, 255))
                 car_image = pygame.Surface(source.get_size(), pygame.SRCALPHA)
                 car_image.blit(source, (0, 0))
-            size = (max(1, surface.pix(vehicle.LENGTH)), max(1, surface.pix(vehicle.WIDTH)))
+            vehicle_size = (max(1, surface.pix(vehicle.LENGTH)), max(1, surface.pix(vehicle.WIDTH)))
+            size = (max(1, surface.pix(vehicle.LENGTH * 1.1)), max(1, surface.pix(vehicle.WIDTH * 1.1)))
             if size not in scaled_car_images:
                 if len(scaled_car_images) >= 64:
                     scaled_car_images.clear()
@@ -1253,8 +1254,10 @@ def install_vehicle_graphics_patches(args, viz_state):
             tire = pygame.Surface((tire_length, tire_width), pygame.SRCALPHA)
             tire.fill(cls.BLACK)
             tire = pygame.transform.rotate(tire, np.rad2deg(-vehicle.action.get('steering', 0)))
-            for lateral in (tire_length, tire_length + size[1]):
-                image.blit(tire, tire.get_rect(center=(tire_length + round(size[0] * 0.8), lateral)))
+            wheel_x = round(image.get_width() / 2 + vehicle_size[0] * 0.3)
+            for lateral in (-vehicle_size[1] / 2, vehicle_size[1] / 2):
+                wheel_y = round(image.get_height() / 2 + lateral)
+                image.blit(tire, tire.get_rect(center=(wheel_x, wheel_y)))
             image.blit(scaled_car_images[size], (tire_length, tire_length))
             if transparent:
                 image.set_alpha(30)
@@ -1287,7 +1290,7 @@ def install_vehicle_graphics_patches(args, viz_state):
     VehicleGraphics.display = _patched_display
 
 
-def install_world_surface_patches(bg_image_state, num_lanes, fit_background=False):
+def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None):
     """Patch highway-env's WorldSurface/RoadGraphics for morty's camera + road.
 
     - WorldSurface.move_display_window_to: frame the camera on ALL vehicles
@@ -1311,7 +1314,7 @@ def install_world_surface_patches(bg_image_state, num_lanes, fit_background=Fals
     # the patch to an empty dict and suppressed the background for all later runs.
     _he._morty_bg_state = bg_image_state
     _he._morty_bg_num_lanes = num_lanes
-    _he._morty_bg_fit = fit_background
+    _he._morty_bg_zoom = road_zoom
 
     if not getattr(WorldSurface, "_morty_camera_patched", False):
         _orig_move_display_window_to = WorldSurface.move_display_window_to
@@ -1323,18 +1326,23 @@ def install_world_surface_patches(bg_image_state, num_lanes, fit_background=Fals
                     return _orig_move_display_window_to(self, position)
 
                 framing = getattr(self, "_morty_camera_framing", None)
+                bg_state = getattr(_he, '_morty_bg_state', None)
+                road_zoom = getattr(_he, '_morty_bg_zoom', None)
+                fit = road_zoom is not None and bg_state is not None and bg_state["image"] is not None
                 vehicles = getattr(env_ref.unwrapped, 'road').vehicles
                 if not vehicles:
                     if framing is None or framing.bounding_box is None:
                         return _orig_move_display_window_to(self, position)
-                    set_world_surface_camera(self, framing.hold_current())
+                    set_world_surface_camera(self, framing.hold_current(), road_zoom if fit else 1.0)
                     return
 
-                bg_state = getattr(_he, '_morty_bg_state', None)
-                nlanes = getattr(_he, '_morty_bg_num_lanes', num_lanes)
-                fit = getattr(_he, '_morty_bg_fit', False)
+                if fit != getattr(self, '_morty_camera_using_road_fit', False):
+                    framing = None
+                    self._morty_camera_using_road_fit = fit
 
-                if fit and bg_state is not None and bg_state["image"] is not None:
+                nlanes = getattr(_he, '_morty_bg_num_lanes', num_lanes)
+
+                if fit:
                     image = bg_state["image"]
                     road_x, road_y, road_w, road_h = get_road_world_rect(env_ref)
                     # Cache the (expensive) non-black content scan per image object.
@@ -1360,7 +1368,7 @@ def install_world_surface_patches(bg_image_state, num_lanes, fit_background=Fals
                 if framing is None:
                     framing = CameraFramingState()
                     self._morty_camera_framing = framing
-                set_world_surface_camera(self, framing.update(bbox))
+                set_world_surface_camera(self, framing.update(bbox), road_zoom if fit else 1.0)
             except Exception:
                 _orig_move_display_window_to(self, position)
                 raise

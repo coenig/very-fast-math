@@ -508,6 +508,73 @@ class LiveModeTests(unittest.TestCase):
                 self.assertFalse(args.force_snapshots)
                 self.assertEqual(args.mc_selection, 'all')
 
+    def test_road_zoom_options(self):
+        self.assertIsNone(self.parse_driver_options().zoom_to_roads)
+        for option in ('--fit_roads', '--fit-roads'):
+            self.assertEqual(self.parse_driver_options(option).zoom_to_roads, 1.0)
+        for value in (0.5, 1.0, 2.0):
+            for option in ('--zoom_to_roads', '--zoom-to-roads'):
+                self.assertEqual(self.parse_driver_options(f'{option}={value}').zoom_to_roads, value)
+        for value in ('0', '-1', 'nan', 'inf', '-inf', 'invalid'):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.parse_driver_options(f'--zoom_to_roads={value}')
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.parse_driver_options('--fit_roads', '--zoom_to_roads=2')
+
+    def test_road_zoom_preserves_center_and_scales_fit(self):
+        import numpy as np
+
+        surface = SimpleNamespace(get_width=lambda: 400, get_height=lambda: 200)
+        bounds = {'xmin': 10, 'ymin': 20, 'xmax': 110, 'ymax': 70}
+        for zoom in (0.5, 1.0, 2.0):
+            helper.set_world_surface_camera(surface, bounds, zoom)
+            self.assertAlmostEqual(surface.scaling, 4 * zoom)
+            np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [60, 45])
+
+    def test_road_zoom_applies_only_to_loaded_background(self):
+        import highway_env
+        import numpy as np
+        import pygame
+        from highway_env.road.graphics import RoadGraphics, WorldSurface
+
+        image = pygame.Surface((10, 10))
+        bg_state = {'image': image, 'converted': False}
+        road = SimpleNamespace(vehicles=[object()])
+        env = SimpleNamespace(unwrapped=SimpleNamespace(road=road))
+        scene = {'xmin': 10, 'ymin': 20, 'xmax': 110, 'ymax': 70}
+        with patch.object(WorldSurface, 'move_display_window_to', WorldSurface.move_display_window_to), \
+             patch.object(WorldSurface, '_morty_camera_patched', False, create=True), \
+             patch.object(RoadGraphics, '_morty_bg_patched', True, create=True), \
+             patch.object(highway_env, '_display_env', None, create=True), \
+             patch.object(highway_env, '_morty_bg_state', None, create=True), \
+             patch.object(highway_env, '_morty_bg_num_lanes', None, create=True), \
+             patch.object(highway_env, '_morty_bg_zoom', None, create=True), \
+             patch.object(helper, 'get_road_world_rect', return_value=(0, 0, 100, 50)), \
+             patch.object(helper, 'get_background_content_pixel_bbox', return_value=(0, 0, 10, 10)), \
+             patch.object(helper, 'get_background_content_world_rect', return_value=(0, 0, 100, 50)), \
+             patch.object(helper, 'get_scene_bounding_box', return_value=scene):
+            for zoom in (0.5, 1.0, 2.0):
+                helper.install_world_surface_patches(bg_state, 2, road_zoom=zoom)
+                highway_env._display_env = env
+                surface = WorldSurface((400, 200), 0, pygame.Surface((400, 200)))
+                surface.move_display_window_to([0, 0])
+                self.assertAlmostEqual(surface.scaling, 200 / 110 * zoom)
+                np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [50, 25])
+                road.vehicles = []
+                surface.move_display_window_to([0, 0])
+                self.assertAlmostEqual(surface.scaling, 200 / 110 * zoom)
+                road.vehicles = [object()]
+
+            bg_state['image'] = None
+            surface = WorldSurface((400, 200), 0, pygame.Surface((400, 200)))
+            surface.move_display_window_to([0, 0])
+            self.assertAlmostEqual(surface.scaling, 200 / 110)
+            np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [60, 45])
+            bg_state['image'] = image
+            surface.move_display_window_to([0, 0])
+            self.assertAlmostEqual(surface.scaling, 2 * 200 / 110)
+            np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [50, 25])
+
     def test_selective_planning_is_available_in_both_modes(self):
         for policy in ['adaptive', 'priority']:
             for options in [(), ('--live',), ('--record_video',)]:
@@ -1147,6 +1214,7 @@ class LiveModeTests(unittest.TestCase):
                                      (('--force_head', '--record_video'), 'rgb_array'),
                                      (('--force_snapshots',), 'rgb_array'),
                                      (('--headless', '--force_snapshots'), 'rgb_array'),
+                                     (('--headless', '--zoom_to_roads=2'), 'rgb_array'),
                                      (('--force_head', '--force_snapshots'), 'rgb_array')]:
             with self.subTest(options=options):
                 namespace = {
@@ -1165,6 +1233,9 @@ class LiveModeTests(unittest.TestCase):
                 self.assertEqual(namespace['bg_image_state'] is not None, render_mode is not None)
                 for installer in ['install_vehicle_graphics_patches', 'install_world_surface_patches']:
                     self.assertEqual(namespace[installer].call_count, int(render_mode is not None))
+                if render_mode is not None:
+                    self.assertEqual(namespace['install_world_surface_patches'].call_args.kwargs['road_zoom'],
+                                     namespace['args'].zoom_to_roads)
 
     def test_hidden_trajectories_do_not_collect_drawing_history(self):
         from highway_env.vehicle.graphics import VehicleGraphics
@@ -1210,15 +1281,16 @@ class LiveModeTests(unittest.TestCase):
                      patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
                     helper.install_vehicle_graphics_patches(args, state)
                     VehicleGraphics.display(vehicle, surface, offscreen=True)
-                    self.assertEqual(surface.get_at((93, 80))[:3], (30, 40, 50))
-                    self.assertEqual(surface.get_at((96, 71))[:3], (30, 40, 50))
+                    self.assertEqual(surface.get_at((85, 80))[:3], (30, 40, 50))
+                    self.assertEqual(surface.get_at((93, 68))[:3], (30, 40, 50))
                     vehicle.crashed = True
                     vehicle.heading = np.pi / 2
                     VehicleGraphics.display(vehicle, surface, transparent=True, offscreen=True)
                     self.assertEqual(load.call_count, 1)
                     self.assertEqual(scale.call_count, 1)
+                    self.assertEqual(scale.call_args.args[1], (55, 22))
                     image = rotate.call_args.args[1]
-                    self.assertEqual(image.get_size(), (70, 40))
+                    self.assertEqual(image.get_size(), (75, 42))
                     self.assertEqual(image.get_at((0, 0)).a, 0)
                     self.assertEqual(image.get_alpha(), 30)
                     self.assertAlmostEqual(rotate.call_args.args[3], -90)
@@ -1229,7 +1301,7 @@ class LiveModeTests(unittest.TestCase):
                     VehicleGraphics.display(vehicle, surface, offscreen=True)
                     right = pygame.surfarray.array_alpha(rotate.call_args.args[1])
                     self.assertFalse(np.array_equal(left[:, :10], right[:, :10]))
-                    self.assertFalse(np.array_equal(left[:, 30:], right[:, 30:]))
+                    self.assertFalse(np.array_equal(left[:, 32:], right[:, 32:]))
                     vehicle.position[:] = [1000, 1000]
                     VehicleGraphics.display(vehicle, surface, offscreen=True)
                     self.assertEqual(rotate.call_count, 4)
@@ -1252,10 +1324,12 @@ class LiveModeTests(unittest.TestCase):
                 surface = WorldSurface((240, 160), 0, pygame.Surface((240, 160)))
                 surface.scaling = 10
                 source = pygame.Surface((100, 40))
-                source.fill((220, 30, 30))
+                source.fill((255, 255, 255))
+                pygame.draw.rect(source, (220, 30, 30), (0, 4, 100, 32))
                 with patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
                      patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']), \
                      patch.object(pygame.image, 'load', return_value=source), \
+                     patch.object(pygame.transform, 'rotate', wraps=pygame.transform.rotate) as turn, \
                      patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
                     helper.install_vehicle_graphics_patches(args, helper.VizState())
                     images = []
@@ -1264,13 +1338,18 @@ class LiveModeTests(unittest.TestCase):
                         VehicleGraphics.display(vehicle, surface, offscreen=True)
                         images.append(rotate.call_args.args[1].copy())
                     straight, left, right = images
-                    self.assertEqual(straight.get_at((50, 9))[:3], VehicleGraphics.BLACK)
-                    self.assertEqual(straight.get_at((50, 30))[:3], VehicleGraphics.BLACK)
-                    self.assertEqual(straight.get_at((50, 10))[:3], (220, 30, 30))
-                    self.assertFalse(np.array_equal(pygame.surfarray.array_alpha(left)[:, :10],
-                                                    pygame.surfarray.array_alpha(right)[:, :10]))
-                    self.assertFalse(np.array_equal(pygame.surfarray.array_alpha(left)[:, 30:],
-                                                    pygame.surfarray.array_alpha(right)[:, 30:]))
+                    self.assertEqual(straight.get_at((52, 10))[:3], VehicleGraphics.BLACK)
+                    self.assertEqual(straight.get_at((52, 31))[:3], VehicleGraphics.BLACK)
+                    body_color = straight.get_at((52, 13))
+                    self.assertGreater(body_color.r, 200)
+                    self.assertLess(body_color.g, 40)
+                    for call, steering in zip(turn.call_args_list[::2], (0, 0.6, -0.6)):
+                        self.assertEqual(call.args[0].get_size(), (10, 3))
+                        self.assertAlmostEqual(call.args[1], np.rad2deg(-steering))
+                    self.assertFalse(np.array_equal(pygame.surfarray.array_alpha(left)[:, :11],
+                                                    pygame.surfarray.array_alpha(right)[:, :11]))
+                    self.assertFalse(np.array_equal(pygame.surfarray.array_alpha(left)[:, 31:],
+                                                    pygame.surfarray.array_alpha(right)[:, 31:]))
             finally:
                 pygame.quit()
 

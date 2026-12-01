@@ -19,6 +19,9 @@ and starting seed and use, for example (`--force` deletes existing results, incl
 python3 -m morty.morty --force -n 1 --fit_roads --record_video
 ```
 
+Use `--zoom_to_roads=1` to fit the road background; values above 1 zoom in and values
+between 0 and 1 zoom out around its center. `--fit_roads` remains an alias for 1.
+
 Videos are written under `<generated_path>/videos`. To reproduce a single run, set
 `UCD_START_SEED` to its seed (shown in the status strip and in `results.txt`) and use `-n 1`.
 Selective queries use the live native planning

@@ -96,8 +96,11 @@ parser.add_argument('--hide_pure_pursuit', action='store_true',
                     help='Hide live pure-pursuit target dot and line for each vehicle. Default: False')
 parser.add_argument('--hide_planned_positions', action='store_true',
                     help='Hide live planned positions for each vehicle. Default: False')
-parser.add_argument('--fit_roads', action='store_true',
-                    help='Zoom out to fit the full background.png extent in the HE visualization. Default: False')
+road_zoom = parser.add_mutually_exclusive_group()
+road_zoom.add_argument('--zoom_to_roads', '--zoom-to-roads', type=float, default=None,
+                       help='Fit the road background, multiplied by this positive zoom factor (1 fits, >1 zooms in).')
+road_zoom.add_argument('--fit_roads', '--fit-roads', dest='zoom_to_roads', action='store_const', const=1.0,
+                       help='Fit the road background (equivalent to --zoom_to_roads=1).')
 parser.add_argument('--car_images', action='store_true',
                     help='Render vehicles using the parking car image instead of boxes. Default: False')
 parser.add_argument('--detailed_archive', action='store_true',
@@ -123,6 +126,8 @@ args = parser.parse_args()
 
 if args.num_runs < 0:
     parser.error('--num_runs must be a nonnegative integer')
+if args.zoom_to_roads is not None and (not np.isfinite(args.zoom_to_roads) or args.zoom_to_roads <= 0):
+    parser.error('--zoom_to_roads must be a finite positive number')
 
 try:
     with open('morty/envmodel_config.tpl.json') as config_file:
@@ -733,7 +738,7 @@ for run_id, seedo in scheduler:
         "converted": False,
     }
     if not args.live or args.force_head or args.force_snapshots:
-        install_world_surface_patches(bg_image_state, num_actual_lanes, fit_background=args.fit_roads)
+        install_world_surface_patches(bg_image_state, num_actual_lanes, road_zoom=args.zoom_to_roads)
 
     # Expose the env reference so the patched WorldSurface can access vehicle positions.
     try:
