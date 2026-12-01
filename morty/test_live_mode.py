@@ -521,6 +521,14 @@ class LiveModeTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.parse_driver_options('--fit_roads', '--zoom_to_roads=2')
 
+    def test_camera_padding_options(self):
+        self.assertEqual(self.parse_driver_options().camera_padding, helper.CAMERA_PADDING_M)
+        for value in (0, 2, 2.5):
+            self.assertEqual(self.parse_driver_options(f'--camera_padding={value}').camera_padding, value)
+        for value in ('-1', 'nan', 'inf', '-inf', 'invalid'):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.parse_driver_options(f'--camera_padding={value}')
+
     def test_road_zoom_preserves_center_and_scales_fit(self):
         import numpy as np
 
@@ -549,6 +557,7 @@ class LiveModeTests(unittest.TestCase):
              patch.object(highway_env, '_morty_bg_state', None, create=True), \
              patch.object(highway_env, '_morty_bg_num_lanes', None, create=True), \
              patch.object(highway_env, '_morty_bg_zoom', None, create=True), \
+             patch.object(highway_env, '_morty_camera_padding', None, create=True), \
              patch.object(helper, 'get_road_world_rect', return_value=(0, 0, 100, 50)), \
              patch.object(helper, 'get_background_content_pixel_bbox', return_value=(0, 0, 10, 10)), \
              patch.object(helper, 'get_background_content_world_rect', return_value=(0, 0, 100, 50)), \
@@ -573,6 +582,17 @@ class LiveModeTests(unittest.TestCase):
             bg_state['image'] = image
             surface.move_display_window_to([0, 0])
             self.assertAlmostEqual(surface.scaling, 2 * 200 / 110)
+            np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [50, 25])
+            helper.install_world_surface_patches(bg_state, 2, road_zoom=None, camera_padding=2)
+            highway_env._display_env = env
+            surface.move_display_window_to([0, 0])
+            self.assertAlmostEqual(surface.scaling, 200 / 54)
+            np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [60, 45])
+            self.assertEqual(surface._morty_camera_framing.padding, 2)
+            helper.install_world_surface_patches(bg_state, 2, road_zoom=2, camera_padding=2)
+            highway_env._display_env = env
+            surface.move_display_window_to([0, 0])
+            self.assertAlmostEqual(surface.scaling, 2 * 200 / 54)
             np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [50, 25])
 
     def test_selective_planning_is_available_in_both_modes(self):
@@ -1215,6 +1235,7 @@ class LiveModeTests(unittest.TestCase):
                                      (('--force_snapshots',), 'rgb_array'),
                                      (('--headless', '--force_snapshots'), 'rgb_array'),
                                      (('--headless', '--zoom_to_roads=2'), 'rgb_array'),
+                                     (('--headless', '--camera_padding=2'), 'rgb_array'),
                                      (('--force_head', '--force_snapshots'), 'rgb_array')]:
             with self.subTest(options=options):
                 namespace = {
@@ -1236,6 +1257,8 @@ class LiveModeTests(unittest.TestCase):
                 if render_mode is not None:
                     self.assertEqual(namespace['install_world_surface_patches'].call_args.kwargs['road_zoom'],
                                      namespace['args'].zoom_to_roads)
+                    self.assertEqual(namespace['install_world_surface_patches'].call_args.kwargs['camera_padding'],
+                                     namespace['args'].camera_padding)
 
     def test_hidden_trajectories_do_not_collect_drawing_history(self):
         from highway_env.vehicle.graphics import VehicleGraphics

@@ -1328,7 +1328,7 @@ def install_vehicle_graphics_patches(args, viz_state):
     VehicleGraphics.display = _patched_display
 
 
-def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None):
+def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None, camera_padding=CAMERA_PADDING_M):
     """Patch highway-env's WorldSurface/RoadGraphics for morty's camera + road.
 
     - WorldSurface.move_display_window_to: frame the camera on ALL vehicles
@@ -1353,6 +1353,7 @@ def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None):
     _he._morty_bg_state = bg_image_state
     _he._morty_bg_num_lanes = num_lanes
     _he._morty_bg_zoom = road_zoom
+    _he._morty_camera_padding = camera_padding
 
     if not getattr(WorldSurface, "_morty_camera_patched", False):
         _orig_move_display_window_to = WorldSurface.move_display_window_to
@@ -1403,8 +1404,9 @@ def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None):
                 else:
                     bbox = get_scene_bounding_box(env_ref, range(1000))
 
-                if framing is None:
-                    framing = CameraFramingState()
+                padding = getattr(_he, '_morty_camera_padding', CAMERA_PADDING_M)
+                if framing is None or framing.padding != padding:
+                    framing = CameraFramingState(padding=padding)
                     self._morty_camera_framing = framing
                 set_world_surface_camera(self, framing.update(bbox), road_zoom if fit else 1.0)
             except Exception:

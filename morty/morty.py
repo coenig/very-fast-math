@@ -70,7 +70,7 @@ from .morty_helper import (
     ensure_empty_file, min_max_curr, dpoint_following_angle,
     maxDifferenceArray, inverseSortingArray, _latest_nuxmv_runtime_seconds,
     _hash_file, _snapshot_configs, _save_configs_to_archive, archive, morty_script_context,
-    VizState, PLANNED_POSITION_COLORS, install_vehicle_graphics_patches, install_world_surface_patches,
+    VizState, PLANNED_POSITION_COLORS, CAMERA_PADDING_M, install_vehicle_graphics_patches, install_world_surface_patches,
     RunScheduler, MCConfigSelector, load_run_settings, snapshot_mc_results_offsets, run_reached_threshold, discard_run,
     clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound,
     save_simulation_snapshot,
@@ -101,6 +101,8 @@ road_zoom.add_argument('--zoom_to_roads', '--zoom-to-roads', type=float, default
                        help='Fit the road background, multiplied by this positive zoom factor (1 fits, >1 zooms in).')
 road_zoom.add_argument('--fit_roads', '--fit-roads', dest='zoom_to_roads', action='store_const', const=1.0,
                        help='Fit the road background (equivalent to --zoom_to_roads=1).')
+parser.add_argument('--camera_padding', type=float, default=CAMERA_PADDING_M,
+                    help='Camera padding around the fitted scene in meters. Default: 30')
 parser.add_argument('--car_images', action='store_true',
                     help='Render vehicles using the parking car image instead of boxes. Default: False')
 parser.add_argument('--detailed_archive', action='store_true',
@@ -128,6 +130,8 @@ if args.num_runs < 0:
     parser.error('--num_runs must be a nonnegative integer')
 if args.zoom_to_roads is not None and (not np.isfinite(args.zoom_to_roads) or args.zoom_to_roads <= 0):
     parser.error('--zoom_to_roads must be a finite positive number')
+if not np.isfinite(args.camera_padding) or args.camera_padding < 0:
+    parser.error('--camera_padding must be a finite nonnegative number')
 
 try:
     with open('morty/envmodel_config.tpl.json') as config_file:
@@ -721,8 +725,8 @@ for run_id, seedo in scheduler:
         "controlled_vehicles": nonegos,
         "lanes_count": num_actual_lanes,
         "vehicles_count": 0,
-        "screen_width": 700,
-        "screen_height": 700,
+        "screen_width": 1500,
+        "screen_height": 200,
         "scaling": 3,
         "real_time_rendering": False,
         "offscreen_rendering": args.headless,
@@ -738,7 +742,8 @@ for run_id, seedo in scheduler:
         "converted": False,
     }
     if not args.live or args.force_head or args.force_snapshots:
-        install_world_surface_patches(bg_image_state, num_actual_lanes, road_zoom=args.zoom_to_roads)
+        install_world_surface_patches(bg_image_state, num_actual_lanes, road_zoom=args.zoom_to_roads,
+                          camera_padding=args.camera_padding)
 
     # Expose the env reference so the patched WorldSurface can access vehicle positions.
     try:
