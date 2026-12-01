@@ -1184,7 +1184,7 @@ class LiveModeTests(unittest.TestCase):
         self.assertEqual(state.trajectories, {})
         self.assertEqual(native_display.call_count, 5)
 
-    def test_car_images_are_opt_in_and_keep_vehicle_status(self):
+    def test_car_images_are_opt_in_and_have_no_box(self):
         import numpy as np
         import pygame
         from highway_env.road.graphics import WorldSurface
@@ -1210,7 +1210,7 @@ class LiveModeTests(unittest.TestCase):
                      patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
                     helper.install_vehicle_graphics_patches(args, state)
                     VehicleGraphics.display(vehicle, surface, offscreen=True)
-                    self.assertEqual(surface.get_at((93, 80))[:3], vehicle.color)
+                    self.assertEqual(surface.get_at((93, 80))[:3], (30, 40, 50))
                     self.assertEqual(surface.get_at((96, 71))[:3], (30, 40, 50))
                     vehicle.crashed = True
                     vehicle.heading = np.pi / 2
@@ -1218,13 +1218,59 @@ class LiveModeTests(unittest.TestCase):
                     self.assertEqual(load.call_count, 1)
                     self.assertEqual(scale.call_count, 1)
                     image = rotate.call_args.args[1]
-                    self.assertEqual(image.get_size(), (54, 24))
-                    self.assertEqual(image.get_at((0, 0))[:3], VehicleGraphics.RED)
+                    self.assertEqual(image.get_size(), (70, 40))
+                    self.assertEqual(image.get_at((0, 0)).a, 0)
                     self.assertEqual(image.get_alpha(), 30)
                     self.assertAlmostEqual(rotate.call_args.args[3], -90)
+                    vehicle.action['steering'] = 0.6
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    left = pygame.surfarray.array_alpha(rotate.call_args.args[1])
+                    vehicle.action['steering'] = -0.6
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    right = pygame.surfarray.array_alpha(rotate.call_args.args[1])
+                    self.assertFalse(np.array_equal(left[:, :10], right[:, :10]))
+                    self.assertFalse(np.array_equal(left[:, 30:], right[:, 30:]))
                     vehicle.position[:] = [1000, 1000]
                     VehicleGraphics.display(vehicle, surface, offscreen=True)
-                    self.assertEqual(rotate.call_count, 2)
+                    self.assertEqual(rotate.call_count, 4)
+            finally:
+                pygame.quit()
+
+    def test_car_image_front_wheels_follow_steering_under_body(self):
+        import numpy as np
+        import pygame
+        from highway_env.road.graphics import WorldSurface
+        from highway_env.vehicle.graphics import VehicleGraphics
+        from highway_env.vehicle.kinematics import Vehicle
+
+        args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
+        vehicle = Vehicle(None, [12, 8])
+        vehicle.road = SimpleNamespace(vehicles=[vehicle])
+        with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
+            pygame.init()
+            try:
+                surface = WorldSurface((240, 160), 0, pygame.Surface((240, 160)))
+                surface.scaling = 10
+                source = pygame.Surface((100, 40))
+                source.fill((220, 30, 30))
+                with patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
+                     patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']), \
+                     patch.object(pygame.image, 'load', return_value=source), \
+                     patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
+                    helper.install_vehicle_graphics_patches(args, helper.VizState())
+                    images = []
+                    for steering in (0, 0.6, -0.6):
+                        vehicle.action['steering'] = steering
+                        VehicleGraphics.display(vehicle, surface, offscreen=True)
+                        images.append(rotate.call_args.args[1].copy())
+                    straight, left, right = images
+                    self.assertEqual(straight.get_at((50, 9))[:3], VehicleGraphics.BLACK)
+                    self.assertEqual(straight.get_at((50, 30))[:3], VehicleGraphics.BLACK)
+                    self.assertEqual(straight.get_at((50, 10))[:3], (220, 30, 30))
+                    self.assertFalse(np.array_equal(pygame.surfarray.array_alpha(left)[:, :10],
+                                                    pygame.surfarray.array_alpha(right)[:, :10]))
+                    self.assertFalse(np.array_equal(pygame.surfarray.array_alpha(left)[:, 30:],
+                                                    pygame.surfarray.array_alpha(right)[:, 30:]))
             finally:
                 pygame.quit()
 

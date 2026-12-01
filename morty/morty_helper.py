@@ -1247,9 +1247,15 @@ def install_vehicle_graphics_patches(args, viz_state):
                 if len(scaled_car_images) >= 64:
                     scaled_car_images.clear()
                 scaled_car_images[size] = pygame.transform.smoothscale(car_image, size)
-            image = pygame.Surface((size[0] + 4, size[1] + 4), pygame.SRCALPHA)
-            pygame.draw.rect(image, cls.get_color(vehicle), image.get_rect(), 2)
-            image.blit(scaled_car_images[size], (2, 2))
+            tire_length = max(1, surface.pix(1))
+            tire_width = max(1, surface.pix(0.3))
+            image = pygame.Surface((size[0] + 2 * tire_length, size[1] + 2 * tire_length), pygame.SRCALPHA)
+            tire = pygame.Surface((tire_length, tire_width), pygame.SRCALPHA)
+            tire.fill(cls.BLACK)
+            tire = pygame.transform.rotate(tire, np.rad2deg(-vehicle.action.get('steering', 0)))
+            for lateral in (tire_length, tire_length + size[1]):
+                image.blit(tire, tire.get_rect(center=(tire_length + round(size[0] * 0.8), lateral)))
+            image.blit(scaled_car_images[size], (tire_length, tire_length))
             if transparent:
                 image.set_alpha(30)
             heading = vehicle.heading if abs(vehicle.heading) > 2 * np.pi / 180 else 0
