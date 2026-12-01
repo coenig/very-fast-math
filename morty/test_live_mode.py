@@ -1362,9 +1362,10 @@ class LiveModeTests(unittest.TestCase):
 
         args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
         state = helper.VizState()
-        self.assertEqual(len(helper.PLANNED_POSITION_COLORS), 8)
-        self.assertEqual(set(helper.PLANNED_POSITION_COLORS), set(product((0, 255), repeat=3)))
-        vehicles = [Vehicle(None, [12, 8]) for _ in range(9)]
+        self.assertTrue(set(product((0, 255), repeat=3)).issubset(helper.PLANNED_POSITION_COLORS))
+        self.assertIn((15, 15, 15), helper.PLANNED_POSITION_COLORS)
+        self.assertIn((200, 200, 200), helper.PLANNED_POSITION_COLORS)
+        vehicles = [Vehicle(None, [12, 8]) for _ in range(len(helper.PLANNED_POSITION_COLORS) + 1)]
         road = SimpleNamespace(vehicles=vehicles)
         state.car_colors = {id(vehicle): helper.PLANNED_POSITION_COLORS[index % len(helper.PLANNED_POSITION_COLORS)]
                             for index, vehicle in enumerate(vehicles)}
@@ -1390,14 +1391,12 @@ class LiveModeTests(unittest.TestCase):
                         paint = image.get_at((20, 20))
                         expected = helper.PLANNED_POSITION_COLORS[index % len(helper.PLANNED_POSITION_COLORS)]
                         for channel, component in enumerate(expected):
-                            if component:
-                                self.assertGreater(paint[channel], 180)
-                            else:
-                                self.assertLess(paint[channel], 50)
+                            shaded = (220 * component + 30 * (255 - component)) / 255
+                            self.assertAlmostEqual(paint[channel], shaded, delta=5)
                         window = image.get_at((37, 21))
                         self.assertLess(max(window[:3]) - min(window[:3]), 3)
                     self.assertEqual(load.call_count, 1)
-                    self.assertEqual(scale.call_count, 8)
+                    self.assertEqual(scale.call_count, len(helper.PLANNED_POSITION_COLORS))
             finally:
                 pygame.quit()
 
@@ -1441,6 +1440,21 @@ class LiveModeTests(unittest.TestCase):
                         paint = rotate.call_args.args[1].get_at((38, 21))
                         self.assertGreater(paint[index], 180)
                         self.assertLess(max(paint[channel] for channel in range(3) if channel != index), 80)
+                    grays = []
+                    for color in ((0, 0, 0), (15, 15, 15), (200, 200, 200), (255, 255, 255)):
+                        state.car_colors[id(vehicle)] = color
+                        VehicleGraphics.display(vehicle, surface, offscreen=True)
+                        paint = rotate.call_args.args[1].get_at((38, 21))
+                        self.assertEqual(paint.r, paint.g)
+                        self.assertEqual(paint.g, paint.b)
+                        grays.append(paint.r)
+                    self.assertGreater(grays[0], 20)
+                    self.assertTrue(all(darker < lighter for darker, lighter in zip(grays, grays[1:])))
+                    state.car_colors[id(vehicle)] = (255, 128, 0)
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    orange = rotate.call_args.args[1].get_at((38, 21))
+                    self.assertGreater(orange.r, orange.g)
+                    self.assertGreater(orange.g, orange.b)
             finally:
                 pygame.quit()
 

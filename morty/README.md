@@ -55,7 +55,7 @@ python3 -m morty.morty --live --force_head
 ```
 
 Add `--car_images` to use the parking car image for vehicles instead of the default boxes.
-Cars use the same repeating eight-color palette as their planned-position points. Vehicle planning
+Cars use the same repeating color palette as their planned-position points. Vehicle planning
 and crash status colors are not shown in this mode. This option also applies to recorded video
 and snapshots.
 

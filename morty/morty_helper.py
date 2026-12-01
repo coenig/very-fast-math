@@ -783,9 +783,9 @@ def reset_world_surface_camera(env):
         viewer.sim_surface._morty_camera_framing = None
 
 
-PLANNED_POSITION_COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255),
-                           (255, 255, 0), (255, 0, 255), (0, 255, 255),
-                           (0, 0, 0), (255, 255, 255))
+PLANNED_POSITION_COLORS = ((200, 0, 0), (0, 255, 0), (0, 0, 255),
+                           (255, 255, 0), (255, 0, 255), (0, 150, 150),
+                           (255, 255, 255), (100, 100, 100), (200, 200, 200))
 
 
 class VizState:
@@ -1252,13 +1252,15 @@ def install_vehicle_graphics_patches(args, viz_state):
             color = viz_state.car_colors.get(vehicle_id, PLANNED_POSITION_COLORS[0])
             if color not in colored_car_images:
                 colored = car_image.copy()
-                if color != PLANNED_POSITION_COLORS[0]:
+                if color != (255, 0, 0):
                     pixels = pygame.surfarray.pixels3d(colored)
                     original = pixels.copy()
-                    red = original[:, :, 0].astype(np.int16)
+                    red = original[:, :, 0].astype(np.int32)
                     mask = (red > original[:, :, 1].astype(np.int16) + 15) & (red > original[:, :, 2].astype(np.int16) + 15)
+                    highlights = np.maximum(red - 160, 0) // 2
                     for channel in range(3):
-                        pixels[:, :, channel][mask] = original[:, :, 0 if color[channel] else 1][mask]
+                        component = color[channel]
+                        pixels[:, :, channel][mask] = ((red * component + highlights * (255 - component)) // 255)[mask]
                     del pixels
                 colored_car_images[color] = colored
             vehicle_size = (max(1, surface.pix(vehicle.LENGTH)), max(1, surface.pix(vehicle.WIDTH)))
