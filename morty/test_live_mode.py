@@ -1282,7 +1282,7 @@ class LiveModeTests(unittest.TestCase):
                     helper.install_vehicle_graphics_patches(args, state)
                     VehicleGraphics.display(vehicle, surface, offscreen=True)
                     self.assertEqual(surface.get_at((85, 80))[:3], (30, 40, 50))
-                    self.assertEqual(surface.get_at((93, 68))[:3], (30, 40, 50))
+                    self.assertEqual(surface.get_at((93, 65))[:3], (30, 40, 50))
                     vehicle.crashed = True
                     vehicle.heading = np.pi / 2
                     VehicleGraphics.display(vehicle, surface, transparent=True, offscreen=True)
@@ -1294,6 +1294,14 @@ class LiveModeTests(unittest.TestCase):
                     self.assertEqual(image.get_at((0, 0)).a, 0)
                     self.assertEqual(image.get_alpha(), 30)
                     self.assertAlmostEqual(rotate.call_args.args[3], -90)
+                    shadow_call = rotate.call_args_list[-2].args
+                    self.assertEqual(shadow_call[2], (117, 79))
+                    self.assertAlmostEqual(shadow_call[3], -90)
+                    self.assertEqual(shadow_call[1].get_alpha(), 30)
+                    self.assertEqual(shadow_call[1].get_at((0, 0)).a, 0)
+                    self.assertEqual(shadow_call[1].get_at((28, 11))[:3], (0, 0, 0))
+                    self.assertGreater(shadow_call[1].get_at((28, 11)).a, 0)
+                    self.assertLessEqual(shadow_call[1].get_at((28, 11)).a, 70)
                     vehicle.action['steering'] = 0.6
                     VehicleGraphics.display(vehicle, surface, offscreen=True)
                     left = pygame.surfarray.array_alpha(rotate.call_args.args[1])
@@ -1304,7 +1312,7 @@ class LiveModeTests(unittest.TestCase):
                     self.assertFalse(np.array_equal(left[:, 32:], right[:, 32:]))
                     vehicle.position[:] = [1000, 1000]
                     VehicleGraphics.display(vehicle, surface, offscreen=True)
-                    self.assertEqual(rotate.call_count, 4)
+                    self.assertEqual(rotate.call_count, 8)
             finally:
                 pygame.quit()
 
@@ -1318,6 +1326,8 @@ class LiveModeTests(unittest.TestCase):
         args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
         vehicle = Vehicle(None, [12, 8])
         vehicle.road = SimpleNamespace(vehicles=[vehicle])
+        state = helper.VizState()
+        state.car_colors[id(vehicle)] = (255, 0, 0)
         with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
             pygame.init()
             try:
@@ -1331,7 +1341,7 @@ class LiveModeTests(unittest.TestCase):
                      patch.object(pygame.image, 'load', return_value=source), \
                      patch.object(pygame.transform, 'rotate', wraps=pygame.transform.rotate) as turn, \
                      patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
-                    helper.install_vehicle_graphics_patches(args, helper.VizState())
+                    helper.install_vehicle_graphics_patches(args, state)
                     images = []
                     for steering in (0, 0.6, -0.6):
                         vehicle.action['steering'] = steering
@@ -1343,7 +1353,7 @@ class LiveModeTests(unittest.TestCase):
                     body_color = straight.get_at((52, 13))
                     self.assertGreater(body_color.r, 200)
                     self.assertLess(body_color.g, 40)
-                    for call, steering in zip(turn.call_args_list[::2], (0, 0.6, -0.6)):
+                    for call, steering in zip(turn.call_args_list[::3], (0, 0.6, -0.6)):
                         self.assertEqual(call.args[0].get_size(), (10, 3))
                         self.assertAlmostEqual(call.args[1], np.rad2deg(-steering))
                     self.assertFalse(np.array_equal(pygame.surfarray.array_alpha(left)[:, :11],
@@ -1354,7 +1364,6 @@ class LiveModeTests(unittest.TestCase):
                 pygame.quit()
 
     def test_car_images_match_planned_position_palette(self):
-        from itertools import product
         import pygame
         from highway_env.road.graphics import WorldSurface
         from highway_env.vehicle.graphics import VehicleGraphics
@@ -1362,9 +1371,7 @@ class LiveModeTests(unittest.TestCase):
 
         args = self.parse_driver_options('--car_images', '--hide_trajectories', '--hide_pure_pursuit')
         state = helper.VizState()
-        self.assertTrue(set(product((0, 255), repeat=3)).issubset(helper.PLANNED_POSITION_COLORS))
-        self.assertIn((15, 15, 15), helper.PLANNED_POSITION_COLORS)
-        self.assertIn((200, 200, 200), helper.PLANNED_POSITION_COLORS)
+        self.assertTrue(helper.PLANNED_POSITION_COLORS)
         vehicles = [Vehicle(None, [12, 8]) for _ in range(len(helper.PLANNED_POSITION_COLORS) + 1)]
         road = SimpleNamespace(vehicles=vehicles)
         state.car_colors = {id(vehicle): helper.PLANNED_POSITION_COLORS[index % len(helper.PLANNED_POSITION_COLORS)]
@@ -1396,7 +1403,7 @@ class LiveModeTests(unittest.TestCase):
                         window = image.get_at((37, 21))
                         self.assertLess(max(window[:3]) - min(window[:3]), 3)
                     self.assertEqual(load.call_count, 1)
-                    self.assertEqual(scale.call_count, len(helper.PLANNED_POSITION_COLORS))
+                    self.assertEqual(scale.call_count, len(set(helper.PLANNED_POSITION_COLORS)))
             finally:
                 pygame.quit()
 

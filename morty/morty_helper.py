@@ -783,7 +783,7 @@ def reset_world_surface_camera(env):
         viewer.sim_surface._morty_camera_framing = None
 
 
-PLANNED_POSITION_COLORS = ((200, 0, 0), (0, 255, 0), (0, 0, 255),
+PLANNED_POSITION_COLORS = ((200, 0, 0), (0, 200, 0), (0, 0, 255),
                            (255, 255, 0), (255, 0, 255), (0, 150, 150),
                            (255, 255, 255), (100, 100, 100), (200, 200, 200))
 
@@ -1167,6 +1167,7 @@ def install_vehicle_graphics_patches(args, viz_state):
     car_image = None
     colored_car_images = {}
     scaled_car_images = {}
+    shadow_car_images = {}
 
     @classmethod
     def _patched_display(cls, vehicle, surface, transparent=False, offscreen=False, label=False, draw_roof=False):
@@ -1269,7 +1270,14 @@ def install_vehicle_graphics_patches(args, viz_state):
             if cache_key not in scaled_car_images:
                 if len(scaled_car_images) >= 64:
                     scaled_car_images.clear()
+                    shadow_car_images.clear()
                 scaled_car_images[cache_key] = pygame.transform.smoothscale(colored_car_images[color], size)
+            if size not in shadow_car_images:
+                shadow = pygame.Surface(size, pygame.SRCALPHA)
+                alpha = pygame.surfarray.pixels_alpha(shadow)
+                alpha[:] = pygame.surfarray.array_alpha(scaled_car_images[cache_key]).astype(np.uint16) * 70 // 255
+                del alpha
+                shadow_car_images[size] = shadow
             tire_length = max(1, surface.pix(1))
             tire_width = max(1, surface.pix(0.3))
             image = pygame.Surface((size[0] + 2 * tire_length, size[1] + 2 * tire_length), pygame.SRCALPHA)
@@ -1284,7 +1292,15 @@ def install_vehicle_graphics_patches(args, viz_state):
             if transparent:
                 image.set_alpha(30)
             heading = vehicle.heading if abs(vehicle.heading) > 2 * np.pi / 180 else 0
-            cls.blit_rotate(surface, image, surface.pos2pix(*vehicle.position), np.rad2deg(-heading))
+            position = surface.pos2pix(*vehicle.position)
+            shadow = shadow_car_images[size]
+            if transparent:
+                shadow = shadow.copy()
+                shadow.set_alpha(30)
+            cls.blit_rotate(surface, shadow,
+                            (position[0] - max(1, surface.pix(0.35)), position[1] - max(1, surface.pix(0.1))),
+                            np.rad2deg(-heading))
+            cls.blit_rotate(surface, image, position, np.rad2deg(-heading))
         elif not args.car_images:
             _original_display(cls, vehicle, surface, transparent=transparent, offscreen=offscreen, label=False, draw_roof=draw_roof)
 
