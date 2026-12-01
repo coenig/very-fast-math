@@ -677,6 +677,32 @@ CAMERA_TRANSITION_HOLD_FRAMES = 20
 CAMERA_TRANSITION_ALPHA = 0.01
 
 
+def load_visualization_settings(template):
+    junction = template.get('UCD_EXP_NUM') == 11
+    defaults = {
+        'zoom_to_roads': ('UCD_VISU_ZOOM_TO_ROADS', 4.0 if junction else -1.0),
+        'screen_width': ('UCD_VISU_SCREEN_WIDTH', 700 if junction else 1500),
+        'screen_height': ('UCD_VISU_SCREEN_HEIGHT', 700 if junction else 200),
+        'camera_padding': ('UCD_VISU_CAMERA_PADDING_M', CAMERA_PADDING_M),
+        'camera_hold_frames': ('UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES', CAMERA_TRANSITION_HOLD_FRAMES),
+        'camera_alpha': ('UCD_VISU_CAMERA_TRANSITION_ALPHA', CAMERA_TRANSITION_ALPHA),
+    }
+    settings = {}
+    for name, (key, default) in defaults.items():
+        value = template.get(key, default)
+        if name in ('screen_width', 'screen_height', 'camera_hold_frames'):
+            valid = type(value) is int and value >= (0 if name == 'camera_hold_frames' else 1)
+        else:
+            valid = type(value) in (int, float) and math.isfinite(value)
+            if valid:
+                valid = (value != 0 if name == 'zoom_to_roads' else
+                         0 < value <= 1 if name == 'camera_alpha' else value >= 0)
+        if not valid:
+            raise ValueError(f'{key} has an invalid value: {value!r}')
+        settings[name] = value
+    return settings
+
+
 class CameraFramingState:
     """Keep a padded camera frame stable while the scene changes.
 
@@ -1328,7 +1354,7 @@ def install_vehicle_graphics_patches(args, viz_state):
     VehicleGraphics.display = _patched_display
 
 
-def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None, camera_padding=CAMERA_PADDING_M):
+def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None, camera_settings=None):
     """Patch highway-env's WorldSurface/RoadGraphics for morty's camera + road.
 
     - WorldSurface.move_display_window_to: frame the camera on ALL vehicles
@@ -1353,7 +1379,7 @@ def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None, cam
     _he._morty_bg_state = bg_image_state
     _he._morty_bg_num_lanes = num_lanes
     _he._morty_bg_zoom = road_zoom
-    _he._morty_camera_padding = camera_padding
+    _he._morty_camera_settings = camera_settings or {}
 
     if not getattr(WorldSurface, "_morty_camera_patched", False):
         _orig_move_display_window_to = WorldSurface.move_display_window_to
@@ -1367,12 +1393,13 @@ def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None, cam
                 framing = getattr(self, "_morty_camera_framing", None)
                 bg_state = getattr(_he, '_morty_bg_state', None)
                 road_zoom = getattr(_he, '_morty_bg_zoom', None)
-                fit = road_zoom is not None and bg_state is not None and bg_state["image"] is not None
+                fit = road_zoom is not None and road_zoom > 0 and bg_state is not None and bg_state["image"] is not None
+                zoom = abs(road_zoom) if road_zoom is not None and (fit or road_zoom < 0) else 1.0
                 vehicles = getattr(env_ref.unwrapped, 'road').vehicles
                 if not vehicles:
                     if framing is None or framing.bounding_box is None:
                         return _orig_move_display_window_to(self, position)
-                    set_world_surface_camera(self, framing.hold_current(), road_zoom if fit else 1.0)
+                    set_world_surface_camera(self, framing.hold_current(), zoom)
                     return
 
                 if fit != getattr(self, '_morty_camera_using_road_fit', False):
@@ -1404,11 +1431,10 @@ def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None, cam
                 else:
                     bbox = get_scene_bounding_box(env_ref, range(1000))
 
-                padding = getattr(_he, '_morty_camera_padding', CAMERA_PADDING_M)
-                if framing is None or framing.padding != padding:
-                    framing = CameraFramingState(padding=padding)
+                if framing is None:
+                    framing = CameraFramingState(**getattr(_he, '_morty_camera_settings', {}))
                     self._morty_camera_framing = framing
-                set_world_surface_camera(self, framing.update(bbox), road_zoom if fit else 1.0)
+                set_world_surface_camera(self, framing.update(bbox), zoom)
             except Exception:
                 _orig_move_display_window_to(self, position)
                 raise

@@ -16,13 +16,44 @@ To record a run with the same selective planner and persistent solver, keep the 
 and starting seed and use, for example (`--force` deletes existing results, including snapshots):
 
 ```bash
-python3 -m morty.morty --force -n 1 --fit_roads --record_video
+python3 -m morty.morty --force -n 1 --record_video
 ```
 
-Use `--zoom_to_roads=1` to fit the road background; values above 1 zoom in and values
-between 0 and 1 zoom out around its center. `--fit_roads` remains an alias for 1.
-Use `--camera_padding=2` to leave 2 meters around the fitted vehicles or road instead of
-the default 30 meters. The padding must be nonnegative.
+Task-specific framing is configured in `#TEMPLATE` in
+[envmodel_config.tpl.json](envmodel_config.tpl.json), not on the command line.
+`UCD_VISU_ZOOM_TO_ROADS` selects both the target and zoom: positive values frame the
+generated road background; negative values frame the cars using the absolute value
+as the zoom factor. A magnitude of 1 fits, above 1 zooms in, and below 1 zooms out
+around the target's center. Zero and non-finite values are invalid. Before a road
+background is loaded, positive values fall back to fitting the cars at zoom 1.
+The former `--zoom_to_roads` / `--zoom-to-roads` and `--fit_roads` / `--fit-roads`
+options have been removed; there is no CLI override.
+
+| Template Key | Task 11 Default | Other Tasks Default |
+| --- | --- | --- |
+| `UCD_VISU_ZOOM_TO_ROADS` | `4.0` | `-1.0` |
+| `UCD_VISU_SCREEN_WIDTH` | `700` | `1500` |
+| `UCD_VISU_SCREEN_HEIGHT` | `700` | `200` |
+| `UCD_VISU_CAMERA_PADDING_M` | `30.0` | `30.0` |
+| `UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES` | `20` | `20` |
+| `UCD_VISU_CAMERA_TRANSITION_ALPHA` | `0.01` | `0.01` |
+
+Dimensions must be positive integers (pixels), padding must be finite and
+nonnegative (meters), hold frames must be a nonnegative integer, and alpha must be
+in `(0, 1]`. Padding and transitions apply to both framing targets. Hold frames
+count camera updates, not planning cycles. These settings apply to windows,
+recordings, and snapshots without changing the simulation or planner.
+
+### Configuration Placement Rule
+
+UCD parameters that affect the outcome of a run belong in `#TEMPLATE` in
+[envmodel_config.tpl.json](envmodel_config.tpl.json). Operational and
+visualization-only controls belong in `morty.py` command-line options instead.
+The exception is visualization settings tied to the task, such as framing,
+dimensions, padding, and camera transitions: these belong in the template with
+the `UCD_VISU_` prefix. Keep corresponding saved task templates in
+[master_templates](master_templates) consistent. Do not introduce CLI overrides
+or a CLI/template precedence hierarchy for template-owned parameters.
 
 Videos are written under `<generated_path>/videos`. To reproduce a single run, set
 `UCD_START_SEED` to its seed (shown in the status strip and in `results.txt`) and use `-n 1`.
