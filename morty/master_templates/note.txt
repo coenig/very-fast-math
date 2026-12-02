@@ -1,7 +1,11 @@
 Select a task by setting #TEMPLATE.UCD_EXP_NUM in ../envmodel_config.tpl.json.
 Python and the native workflow first read that central config, then overlay
-master_templates/task_<number>.tpl.json if it exists. Do not copy task files
-over the central config: task files are partial, not standalone templates.
+master_templates/task_<number>.tpl.json if it exists. Otherwise, an inclusive
+range file such as task_0-4.tpl.json is used if its range contains the task.
+Only one task file is applied: an exact file replaces the range configuration,
+it does not extend it. Overlapping matching ranges and reversed ranges are
+errors when there is no exact file. With no match, central defaults are kept.
+Do not copy task files over the central config: they are partial templates.
 
 Keep shared macros, formulas, paths, run/solver settings, and generic road and
 visualization defaults in the central config. Task files contain only fields
@@ -12,10 +16,10 @@ merge or deletion syntax is used. Task files must contain a #TEMPLATE object
 and cannot change UCD_EXP_NUM. A missing task file leaves the central defaults
 unchanged. Source files are never rewritten during loading.
 
-  Task 0  (Brake to 0)
-  Task 1  (Accelerate to 50)
-  Task 2  (<1 lane width apart)
-  Task 3  (Dynamic choreography)
+* Task 0  (Brake to 0)
+* Task 1  (Accelerate to 50)
+* Task 2  (<1 lane width apart)
+* Task 3  (Dynamic choreography)
 * Task 4  (Reversed order of cars) Updated September 25, 2026
   Task 5  (TRUE)
   Task 6  (FALSE)
@@ -25,6 +29,8 @@ unchanged. Source files are never rewritten during loading.
 * Task 10 (Reach next section)     Updated August 2, 2026
 * Task 11 (Junction)               Updated November 19, 2026
 
-The starred tasks have task_<number>.tpl.json overrides in this folder.
+Tasks 0-4 share task_0-4.tpl.json (the former task-4 configuration), while
+tasks 7, 10 and 11 use their exact task_<number>.tpl.json files. The selected
+UCD_EXP_NUM is preserved, so sharing config does not change the task's goal.
 Generated envmodel_config.json and archived templates contain the effective
 configuration. Rebuild the native library after updating the overlay loader.

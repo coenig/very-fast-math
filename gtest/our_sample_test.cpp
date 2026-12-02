@@ -67,6 +67,41 @@ TEST(MortyConfigTests, TaskOverlayIsUsedByTemplateConsumers) {
     fs::remove_all(folder);
 }
 
+TEST(MortyConfigTests, TaskRangesPreserveIdentityAndExactPrecedence) {
+    const auto folder = fs::temp_directory_path() / ("vfm-task-ranges-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const auto range_path = folder / "master_templates/task_0-4.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":100}})", range_path);
+    vfm::mc::McWorkflow workflow;
+    for (const auto task : {0, 1, 2, 3, 4, 5}) {
+        const auto central = nlohmann::json{{"#TEMPLATE", {{"UCD_EXP_NUM", task}, {"BMC_CNT", 30}}}};
+        vfm::StaticHelper::writeTextToFile(central.dump(), path);
+        const auto config = workflow.getTemplateJSON(path.string());
+        EXPECT_EQ(config["#TEMPLATE"]["UCD_EXP_NUM"], task);
+        EXPECT_EQ(config["#TEMPLATE"]["BMC_CNT"], task <= 4 ? 100 : 30);
+    }
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD_EXP_NUM":2,"BMC_CNT":30}})", path);
+    const auto overlap = folder / "master_templates/task_2-6.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":200}})", overlap);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "Overlapping");
+    const auto exact = folder / "master_templates/task_2.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"NUMLANES":8}})", exact);
+    const auto config = workflow.getTemplateJSON(path.string());
+    EXPECT_EQ(config["#TEMPLATE"]["BMC_CNT"], 30);
+    EXPECT_EQ(config["#TEMPLATE"]["NUMLANES"], 8);
+    EXPECT_EQ(config["#TEMPLATE"]["UCD_EXP_NUM"], 2);
+    fs::remove(exact);
+    fs::remove(overlap);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD_EXP_NUM":4}})", range_path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "cannot change UCD_EXP_NUM");
+    fs::remove(range_path);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":100}})", folder / "master_templates/task_4-0.tpl.json");
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "reversed");
+    fs::remove_all(folder);
+}
+
 TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
     const auto repo = fs::absolute(fs::path(__FILE__).parent_path().parent_path());
     const auto central_path = repo / "morty/envmodel_config.tpl.json";
@@ -74,17 +109,18 @@ TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
     const auto folder = fs::temp_directory_path() / ("vfm-task-expansion-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(folder / "master_templates");
-    for (const auto task : {4, 7, 10, 11}) {
+    for (const auto task : {0, 1, 2, 3, 4, 7, 10, 11}) {
         auto config = central;
         config["#TEMPLATE"]["UCD_EXP_NUM"] = task;
-        const auto task_name = "task_" + std::to_string(task) + ".tpl.json";
+        const auto task_name = task <= 4 ? "task_0-4.tpl.json" : "task_" + std::to_string(task) + ".tpl.json";
         const auto overrides = nlohmann::json::parse(vfm::StaticHelper::readFile(repo / "morty/master_templates" / task_name));
         EXPECT_LT(overrides["#TEMPLATE"].size(), central["#TEMPLATE"].size());
         for (const auto& [key, value] : overrides["#TEMPLATE"].items()) {
             EXPECT_TRUE(!central["#TEMPLATE"].contains(key) || central["#TEMPLATE"][key] != value) << task << ": " << key;
         }
         vfm::StaticHelper::writeTextToFile(config.dump(), folder / "envmodel_config.tpl.json");
-        fs::copy_file(repo / "morty/master_templates" / task_name, folder / "master_templates" / task_name);
+        fs::copy_file(repo / "morty/master_templates" / task_name, folder / "master_templates" / task_name,
+                  fs::copy_options::overwrite_existing);
         vfm::mc::McWorkflow workflow;
         const auto effective = workflow.getTemplateJSON((folder / "envmodel_config.tpl.json").string());
         const auto priorities = vfm::StaticHelper::split(effective["#TEMPLATE"]["UCD_CONFIG_PRIOS"].get<std::string>(), ";");

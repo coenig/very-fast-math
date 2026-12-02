@@ -12,6 +12,7 @@
 #include <map>
 #include <mutex>
 #include <tuple>
+#include <regex>
 
 using namespace vfm;
 using namespace mc;
@@ -453,9 +454,37 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
       addFatalError("UCD_EXP_NUM must be a nonnegative integer in '" + path + "'.");
       return {};
    }
-   const auto task_path = std::filesystem::path(path).parent_path() / "master_templates"
-      / ("task_" + std::to_string(task.get<int>()) + ".tpl.json");
-   if (!std::filesystem::exists(task_path)) return config;
+   const auto task_dir = std::filesystem::path(path).parent_path() / "master_templates";
+   auto task_path = task_dir / ("task_" + std::to_string(task.get<int>()) + ".tpl.json");
+   if (!std::filesystem::exists(task_path)) {
+      if (!std::filesystem::exists(task_dir)) return config;
+      static const std::regex range_name{ R"(task_([0-9]+)-([0-9]+)\.tpl\.json)" };
+      std::vector<std::filesystem::path> matches;
+      for (const auto& candidate : std::filesystem::directory_iterator(task_dir)) {
+         std::smatch bounds;
+         const auto name = candidate.path().filename().string();
+         if (!candidate.is_regular_file() || !std::regex_match(name, bounds, range_name)) continue;
+         long long first, last;
+         try {
+            first = std::stoll(bounds[1].str());
+            last = std::stoll(bounds[2].str());
+         } catch (const std::out_of_range&) {
+            addFatalError("Task config range is too large: '" + candidate.path().string() + "'.");
+            return {};
+         }
+         if (first > last) {
+            addFatalError("Task config range is reversed: '" + candidate.path().string() + "'.");
+            return {};
+         }
+         if (first <= task.get<int>() && task.get<int>() <= last) matches.push_back(candidate.path());
+      }
+      if (matches.size() > 1) {
+         addFatalError("Overlapping task config ranges for task " + std::to_string(task.get<int>()) + ".");
+         return {};
+      }
+      if (matches.empty()) return config;
+      task_path = matches.front();
+   }
    const auto overrides = getJSON(task_path.string());
    if (!overrides.contains(JSON_TEMPLATE_DENOTER) || !overrides[JSON_TEMPLATE_DENOTER].is_object()) {
       addFatalError("Task config must contain a #TEMPLATE object: '" + task_path.string() + "'.");

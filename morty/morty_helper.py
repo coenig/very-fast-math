@@ -63,9 +63,24 @@ def load_morty_config(path='morty/envmodel_config.tpl.json'):
     task = template['UCD_EXP_NUM']
     if type(task) is not int or task < 0:
         raise ValueError('UCD_EXP_NUM must be a nonnegative integer')
-    task_path = path.parent / 'master_templates' / f'task_{task}.tpl.json'
+    task_dir = path.parent / 'master_templates'
+    task_path = task_dir / f'task_{task}.tpl.json'
     if not task_path.exists():
-        return config
+        matches = []
+        for candidate in sorted(task_dir.glob('task_*-*.tpl.json')):
+            match = re.fullmatch(r'task_([0-9]+)-([0-9]+)\.tpl\.json', candidate.name)
+            if match is None or not candidate.is_file():
+                continue
+            first, last = map(int, match.groups())
+            if first > last:
+                raise ValueError(f'Task config range is reversed: {candidate}')
+            if first <= task <= last:
+                matches.append(candidate)
+        if len(matches) > 1:
+            raise ValueError(f'Overlapping task config ranges for task {task}: {matches}')
+        if not matches:
+            return config
+        task_path = matches[0]
     with task_path.open() as task_file:
         overrides = json.load(task_file)
     if not isinstance(overrides, dict) or not isinstance(overrides.get('#TEMPLATE'), dict):

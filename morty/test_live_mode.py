@@ -44,6 +44,40 @@ class LiveModeTests(unittest.TestCase):
                 with self.subTest(task=task), self.assertRaisesRegex(ValueError, 'UCD_EXP_NUM'):
                     helper.load_morty_config(path)
 
+    def test_task_config_ranges_and_exact_precedence(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            shared = {'#TEMPLATE': {'BMC_CNT': 100}}
+            range_path = tasks / 'task_0-4.tpl.json'
+            range_path.write_text(json.dumps(shared))
+            for task in range(6):
+                central = {'#TEMPLATE': {'UCD_EXP_NUM': task, 'BMC_CNT': 30}}
+                path.write_text(json.dumps(central))
+                config = helper.load_morty_config(path)['#TEMPLATE']
+                self.assertEqual(config['UCD_EXP_NUM'], task)
+                self.assertEqual(config['BMC_CNT'], 100 if task <= 4 else 30)
+                self.assertEqual(json.loads(path.read_text()), central)
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': 2, 'BMC_CNT': 30}}))
+            overlap = tasks / 'task_2-6.tpl.json'
+            overlap.write_text(json.dumps({'#TEMPLATE': {'BMC_CNT': 200}}))
+            with self.assertRaisesRegex(ValueError, 'Overlapping'):
+                helper.load_morty_config(path)
+            exact = tasks / 'task_2.tpl.json'
+            exact.write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 8}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'],
+                             {'UCD_EXP_NUM': 2, 'BMC_CNT': 30, 'NUMLANES': 8})
+            exact.unlink()
+            overlap.unlink()
+            range_path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': 4}}))
+            with self.assertRaisesRegex(ValueError, 'cannot change UCD_EXP_NUM'):
+                helper.load_morty_config(path)
+            range_path.unlink()
+            (tasks / 'task_4-0.tpl.json').write_text(json.dumps(shared))
+            with self.assertRaisesRegex(ValueError, 'reversed'):
+                helper.load_morty_config(path)
+
     def test_stitching_uses_task_priorities(self):
         from . import stitch_gifs, stitch_pngs
 

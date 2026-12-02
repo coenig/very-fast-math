@@ -26,8 +26,16 @@ Select the task with `#TEMPLATE.UCD_EXP_NUM` in
 load this central config first, then overlay the fields in
 `master_templates/task_<number>.tpl.json` if that file exists. For example, task 11
 loads [master_templates/task_11.tpl.json](master_templates/task_11.tpl.json).
-There is no copying or rewriting of either source file. Missing task files leave
-the central config unchanged. Rebuild the native library after updating the loader.
+If the exact file is absent, an inclusive range file matching the task is used.
+Tasks 0-4 share [master_templates/task_0-4.tpl.json](master_templates/task_0-4.tpl.json),
+which contains the former task-4 configuration. `UCD_EXP_NUM` remains the selected
+task number, so each task retains its own goal.
+
+Only one task file is applied. An exact file takes precedence over ranges and
+replaces their configuration rather than extending it. Multiple matching ranges
+or a reversed range are errors when no exact file exists. There is no copying or
+rewriting of either source file. With no match, the central config is unchanged.
+Rebuild the native library after updating the loader.
 
 The central config owns shared macros, formulas, paths, run/solver settings, and
 generic road and visualization defaults. Task files contain only task-specific
