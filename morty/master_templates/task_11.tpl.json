@@ -13,10 +13,11 @@
       "VEHICLE_WIDTH": "#{ vehwidth * 42 - 20 }#",
       "FORWARD_DRIVING_CAR_IDS": "@(0)@@(1)@@(2)@@(3)@",
       "MAXSPEEDNONEGO": 20,
+      "SECTIONSMAXLENGTH": "#{100}#",
+      "SECTIONSMINLENGTH": "#{100}#",
       "UCD_VISU_ZOOM_TO_ROADS": 4.0,
       "UCD_VISU_SCREEN_WIDTH": 900,
       "UCD_VISU_SCREEN_HEIGHT": 900,
-      "SECTIONSMAXLENGTH": "#{100}#",
-      "SECTIONSMINLENGTH": "#{100}#"
+      "UCD_VISU_CAMERA_PADDING_M": 30.0
    }
 }
