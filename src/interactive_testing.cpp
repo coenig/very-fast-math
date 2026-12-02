@@ -1741,7 +1741,7 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
    const std::string OUTPUT_BASE_PATH{ workflow.getGeneratedDir("./morty/", "envmodel_config.tpl.json").string() };
    const std::string ucd_config_prios_str{ workflow.getValueForJSONKeyAsString("UCD_CONFIG_PRIOS", "./morty/", "envmodel_config.tpl.json", "#TEMPLATE") };
    const std::vector<std::string> ucd_config_prios_vec{ StaticHelper::split(ucd_config_prios_str, ";") };
-   const nlohmann::json template_root = workflow.getJSON("./morty/envmodel_config.tpl.json");
+   const nlohmann::json template_root = workflow.getTemplateJSON("./morty/envmodel_config.tpl.json");
    const bool task11{ template_root.contains("#TEMPLATE") && template_root["#TEMPLATE"].contains("UCD_EXP_NUM")
       && template_root["#TEMPLATE"]["UCD_EXP_NUM"] == 11 };
    const bool round_inputs{ template_root.contains("#TEMPLATE") && template_root["#TEMPLATE"].contains("UCD_ROUND_INPUTS")

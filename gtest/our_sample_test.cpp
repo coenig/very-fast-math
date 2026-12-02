@@ -1122,6 +1122,27 @@ TEST_F(MortyLiveTests, Task11MapsApproachAndStraightConnectorWithoutTakingTurn) 
     EXPECT_NE(main.find("INIT env.veh___609___.traversion_to = 3;"), std::string::npos);
 }
 
+TEST_F(MortyLiveTests, Task11MapsFirstObservationUsingTaskOverride) {
+    config["#TEMPLATE"]["!UCD"] = true;
+    config["#TEMPLATE"]["!UCD_EXP_NUM"] = 11;
+    writeConfig();
+    fs::create_directory("morty/master_templates");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE": {
+        "FIXED_SECTION_IDs": "@(0)@@(1)@@(2)@@(3)@",
+        "FIXED_SECTION_SOURCE_Xs": "@(0)@@(130)@@(115)@@(115)@",
+        "FIXED_SECTION_SOURCE_Ys": "@(0)@@(0)@@(-115)@@(15)@",
+        "FIXED_SECTION_ANGLEs": "@(0)@@(0)@@(90)@@(90)@",
+        "FIXED_SECTION_LENGTHs": "@(100)@@(100)@@(100)@@(100)@"
+    }})", "morty/master_templates/task_11.tpl.json");
+
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::test::prepareInputForMortyUCD("0,115,-90,0,10,1.5707963;", -0.5f, 3, 3, "AUTO");
+    const auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(main.find("INIT env.veh___609___.on_straight_section = 2;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.abs_pos = 84;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.v = 20;"), std::string::npos);
+}
+
 #if defined(__linux__)
 TEST_F(MortyLiveTests, ReusesTranslationAndRunsNoFalseSpec) {
     installFakeSolvers();
