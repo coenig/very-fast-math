@@ -1,0 +1,10 @@
+{
+  "scopeName": "json.final-parameter.injection",
+  "injectionSelector": "L:source.json support.type.property-name.json, L:source.json.comments support.type.property-name.json",
+  "patterns": [
+    {
+      "name": "storage.modifier.final-parameter.json",
+      "match": "(?<=\")![^\"\\\\]*(?:\\\\.[^\"\\\\]*)*"
+    }
+  ]
+}
