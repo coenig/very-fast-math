@@ -1,7 +1,7 @@
 {
    "#TEMPLATE": {
       "UCD_COMPACT_ENCODING": false,
-      "#013": "range(@vehlen, 9, 9);",
+      "#023": "range(@vehlen, 9, 9);",
       "#024": "range(@vehwidth, 7, 7);",
       "ANGLEGRANULARITY": "#{45}#",
       "DISTANCESCALING": "#{1000}#",
