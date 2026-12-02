@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 
+from .morty_helper import load_morty_config
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -357,7 +358,7 @@ def prepare_recording(recording, folder, limit=None):
     from .evaluate_mc_selection import prepare_trial
     from .morty_helper import morty_script_context
 
-    config = json.loads((recording / 'morty/envmodel_config.tpl.json').read_text())
+    config = load_morty_config(recording / 'morty/envmodel_config.tpl.json')
     template = config['#TEMPLATE']
     if (template['UCD_EXP_NUM'] != 7 or not template.get('UCD_TASK7_COMPACT')
             or template['NUMLANES'] + template['LATERAL_LC_GRANULARITY'] != 12):

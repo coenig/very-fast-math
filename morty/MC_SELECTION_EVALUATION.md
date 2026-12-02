@@ -175,9 +175,12 @@ python -m morty.evaluate_mc_selection \
 
 Example reduced-pool stress case:
 
+Set `#TEMPLATE.UCD_EXP_NUM` to `7` in the central config first; its task overlay
+is resolved before each isolated trial is prepared.
+
 ```bash
 python -m morty.evaluate_mc_selection \
-  --config morty/master_templates/task_7_tpl.json --shortcuts on \
+   --config morty/envmodel_config.tpl.json --shortcuts on \
   --policies adaptive --configs 0 5 10 15 --seeds 0 \
   --steps 50 --timeout 300 --tag my_four_config_trial
 ```

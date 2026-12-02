@@ -71,7 +71,7 @@ from .morty_helper import (
     maxDifferenceArray, inverseSortingArray, _latest_nuxmv_runtime_seconds,
     _hash_file, _snapshot_configs, _save_configs_to_archive, archive, morty_script_context,
     VizState, PLANNED_POSITION_COLORS, install_vehicle_graphics_patches, install_world_surface_patches,
-    RunScheduler, MCConfigSelector, load_run_settings, load_visualization_settings,
+    RunScheduler, MCConfigSelector, load_morty_config, load_run_settings, load_visualization_settings,
     snapshot_mc_results_offsets, run_reached_threshold, discard_run,
     clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound,
     save_simulation_snapshot,
@@ -131,8 +131,7 @@ if args.vehicle_label_size <= 0:
 if args.planned_position_marker_size <= 0:
     parser.error('--planned_position_marker_size must be a positive integer')
 try:
-    with open('morty/envmodel_config.tpl.json') as config_file:
-        d = json.load(config_file)
+    d = load_morty_config()
     vars(args).update(load_run_settings(d['#TEMPLATE']))
     vars(args).update(load_visualization_settings(d['#TEMPLATE']))
 except (OSError, ValueError, KeyError, TypeError) as error:

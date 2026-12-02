@@ -442,6 +442,34 @@ nlohmann::json McWorkflow::getJSON(const std::string& path) const
 
 static const std::string DUMMY_RANGE_VAR_NAME{ "DUMMYVAR" };
 
+nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
+{
+   auto config = getJSON(path);
+   if (!config.contains(JSON_TEMPLATE_DENOTER) || !config[JSON_TEMPLATE_DENOTER].is_object()) return config;
+   auto& central = config[JSON_TEMPLATE_DENOTER];
+   if (!central.contains("UCD_EXP_NUM")) return config;
+   const auto& task = central["UCD_EXP_NUM"];
+   if (!task.is_number_integer() || task.get<int>() < 0) {
+      addFatalError("UCD_EXP_NUM must be a nonnegative integer in '" + path + "'.");
+      return {};
+   }
+   const auto task_path = std::filesystem::path(path).parent_path() / "master_templates"
+      / ("task_" + std::to_string(task.get<int>()) + ".tpl.json");
+   if (!std::filesystem::exists(task_path)) return config;
+   const auto overrides = getJSON(task_path.string());
+   if (!overrides.contains(JSON_TEMPLATE_DENOTER) || !overrides[JSON_TEMPLATE_DENOTER].is_object()) {
+      addFatalError("Task config must contain a #TEMPLATE object: '" + task_path.string() + "'.");
+      return {};
+   }
+   const auto& values = overrides[JSON_TEMPLATE_DENOTER];
+   if (values.contains("UCD_EXP_NUM") && (!values["UCD_EXP_NUM"].is_number_integer() || values["UCD_EXP_NUM"] != task)) {
+      addFatalError("Task config cannot change UCD_EXP_NUM: '" + task_path.string() + "'.");
+      return {};
+   }
+   central.update(values);
+   return config;
+}
+
 void McWorkflow::preprocessAndRewriteJSONTemplate(
    const std::string& path_template, 
    const std::string& json_tpl_filename,
@@ -452,7 +480,7 @@ void McWorkflow::preprocessAndRewriteJSONTemplate(
 
    std::string s{};
 
-   nlohmann::json j_template = getJSON(path_json_template);
+   nlohmann::json j_template = getTemplateJSON(path_json_template);
    nlohmann::json j_out = {};
    const bool is_ltl{ isLTL(JSON_TEMPLATE_DENOTER, path_template, json_tpl_filename) };
 
@@ -607,8 +635,8 @@ bool McWorkflow::putJSONIntoDataPack(const std::string& path_template, const std
    bool config_valid{ false };
 
    try {
-      nlohmann::json j = nlohmann::json::parse(
-         StaticHelper::readFile(path_template + "/" + (from_template ? filename_json_template : getJsonFileNameFromJsonTemplateFileName(filename_json_template))));
+      const auto path = path_template + "/" + (from_template ? filename_json_template : getJsonFileNameFromJsonTemplateFileName(filename_json_template));
+      nlohmann::json j = from_template ? getTemplateJSON(path) : getJSON(path);
 
       for (auto& [key_config, value_config] : j.items()) {
          if (key_config == config_name) {
@@ -775,7 +803,8 @@ std::string McWorkflow::getValueForJSONKeyAsString(
    const std::string& config_name) const
 {
    std::string json_file_name{ config_name == JSON_TEMPLATE_DENOTER ? filename_json_template : getJsonFileNameFromJsonTemplateFileName(filename_json_template) };
-   nlohmann::json json = getJSON(path_template + "/" + json_file_name);
+   const auto path = path_template + "/" + json_file_name;
+   nlohmann::json json = config_name == JSON_TEMPLATE_DENOTER ? getTemplateJSON(path) : getJSON(path);
    return getValueForJSONKeyAsStringPlain(key_to_find, json, config_name);
 }
 

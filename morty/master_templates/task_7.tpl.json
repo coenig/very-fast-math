@@ -1,0 +1,16 @@
+{
+   "#TEMPLATE": {
+      "FIXED_SECTION_IDs": "@(0)@",
+      "FIXED_SECTION_SOURCE_Xs": "@(0)@",
+      "FIXED_SECTION_SOURCE_Ys": "@(0)@",
+      "FIXED_SECTION_ANGLEs": "@(0)@",
+      "FIXED_SECTION_LENGTHs": "@(10000)@",
+      "NONEGOS": 10,
+      "LATERAL_LC_GRANULARITY": 10,
+      "MAX_JUMP_OVER_TECHNICAL_LANES": 7,
+      "FORWARD_DRIVING_CAR_IDS": "@(0)@",
+      "BACKWARD_DRIVING_CAR_IDS": "@(1)@",
+      "UCD_VISU_CAMERA_PADDING_M": 2.0,
+      "UCD_USE_SHORTCUT": true
+   }
+}

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from .morty_helper import MCConfigSelector
+from .morty_helper import MCConfigSelector, load_morty_config
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -377,7 +377,7 @@ def main():
         import shapely
     except ImportError:
         parser.error('Clearance measurements require Shapely: python -m pip install "shapely>=2,<3"')
-    config = json.loads(args.config.read_text())
+    config = load_morty_config(args.config)
     if args.shortcuts is not None:
         config['#TEMPLATE']['UCD_USE_SHORTCUT'] = args.shortcuts == 'on'
     count = len([name for name in config['#TEMPLATE']['UCD_CONFIG_PRIOS'].split(';') if name])

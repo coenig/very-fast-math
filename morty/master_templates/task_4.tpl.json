@@ -1,0 +1,23 @@
+{
+   "#TEMPLATE": {
+      "#013": "range(@vehlen, 5, 7);",
+      "#024": "range(@vehwidth, 6, 8);",
+      "BMC_CNT": 100,
+      "UCD_TASK7_COMPACT": false,
+      "FACTORED_CROSSING_CHECKS": false,
+      "FIXED_SECTION_IDs": "@(0)@",
+      "FIXED_SECTION_SOURCE_Xs": "@(0)@",
+      "FIXED_SECTION_SOURCE_Ys": "@(0)@",
+      "FIXED_SECTION_ANGLEs": "@(0)@",
+      "FIXED_SECTION_LENGTHs": "@(10000)@",
+      "MIN_TIME_BETWEEN_LANECHANGES": 1,
+      "NUMLANES": 4,
+      "LATERAL_LC_GRANULARITY": 10,
+      "VEHICLE_LENGTH": "#{ vehlen }#",
+      "MINSTARTSPEEDNONEGO_UCD": 20,
+      "MAXSTARTSPEEDNONEGO_UCD": 30,
+      "UCD_CONFIG_PRIOS": "_config_vehlen=7_vehwidth=8;_config_vehlen=6_vehwidth=8;_config_vehlen=5_vehwidth=8;_config_vehlen=7_vehwidth=7;_config_vehlen=6_vehwidth=7;_config_vehlen=5_vehwidth=7;_config_vehlen=7_vehwidth=6;_config_vehlen=6_vehwidth=6;_config_vehlen=5_vehwidth=6;",
+      "UCD_MIN_VELOCITY_TO_ALLOW_LC": 10,
+      "UCD_USE_SHORTCUT": true
+   }
+}

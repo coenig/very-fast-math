@@ -51,6 +51,33 @@ def ensure_empty_file(path: str) -> None:
         pass
 
 
+def load_morty_config(path='morty/envmodel_config.tpl.json'):
+    path = Path(path)
+    with path.open() as config_file:
+        config = json.load(config_file)
+    if not isinstance(config, dict) or not isinstance(config.get('#TEMPLATE'), dict):
+        raise ValueError(f'{path} must contain a #TEMPLATE object')
+    template = config['#TEMPLATE']
+    if 'UCD_EXP_NUM' not in template:
+        return config
+    task = template['UCD_EXP_NUM']
+    if type(task) is not int or task < 0:
+        raise ValueError('UCD_EXP_NUM must be a nonnegative integer')
+    task_path = path.parent / 'master_templates' / f'task_{task}.tpl.json'
+    if not task_path.exists():
+        return config
+    with task_path.open() as task_file:
+        overrides = json.load(task_file)
+    if not isinstance(overrides, dict) or not isinstance(overrides.get('#TEMPLATE'), dict):
+        raise ValueError(f'{task_path} must contain a #TEMPLATE object')
+    overrides = overrides['#TEMPLATE']
+    if 'UCD_EXP_NUM' in overrides and (type(overrides['UCD_EXP_NUM']) is not int
+                                      or overrides['UCD_EXP_NUM'] != task):
+        raise ValueError(f'{task_path} cannot change UCD_EXP_NUM')
+    template.update(overrides)
+    return config
+
+
 def load_run_settings(template):
     defaults = {
         'start_seed': ('UCD_START_SEED', 0),

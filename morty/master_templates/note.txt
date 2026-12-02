@@ -1,4 +1,16 @@
-The starred templates are to be pasted over "envmodel_config.tpl.json" in the father folder to activate the resp. task.
+Select a task by setting #TEMPLATE.UCD_EXP_NUM in ../envmodel_config.tpl.json.
+Python and the native workflow first read that central config, then overlay
+master_templates/task_<number>.tpl.json if it exists. Do not copy task files
+over the central config: task files are partial, not standalone templates.
+
+Keep shared macros, formulas, paths, run/solver settings, and generic road and
+visualization defaults in the central config. Task files contain only fields
+that add to or differ from those defaults: layout, lane/vehicle counts, task
+tuning, configuration ranges/priorities, and task-specific framing.
+Fields are replaced whole (including arrays and formula strings); no recursive
+merge or deletion syntax is used. Task files must contain a #TEMPLATE object
+and cannot change UCD_EXP_NUM. A missing task file leaves the central defaults
+unchanged. Source files are never rewritten during loading.
 
   Task 0  (Brake to 0)
   Task 1  (Accelerate to 50)
@@ -13,4 +25,6 @@ The starred templates are to be pasted over "envmodel_config.tpl.json" in the fa
 * Task 10 (Reach next section)     Updated August 2, 2026
 * Task 11 (Junction)               Updated November 19, 2026
 
-TODO: Find a good way to encode different tasks as a whole directly within the "envmodel_config.tpl.json", since such artifacts get outdated when development goes on.
+The starred tasks have task_<number>.tpl.json overrides in this folder.
+Generated envmodel_config.json and archived templates contain the effective
+configuration. Rebuild the native library after updating the overlay loader.

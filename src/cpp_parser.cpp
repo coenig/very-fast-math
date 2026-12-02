@@ -15,6 +15,7 @@
 #include "model_checking/smv_parsing/smv_module.h"
 #include "term_compound.h"
 #include "model_checking/environment_model_generator.h"
+#include "model_checking/mc_workflow.h"
 #include "simulation/highway_image.h"
 #include <map>
 #include <algorithm>
@@ -4670,7 +4671,8 @@ std::string vfm::CppParser::generateEnvModel(
 
       if (StaticHelper::existsFileSafe(path_to_template_json)) {
          addNote("Copying tpl.json '" + source_path.string() + "' to generated location ('" + dest_path.string() + "').");
-         std::filesystem::copy(source_path, dest_path, std::filesystem::copy_options::overwrite_existing);
+         const auto config = mc::McWorkflow{}.getTemplateJSON(source_path.string());
+         StaticHelper::writeTextToFile(config.dump(3), dest_path);
       } else {
          addFatalError("tpl.json not found in expected location '" + path_to_template_json + "'. Nothing copied.");
       }

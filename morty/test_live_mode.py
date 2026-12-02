@@ -14,6 +14,49 @@ from . import morty_helper as helper
 
 
 class LiveModeTests(unittest.TestCase):
+    def test_task_config_overlays_are_optional_and_do_not_modify_sources(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            central = {'#TEMPLATE': {'UCD_EXP_NUM': 11, 'BMC_CNT': 30,
+                                     'UCD_START_SEED': 115, 'FIXED_SECTION_IDs': '@(0)@'}}
+            path.write_text(json.dumps(central))
+            self.assertEqual(helper.load_morty_config(path), central)
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            task_path = tasks / 'task_11.tpl.json'
+            overrides = {'#TEMPLATE': {'BMC_CNT': 50, 'FIXED_SECTION_IDs': '@(0)@@(1)@',
+                                       'UCD_VISU_SCREEN_WIDTH': 700}}
+            task_path.write_text(json.dumps(overrides))
+            config = helper.load_morty_config(path)
+            self.assertEqual(config['#TEMPLATE'], dict(central['#TEMPLATE'], **overrides['#TEMPLATE']))
+            self.assertEqual(json.loads(path.read_text()), central)
+            self.assertEqual(json.loads(task_path.read_text()), overrides)
+            for bad in ({}, {'#TEMPLATE': []}, {'#TEMPLATE': {'UCD_EXP_NUM': 7}},
+                        {'#TEMPLATE': {'UCD_EXP_NUM': True}}):
+                task_path.write_text(json.dumps(bad))
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    helper.load_morty_config(path)
+            task_path.write_text('{invalid')
+            with self.assertRaises(ValueError):
+                helper.load_morty_config(path)
+            for task in (None, -1, True, '11', 11.5):
+                path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': task}}))
+                with self.subTest(task=task), self.assertRaisesRegex(ValueError, 'UCD_EXP_NUM'):
+                    helper.load_morty_config(path)
+
+    def test_stitching_uses_task_priorities(self):
+        from . import stitch_gifs, stitch_pngs
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': 10, 'UCD_CONFIG_PRIOS': 'central;'}}))
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            (tasks / 'task_10.tpl.json').write_text(json.dumps({'#TEMPLATE': {'UCD_CONFIG_PRIOS': 'task;other;'}}))
+            for module in (stitch_gifs, stitch_pngs):
+                with patch.object(module, '_TPL_JSON', path):
+                    self.assertEqual(module.load_config_prios_from_template(), ['task', 'other'])
+
     @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
     def test_addons_expand_per_configuration_during_input_preparation(self):
         import ctypes
@@ -518,6 +561,7 @@ class LiveModeTests(unittest.TestCase):
         with (
             patch('sys.argv', ['morty', *options]),
             patch('shutil.which', return_value='/usr/bin/timeout'),
+            patch.object(helper, 'load_morty_config', return_value={'#TEMPLATE': template or {}}),
         ):
             exec(compile(ast.Module(body=module.body[:plotting_start], type_ignores=[]),
                          '<driver options>', 'exec'), namespace)

@@ -19,8 +19,34 @@ and starting seed and use, for example (`--force` deletes existing results, incl
 python3 -m morty.morty --force -n 1 --record_video
 ```
 
-Task-specific framing is configured in `#TEMPLATE` in
-[envmodel_config.tpl.json](envmodel_config.tpl.json), not on the command line.
+### Central Config and Task Overrides
+
+Select the task with `#TEMPLATE.UCD_EXP_NUM` in
+[envmodel_config.tpl.json](envmodel_config.tpl.json). Python and the native workflow
+load this central config first, then overlay the fields in
+`master_templates/task_<number>.tpl.json` if that file exists. For example, task 11
+loads [master_templates/task_11.tpl.json](master_templates/task_11.tpl.json).
+There is no copying or rewriting of either source file. Missing task files leave
+the central config unchanged. Rebuild the native library after updating the loader.
+
+The central config owns shared macros, formulas, paths, run/solver settings, and
+generic road and visualization defaults. Task files contain only task-specific
+differences: layout, lane/vehicle counts, model tuning, ranges/priorities, and
+framing. Overrides replace whole field values, not individual array elements or
+parts of formula strings. Each task file contains a partial `#TEMPLATE` object
+and cannot change `UCD_EXP_NUM`; matching values need not be repeated.
+Task fields take precedence, so edit the task file when changing an overridden
+value. Files in this folder are no longer standalone configurations.
+
+Changing `UCD_START_SEED`, `UCD_STEPS_PER_RUN`, or the solver policy in the central
+config now applies to every task. The currently selected task-11 configuration
+was preserved during the split, including its 900-by-900 window. Tasks 4 and 10
+also inherit these shared run settings instead of using older implicit defaults.
+Evaluation tools resolve overlays before creating isolated trial configs, and
+generated configs and archived templates capture the effective configuration.
+
+Task-specific framing is configured in the central/task `#TEMPLATE` fields,
+not on the command line.
 `UCD_VISU_ZOOM_TO_ROADS` selects both the target and zoom: positive values frame the
 generated road background; negative values frame the cars using the absolute value
 as the zoom factor. A magnitude of 1 fits, above 1 zooms in, and below 1 zooms out
@@ -29,14 +55,17 @@ background is loaded, positive values fall back to fitting the cars at zoom 1.
 The former `--zoom_to_roads` / `--zoom-to-roads` and `--fit_roads` / `--fit-roads`
 options have been removed; there is no CLI override.
 
-| Template Key | Task 11 Default | Other Tasks Default |
+| Template Key | Task 11 Override | Shared Default |
 | --- | --- | --- |
 | `UCD_VISU_ZOOM_TO_ROADS` | `4.0` | `-1.0` |
-| `UCD_VISU_SCREEN_WIDTH` | `700` | `1500` |
-| `UCD_VISU_SCREEN_HEIGHT` | `700` | `200` |
+| `UCD_VISU_SCREEN_WIDTH` | `900` | `1500` |
+| `UCD_VISU_SCREEN_HEIGHT` | `900` | `200` |
 | `UCD_VISU_CAMERA_PADDING_M` | `30.0` | `30.0` |
 | `UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES` | `20` | `20` |
 | `UCD_VISU_CAMERA_TRANSITION_ALPHA` | `0.01` | `0.01` |
+
+Task 7 overrides camera padding to `2.0` meters. Task 11 inherits the shared
+padding and transition values; the table shows their effective values.
 
 Dimensions must be positive integers (pixels), padding must be finite and
 nonnegative (meters), hold frames must be a nonnegative integer, and alpha must be
@@ -51,8 +80,8 @@ UCD parameters that affect the outcome of a run belong in `#TEMPLATE` in
 visualization-only controls belong in `morty.py` command-line options instead.
 The exception is visualization settings tied to the task, such as framing,
 dimensions, padding, and camera transitions: these belong in the template with
-the `UCD_VISU_` prefix. Keep corresponding saved task templates in
-[master_templates](master_templates) consistent. Do not introduce CLI overrides
+the `UCD_VISU_` prefix. Keep task-only differences in
+[master_templates](master_templates), inheriting shared settings from the central config. Do not introduce CLI overrides
 or a CLI/template precedence hierarchy for template-owned parameters.
 
 Videos are written under `<generated_path>/videos`. To reproduce a single run, set
@@ -222,7 +251,7 @@ safety. The denser ten-car priority trial also timed out; this recommendation is
 current five-car setup, not a general guarantee. See the [safety study](morty/MC_SELECTION_EVALUATION.md).
 
 #### Task 7 Measurements (All Configurations)
-Measured on Linux with nuXmv 2.2.0, using `morty/master_templates/task_7_tpl.json` unchanged
+Measured on Linux with nuXmv 2.2.0, using the former standalone task-7 template unchanged
 apart from isolated output/cache paths: ten vehicles, two lanes, sixteen prioritized models,
 BMC bound 30, shortcuts enabled, seed 0. Model generation is excluded from cycle times.
 The experiment baseline was headless, without video or detailed archives; both modes included

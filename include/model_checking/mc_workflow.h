@@ -120,6 +120,7 @@ public:
    void generatePreview(const std::filesystem::path& path_generated_config_level, const int cex_num);
    void evaluateFormulasInJSON(const nlohmann::json j_template, const std::shared_ptr<std::mutex> formula_evaluation_mutex);
    nlohmann::json getJSON(const std::string& path) const;
+   nlohmann::json getTemplateJSON(const std::string& path) const;
 
    void copyWaitingForPreviewGIF(
       const std::filesystem::path& path_generated,
