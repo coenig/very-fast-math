@@ -54,6 +54,9 @@ also inherit these shared run settings instead of using older implicit defaults.
 Evaluation tools resolve overlays before creating isolated trial configs, and
 generated configs and archived templates capture the effective configuration.
 Standalone archived templates omit `UCD_TASK` so they do not depend on task files.
+With `--detailed_archive`, each run also stores the original central template and
+the selected task inheritance chain under `source_config/` in its archive. These
+files retain their original contents and can be loaded together independently.
 
 #### Final UCD Parameters
 

@@ -69,7 +69,7 @@ from time import perf_counter
 from .morty_helper import (
     ensure_empty_file, min_max_curr, dpoint_following_angle,
     maxDifferenceArray, inverseSortingArray, _latest_nuxmv_runtime_seconds,
-    _hash_file, _snapshot_configs, _save_configs_to_archive, archive, morty_script_context,
+    _hash_file, _snapshot_configs, _save_configs_to_archive, _save_source_configs_to_archive, archive, morty_script_context,
     VizState, PLANNED_POSITION_COLORS, install_vehicle_graphics_patches, install_world_surface_patches,
     RunScheduler, MCConfigSelector, load_morty_config, load_run_settings, load_visualization_settings,
     snapshot_mc_results_offsets, run_reached_threshold, discard_run,
@@ -131,7 +131,8 @@ if args.vehicle_label_size <= 0:
 if args.planned_position_marker_size <= 0:
     parser.error('--planned_position_marker_size must be a positive integer')
 try:
-    d = load_morty_config()
+    config_sources = {} if args.detailed_archive else None
+    d = load_morty_config(source_files=config_sources)
     vars(args).update(load_run_settings(d['#TEMPLATE']))
     vars(args).update(load_visualization_settings(d['#TEMPLATE']))
 except (OSError, ValueError, KeyError, TypeError) as error:
@@ -342,6 +343,14 @@ script_envmodels = r"""
 """
 with morty_script_context(live=args.live) as morty_lib:
     dummy_result = morty_lib.expandScript(script_envmodels.encode('utf-8'), dummy_result, sizeof(dummy_result)).decode()
+if args.detailed_archive:
+    try:
+        generated_sources = {}
+        load_morty_config(source_files=generated_sources)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.error(f'Invalid morty/envmodel_config.tpl.json after model generation: {error}')
+    if generated_sources != config_sources:
+        parser.error('Task configuration files changed during model generation; rerun to archive consistent sources')
 # EO Create EnvModels.
     
 with open('morty/envmodel_config.json') as f:
@@ -862,6 +871,7 @@ for run_id, seedo in scheduler:
     crashed = False
 
     if args.detailed_archive:
+        _save_source_configs_to_archive(run_id, generated_path_prefix, config_sources)
         _save_configs_to_archive(run_id, '0_pristine', generated_path_prefix, ucd_config_prios_str)
 
     # Prepare dry run

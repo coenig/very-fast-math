@@ -15,6 +15,44 @@ from . import morty_helper as helper
 
 
 class LiveModeTests(unittest.TestCase):
+    def test_detailed_archive_preserves_only_used_config_sources(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'envmodel_config.tpl.json'
+            tasks = root / 'master_templates'
+            tasks.mkdir()
+            path.write_text('{"#TEMPLATE":{"UCD":true,"UCD_TASK":"task_4.tpl.json"}}\n')
+            (tasks / 'task_4.tpl.json').write_text('{"EXTENDS":"task_0-4.tpl.json","#TEMPLATE":{"UCD_EXP_NUM":4}}\n')
+            (tasks / 'task_0-4.tpl.json').write_text('{"#TEMPLATE":{"NUMLANES":4}}\n')
+            (tasks / 'task_7.tpl.json').write_text('{"#TEMPLATE":{"UCD_EXP_NUM":7}}\n')
+            sources = {}
+            config = helper.load_morty_config(path, source_files=sources)
+            self.assertEqual(config['#TEMPLATE']['NUMLANES'], 4)
+            (tasks / 'task_0-4.tpl.json').write_text('{"#TEMPLATE":{"NUMLANES":9}}\n')
+            helper._save_source_configs_to_archive(3, str(root / 'exp'), sources)
+            archive = root / 'exp/detailed_archive/run_3/source_config'
+            self.assertEqual({item.relative_to(archive) for item in archive.rglob('*') if item.is_file()},
+                             {Path('envmodel_config.tpl.json'), Path('master_templates/task_4.tpl.json'),
+                              Path('master_templates/task_0-4.tpl.json')})
+            self.assertEqual(helper.load_morty_config(archive / path.name), config)
+            for relative_path, content in sources.items():
+                self.assertEqual((archive / relative_path).read_bytes(), content)
+
+    def test_source_capture_supports_legacy_range_and_no_task(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'envmodel_config.tpl.json'
+            tasks = root / 'master_templates'
+            tasks.mkdir()
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': 4}}))
+            (tasks / 'task_0-4.tpl.json').write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 4}}))
+            sources = {}
+            helper.load_morty_config(path, source_files=sources)
+            self.assertEqual(set(sources), {Path(path.name), Path('master_templates/task_0-4.tpl.json')})
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': 6}}))
+            helper.load_morty_config(path, source_files=sources)
+            self.assertEqual(set(sources), {Path(path.name)})
+
     def test_real_task_leaves_and_standalone_evaluation_template(self):
         from .evaluate_mc_selection import prepare_trial
 

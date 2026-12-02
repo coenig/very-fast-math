@@ -67,9 +67,9 @@ def normalize_ucd_parameters(parameters, source):
     return normalized, final_fields
 
 
-def _load_task_overrides(task_path, is_ucd):
-    with task_path.open() as task_file:
-        overrides = json.load(task_file)
+def _load_task_overrides(task_path, is_ucd, source_files=None):
+    content = task_path.read_bytes()
+    overrides = json.loads(content)
     if not isinstance(overrides, dict) or not isinstance(overrides.get('#TEMPLATE'), dict):
         raise ValueError(f'{task_path} must contain a #TEMPLATE object')
     parent = overrides.get('EXTENDS', '')
@@ -79,13 +79,19 @@ def _load_task_overrides(task_path, is_ucd):
     final_fields = set()
     if is_ucd:
         values, final_fields = normalize_ucd_parameters(values, task_path)
+    if source_files is not None:
+        source_files[Path('master_templates') / task_path.name] = content
     return values, final_fields, parent
 
 
-def load_morty_config(path='morty/envmodel_config.tpl.json'):
+def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=None):
+    """Load the effective config and optionally capture its selected source files as bytes."""
     path = Path(path)
-    with path.open() as config_file:
-        config = json.load(config_file)
+    content = path.read_bytes()
+    config = json.loads(content)
+    if source_files is not None:
+        source_files.clear()
+        source_files[Path(path.name)] = content
     if not isinstance(config, dict) or not isinstance(config.get('#TEMPLATE'), dict):
         raise ValueError(f'{path} must contain a #TEMPLATE object')
     template = config['#TEMPLATE']
@@ -140,7 +146,7 @@ def load_morty_config(path='morty/envmodel_config.tpl.json'):
         if task_path in visited:
             raise ValueError(f'Task config inheritance cycle at {task_path}')
         visited.add(task_path)
-        values, task_finals, parent = _load_task_overrides(task_path, is_ucd)
+        values, task_finals, parent = _load_task_overrides(task_path, is_ucd, source_files)
         chain.append((task_path, values, task_finals))
         task_path = task_dir / parent if parent else None
     for task_path, values, task_finals in reversed(chain):
@@ -478,6 +484,13 @@ def _snapshot_configs(ucd_config_prios_str: List[str], generated_path_prefix: st
                 file_hashes[rel_path] = _hash_file(full_path)
         snap[config_name] = file_hashes
     return snap
+
+def _save_source_configs_to_archive(run_id, generated_path_prefix, source_files):
+    archive_path = Path(f'{generated_path_prefix}/detailed_archive/run_{run_id}/source_config')
+    for relative_path, content in source_files.items():
+        destination = archive_path / relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(content)
 
 def _save_configs_to_archive(seedo: int, subfolder: str, generated_path_prefix: str, ucd_config_prios_str: List[str], restrict_to: Optional[Dict[str, List[str]]] = None):
     """Copy config files into the detailed archive under the given subfolder.
