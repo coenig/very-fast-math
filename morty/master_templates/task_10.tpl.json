@@ -1,5 +1,6 @@
 {
    "#TEMPLATE": {
+      "UCD_COMPACT_ENCODING": false,
       "#010": "range(@sections, 2, 2);",
       "#013": "range(@vehlen, 9, 9);",
       "#024": "range(@vehwidth, 7, 7);",
@@ -7,7 +8,6 @@
       "BMC_CNT": 100,
       "DISTANCESCALING": "#{1000}#",
       "TIMESCALING": "#{1000}#",
-      "UCD_TASK7_COMPACT": false,
       "FACTORED_CROSSING_CHECKS": false,
       "LANES_MAX_SPEEDS": "@(70)@@(70)@@(70)@@(70)@@(70)@@(70)@@(70)@@(70)@@(70)@@(70)@",
       "LANES_MIN_SPEEDS": "@(-70)@@(-70)@@(-70)@@(-70)@@(-70)@@(-70)@@(-70)@@(-70)@@(-70)@@(-70)@",

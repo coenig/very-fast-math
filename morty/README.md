@@ -371,13 +371,15 @@ the forward vehicle was about 9.6 cm short of its continuous-position threshold.
 an exact continuous-goal completion claim. Its first planning cycle still took 99.60 s, and
 **the 100 ms target remains unmet**. These finite checks are not a universal safety guarantee.
 
-#### Task 7 Compact Encoding
-The active five-car configuration enables `#TEMPLATE.UCD_TASK7_COMPACT`: integer lane
+#### Compact UCD Encoding
+Tasks 7 and 11 enable `#TEMPLATE.UCD_COMPACT_ENCODING` in their task overlays: integer lane
 coordinates, linear lane-jump constraints, projected acceleration, and conservative
 parked-state specialization, generated directly by the native pipeline. All 16
-bounding-box priorities, shortcuts, and solver bounds are retained. Set the option
-to `false` and restart for the original encoding; it defaults to off in other
-templates. Classical non-UCD generation remains unchanged.
+bounding-box priorities, shortcuts, and solver bounds are retained. Each task
+overlay explicitly sets the option: `true` for tasks 7 and 11, `false` for tasks
+0-4 and 10. It is absent from the central config; the native parameter template
+defaults to `false` when omitted. Set the option to `false` in the selected task
+overlay and restart for the original encoding. Classical non-UCD generation remains unchanged.
 
 After the original 234-query encoding study, 36 production/legacy solves agreed on
 bounded feasibility and six bidirectional witness replays passed. The sum of six

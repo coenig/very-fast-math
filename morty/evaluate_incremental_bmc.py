@@ -360,7 +360,7 @@ def prepare_recording(recording, folder, limit=None):
 
     config = load_morty_config(recording / 'morty/envmodel_config.tpl.json')
     template = config['#TEMPLATE']
-    if (template['UCD_EXP_NUM'] != 7 or not template.get('UCD_TASK7_COMPACT')
+    if (template['UCD_EXP_NUM'] != 7 or not template.get('UCD_COMPACT_ENCODING')
             or template['NUMLANES'] + template['LATERAL_LC_GRANULARITY'] != 12):
         raise ValueError('Replay currently supports compact task 7 with twelve technical lanes')
     queries = [json.loads(line) for line in (recording / 'queries.jsonl').read_text().splitlines()]

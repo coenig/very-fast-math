@@ -93,7 +93,7 @@ def verify(original, factored):
 
 
 def self_test():
-    config = {'UCD': True, 'EGOLESS': True, 'UCD_TASK7_COMPACT': True, 'SIMPLE_LC': True,
+    config = {'UCD': True, 'EGOLESS': True, 'UCD_COMPACT_ENCODING': True, 'SIMPLE_LC': True,
               'SECTIONS': 4, 'SEGMENTS': 1, 'NONEGOS': 2, 'NUMLANES': 3,
               'LATERAL_LC_GRANULARITY': 0, 'MODEL_INTERSECTION_GEOMETRY': True,
               'TIMESCALING': 2000, 'DISTANCESCALING': 4000,

@@ -1,5 +1,6 @@
 {
    "#TEMPLATE": {
+      "UCD_COMPACT_ENCODING": true,
       "FIXED_SECTION_IDs": "@(0)@",
       "FIXED_SECTION_SOURCE_Xs": "@(0)@",
       "FIXED_SECTION_SOURCE_Ys": "@(0)@",

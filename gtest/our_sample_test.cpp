@@ -123,6 +123,7 @@ TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
                   fs::copy_options::overwrite_existing);
         vfm::mc::McWorkflow workflow;
         const auto effective = workflow.getTemplateJSON((folder / "envmodel_config.tpl.json").string());
+        EXPECT_EQ(effective["#TEMPLATE"]["UCD_COMPACT_ENCODING"], task == 7 || task == 11);
         const auto priorities = vfm::StaticHelper::split(effective["#TEMPLATE"]["UCD_CONFIG_PRIOS"].get<std::string>(), ";");
         workflow.preprocessAndRewriteJSONTemplate(folder.string(), "envmodel_config.tpl.json", nullptr);
         const auto expanded = workflow.getJSON((folder / "envmodel_config.json").string());
@@ -378,7 +379,7 @@ static std::string expandCompactUcdTemplate(const std::string& settings = "") {
     const auto template_path = fs::absolute(fs::path(__FILE__).parent_path().parent_path() / "src/templates");
     return vfm::macro::Script::processScript(
         "@{" + template_path.string() + "}@***********.stringToHeap[MY_PATH].nil\n" + R"(
-@{@UCD=true; @EGOLESS=true; @UCD_TASK7_COMPACT=true; @SIMPLE_LC=true;
+@{@UCD=true; @EGOLESS=true; @UCD_COMPACT_ENCODING=true; @SIMPLE_LC=true;
   @SECTIONS=1; @SEGMENTS=1; @NONEGOS=5; @NUMLANES=2; @LATERAL_LC_GRANULARITY=10;
   @MODEL_INTERSECTION_GEOMETRY=false; @TIMESCALING=2000; @DISTANCESCALING=4000;
   @MINACCELNONEGO=-3; @MAXACCELNONEGO=3; @MAX_JUMP_OVER_TECHNICAL_LANES=7;
@@ -389,7 +390,7 @@ static std::string expandCompactUcdTemplate(const std::string& settings = "") {
 
 TEST(SmvTemplateTests, CompactUcdKeepsTheLegacyModeAvailable) {
     const auto compact = expandCompactUcdTemplate();
-    const auto legacy = expandCompactUcdTemplate("@{@UCD_TASK7_COMPACT=false;}@***********.eval.nil");
+    const auto legacy = expandCompactUcdTemplate("@{@UCD_COMPACT_ENCODING=false;}@***********.eval.nil");
     EXPECT_EQ(compact.find("@{"), std::string::npos);
     EXPECT_EQ(compact.find("#error"), std::string::npos);
     EXPECT_NE(compact.find("lane_coordinate : integer;"), std::string::npos);
@@ -418,11 +419,11 @@ TEST(SmvTemplateTests, CompactUcdAcceptsDifferentCountsScalingAndLimits) {
 
 TEST(SmvTemplateTests, CompactOptionOffPreservesNonUcdEgoAndAcceleration) {
         const auto model = expandCompactUcdTemplate(R"(
-@{@UCD=false; @UCD_TASK7_COMPACT=false; @EGOLESS=false; @SIMPLE_LC=false;
+@{@UCD=false; @UCD_COMPACT_ENCODING=false; @EGOLESS=false; @SIMPLE_LC=false;
     @NUMLANES=3; @LATERAL_LC_GRANULARITY=0; @NONEGOS=2;}@***********.eval.nil
 )");
         EXPECT_EQ(model.find("@{"), std::string::npos);
-        EXPECT_EQ(model.find("#error UCD_TASK7_COMPACT"), std::string::npos);
+        EXPECT_EQ(model.find("#error UCD_COMPACT_ENCODING"), std::string::npos);
         EXPECT_EQ(model.find("VFM_TASK7_PARKED"), std::string::npos);
         EXPECT_EQ(model.find("lane_coordinate : integer;"), std::string::npos);
         EXPECT_NE(model.find("veh___609___.a : integer;"), std::string::npos);
@@ -435,8 +436,8 @@ TEST(SmvTemplateTests, CompactOptionOffPreservesNonUcdEgoAndAcceleration) {
 TEST(SmvTemplateTests, CompactUcdOnlyRejectsUnsupportedDynamics) {
     const auto unsupported = expandCompactUcdTemplate("@{@EGOLESS=false;}@***********.eval.nil");
     const auto zero_divisor = expandCompactUcdTemplate("@{@MIN_JUMP_FROM_VELOCITY=3;}@***********.eval.nil");
-    EXPECT_NE(unsupported.find("#error UCD_TASK7_COMPACT"), std::string::npos);
-    EXPECT_NE(zero_divisor.find("#error UCD_TASK7_COMPACT"), std::string::npos);
+    EXPECT_NE(unsupported.find("#error UCD_COMPACT_ENCODING"), std::string::npos);
+    EXPECT_NE(zero_divisor.find("#error UCD_COMPACT_ENCODING"), std::string::npos);
 }
 
 TEST(SmvTemplateTests, CompactUcdFallsBackWithoutStationaryLaneHold) {
@@ -460,7 +461,7 @@ TEST(SmvTemplateTests, Task11ConnectorOverspeedCanOnlyRecover) {
 
 static std::string expandCrossingTemplate(const std::string& settings = "") {
     return expandCompactUcdTemplate(R"(
-@{@SECTIONS=4; @NONEGOS=2; @MODEL_INTERSECTION_GEOMETRY=true; @UCD_TASK7_COMPACT=false; @UCD_EXP_NUM=11;
+@{@SECTIONS=4; @NONEGOS=2; @MODEL_INTERSECTION_GEOMETRY=true; @UCD_COMPACT_ENCODING=false; @UCD_EXP_NUM=11;
   @VEHICLE_LENGTH=5; @VEHICLE_WIDTH=200; @CROSSING_SAFETY_MARGIN=20;}@***********.eval.nil
 @{@(0)@@(1)@@(2)@@(3)@}@***********.stringToHeap[FIXED_SECTION_IDs].nil
 @{@(0)@@(110)@@(100)@@(100)@}@***********.stringToHeap[FIXED_SECTION_SOURCE_Xs].nil
@@ -509,7 +510,7 @@ TEST(SmvTemplateTests, FactoredCrossingDefinesExcludedLaneCasesAsFalse) {
 TEST(SmvTemplateTests, AllVehiclesHavePositionUpdates) {
     for (const bool compact : {false, true}) {
         SCOPED_TRACE(compact ? "compact" : "legacy");
-        const auto model = expandCompactUcdTemplate(compact ? "" : "@{@UCD_TASK7_COMPACT=false;}@***********.eval.nil");
+        const auto model = expandCompactUcdTemplate(compact ? "" : "@{@UCD_COMPACT_ENCODING=false;}@***********.eval.nil");
         EXPECT_EQ(model.find("@{"), std::string::npos);
         EXPECT_EQ(model.find("#error"), std::string::npos);
         for (int vehicle_id = 0; vehicle_id < 5; ++vehicle_id) {

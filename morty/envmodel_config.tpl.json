@@ -55,7 +55,6 @@
       "DISTANCESCALING": "#{4000}#",
       "EGOLESS": true,
       "UCD": true,
-      "UCD_TASK7_COMPACT": true,
       "FEASIBILITY": false,
       "MAXDISTENDPOINTS": 0,
       "KEEP_EGO_FROM_GREEN": true,

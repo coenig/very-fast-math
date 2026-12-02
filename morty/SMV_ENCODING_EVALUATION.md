@@ -10,7 +10,11 @@ provably stationary vehicles. It reduced the sum of six matched-query median tim
 from 25.80 s to 3.83 s, a 6.74x improvement on this small fixture set.
 
 The combined encoding is now implemented in the production generator and enabled
-by `#TEMPLATE.UCD_TASK7_COMPACT` in [envmodel_config.tpl.json](envmodel_config.tpl.json).
+by `#TEMPLATE.UCD_COMPACT_ENCODING` in the
+[task-7 overlay](master_templates/task_7.tpl.json) and
+[task-11 overlay](master_templates/task_11.tpl.json). The
+[central config](envmodel_config.tpl.json) does not contain this option; the
+task-0-4 and task-10 overlays explicitly disable it. The native default remains `false`.
 Bounding-box priorities, all 16 fallbacks, shortcuts, physics, and solver algorithms
 and bounds remain unchanged. The original rewrite experiment is retained in
 [evaluate_smv_encodings.py](evaluate_smv_encodings.py) for comparisons.
@@ -24,11 +28,11 @@ cmake --build build --target runTests --parallel 8
 .venv/bin/python -m morty.morty --live --force_head
 ```
 
-Omit `--force_head` for headless operation. Set `UCD_TASK7_COMPACT` to `false` and
-restart to restore the original encoding. The setting defaults to `false` when
+Omit `--force_head` for headless operation. Set `UCD_COMPACT_ENCODING` to `false`
+in the selected task overlay and restart to restore the original encoding. The setting defaults to `false` when
 absent; other master templates and classical non-UCD mode remain unchanged.
 
-Despite its task-7 name, the option does not require five vehicles, two lanes, a
+The task-neutral option does not require five vehicles, two lanes, a
 particular experiment number, section length, scaling, or speed/acceleration limits.
 Lane bounds, linear jump constraints, and velocity transitions use the configured
 values. It requires concrete ego-less UCD with simple lane changes, positive integer
@@ -253,7 +257,7 @@ Live checks use `UCD_EVALUATION_SMV_ENCODING`, populated from the selected fixtu
 driver does not apply the transformations. `UCD_EVALUATION_CAPTURE_SMV` enables exact
 main-SMV capture during query collection. Individual trial seeds and stopping limits
 are persisted by the existing evaluator. Prototype collection and live checks explicitly
-disable `UCD_TASK7_COMPACT`; stacking an experimental rewrite on the production
+disable `UCD_COMPACT_ENCODING`; stacking an experimental rewrite on the production
 encoding is rejected. To evaluate the production mode itself, use
 `python -m morty.evaluate_mc_selection` with the active template and no experimental
 rewrite setting.

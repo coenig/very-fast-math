@@ -6,14 +6,14 @@
 
 @{
 @{
-#error UCD_TASK7_COMPACT requires distinct scaled jump velocities
+#error UCD_COMPACT_ENCODING requires distinct scaled jump velocities
 }@.if[@{@{MIN_JUMP_FROM_VELOCITY}@.velocityWorldToEnvModelConst == @{MAX_JUMP_UNTIL_VELOCITY}@.velocityWorldToEnvModelConst}@.eval]
-}@**.if[@{UCD_TASK7_COMPACT}@.eval]
+}@**.if[@{UCD_COMPACT_ENCODING}@.eval]
 
    @{
 VAR
       ego.a : integer;  -- Mock EGO interface...
-   }@******.if[@{EGOLESS && !UCD_TASK7_COMPACT}@.eval]
+   }@******.if[@{EGOLESS && !UCD_COMPACT_ENCODING}@.eval]
 
    @{
 @{
@@ -28,8 +28,8 @@ VAR
 @(
 #define VFM_TASK7_PARKED_[i] 0
 )@
-}@**.if[@{UCD_TASK7_COMPACT && SECTIONS == 1 && @{fixed_section_length_0}@.isScriptVarDeclared && @{UCD_MIN_VELOCITY_TO_ALLOW_LC}@.velocityWorldToEnvModelConst > 0}@.eval]
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@**.if[@{UCD_COMPACT_ENCODING && SECTIONS == 1 && @{fixed_section_length_0}@.isScriptVarDeclared && @{UCD_MIN_VELOCITY_TO_ALLOW_LC}@.velocityWorldToEnvModelConst > 0}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 VAR
 @{
 @(
@@ -55,20 +55,20 @@ DEFINE
    veh___6[i]9___.lane_coordinate := VFM_TASK7_PARKED_LANE_[i];
 VAR
 #else
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
    @{veh___6[i]9___.abs_pos}@*.scalingVariable[distance] : integer; -- absolute position on current seclet
    @{veh___6[i]9___.prev_abs_pos}@*.scalingVariable[distance] : integer;
-@{#endif}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+@{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
     @{veh___6[i]9___.prev_rel_pos}@*.scalingVariable[distance] : integer;
-@{#if !VFM_TASK7_PARKED_[i]}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+@{#if !VFM_TASK7_PARKED_[i]}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 @{
     @{veh___6[i]9___.a}@*.scalingVariable[acceleration] : integer;    -- accel in m/s^2, (assume positive accel up to 6m/s^2, which is already a highly tuned sports car)
-}@******.if[@{!UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{!UCD_COMPACT_ENCODING}@.eval]
     @{veh___6[i]9___.v}@*.scalingVariable[velocity] : integer;
 @{
    veh___6[i]9___.lane_coordinate : integer;
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
-@{#endif}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
+@{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
 @{
 @(
@@ -84,7 +84,7 @@ VAR
     veh___6[i]9___.lane_b[j] : boolean;
     }@.for[[j], 0, @{NUM_TECHNICAL_LANES - 1}@.eval]
    )@
-   }@******.if[@{UCD_TASK7_COMPACT}@.eval]
+   }@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
     -- TODO: Assigning sections to cars MIGHT be more efficient the other way around,
     -- i.e., having logic for the three integer variables and calculating the bools from that.
@@ -194,7 +194,7 @@ DEFINE
     veh___6[i]9___.lane_[k] := @{@{!}@.if[@{[k] != [j]}@.eval]veh___6[i]9___.lane_b[j] }@*.for[[j], 0, @{NUM_TECHNICAL_LANES - 1}@.eval, 1, &];
     }@***.for[[k], 1, @{NUM_TECHNICAL_LANES - 1}@.eval]
 )@
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
     @{
     @{0}@**.setScriptVar[normalized_lane_counter, force].nil
@@ -237,7 +237,7 @@ DEFINE
         TRUE: 0;
     esac;
 )@
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
     veh___6[i]9___.lane_min := veh___6[i]9___.lane_0;
     veh___6[i]9___.lane_max := veh___6[i]9___.lane_@{NUM_TECHNICAL_LANES - 1}@.eval[0];
@@ -275,7 +275,7 @@ DEFINE
 
 
 )@
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
    @{################# NOTE THAT THIS PART IS CHANGED AS COMPARED TO TACAS VERSION (might be inefficient) ###################}@.nil
    @{################# FORMERLY: veh___6[i]9___.laterally_overlapping_with_veh_[j] := ((veh___6[i]9___.lane_b1 & veh___6[j]9___.lane_b1) | (veh___6[i]9___.lane_b2 & veh___6[j]9___.lane_b2) | (veh___6[i]9___.lane_b3 & veh___6[j]9___.lane_b3)); ###################}@.nil
    @{################# We now change this part again for the "smoother lane changes" feature (2026-03-13) ###################}@.nil
@@ -316,7 +316,7 @@ INVAR
 INVAR
 @{
     (a_min <= veh___6[i]9___.a & veh___6[i]9___.a <= a_max) &
-}@******.if[@{!UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{!UCD_COMPACT_ENCODING}@.eval]
     (-max_vel <= veh___6[i]9___.v & veh___6[i]9___.v <= max_vel);
 
 -- MAX/MIN velocities per lane.
@@ -525,9 +525,9 @@ ASSIGN
    INIT veh___6[i]9___.prev_abs_pos = 0;
    ASSIGN
 #else
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
     init(veh___6[i]9___.prev_abs_pos) := 0;
-@{#endif}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+@{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
     -- init(veh___6[i]9___.v) := @{MAXSPEEDNONEGO / 2}@.velocityWorldToEnvModelConst;
     @{-- init(veh___6[i]9___.a) := 0;}@******.if[@{!(EGOLESS)}@.eval]
 
@@ -612,9 +612,9 @@ ASSIGN
 #if VFM_TASK7_PARKED_[i]
    TRANS next(veh___6[i]9___.prev_abs_pos) = veh___6[i]9___.abs_pos;
 #else
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
     next(veh___6[i]9___.prev_abs_pos) := veh___6[i]9___.abs_pos;
-@{#endif}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+@{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
 DEFINE
     veh___6[i]9___.current_seclet_length := case
@@ -693,10 +693,10 @@ INVAR veh___6[i]9___.has_arrived_at_previous_seclet_in_last_cycle ->
 #if VFM_TASK7_PARKED_[i]
 TRANS next(veh___6[i]9___.abs_pos) = case
 #else
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 ASSIGN
    next(veh___6[i]9___.abs_pos) := case
-@{#endif}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+@{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
           veh___6[i]9___.will_arrive_at_next_seclet_in_next_cycle : veh___6[i]9___.next_abs_pos - veh___6[i]9___.current_seclet_length;
           veh___6[i]9___.will_arrive_at_previous_seclet_in_next_cycle : veh___6[i]9___.next_abs_pos + veh___6[i]9___.next_seclet_length;
           TRUE : veh___6[i]9___.next_abs_pos;
@@ -713,7 +713,7 @@ ASSIGN
 @(
    next(veh___6[i]9___.v) := min(max(veh___6[i]9___.v + veh___6[i]9___.a, -max_vel), max_vel);
 )@
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
     -- ############ IDEA ###########
     -- Set future road either to 1/0 if it is clear we will end or not end up there, or to {0, 1} whenever there IS a connection,

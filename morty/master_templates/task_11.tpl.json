@@ -1,5 +1,6 @@
 {
    "#TEMPLATE": {
+      "UCD_COMPACT_ENCODING": true,
       "#007": "range(@nonegos, 4, 4);",
       "#008": "range(@lanes, 2, 2);",
       "#010": "range(@sections, 4, 4);",
