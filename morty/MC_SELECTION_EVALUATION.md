@@ -175,7 +175,7 @@ python -m morty.evaluate_mc_selection \
 
 Example reduced-pool stress case:
 
-Set `#TEMPLATE.UCD_EXP_NUM` to `7` in the central config first; its task overlay
+Set `#TEMPLATE.!UCD_TASK` to `"task_7.tpl.json"` in the central config first; its task overlay
 is resolved before each isolated trial is prepared.
 
 ```bash

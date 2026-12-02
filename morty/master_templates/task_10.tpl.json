@@ -1,5 +1,6 @@
 {
    "#TEMPLATE": {
+      "!UCD_EXP_NUM": 10,
       "UCD_COMPACT_ENCODING": false,
       "#023": "range(@vehlen, 9, 9);",
       "#024": "range(@vehwidth, 7, 7);",

@@ -67,6 +67,36 @@ TEST(MortyConfigTests, TaskOverlayIsUsedByTemplateConsumers) {
     fs::remove_all(folder);
 }
 
+TEST(MortyConfigTests, ExplicitTaskInheritanceProtectsFinalFields) {
+    const auto folder = fs::temp_directory_path() / ("vfm-task-inheritance-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const auto parent = folder / "master_templates/task_0-4.tpl.json";
+    const auto leaf = folder / "master_templates/task_4.tpl.json";
+    const std::string source = R"({"#TEMPLATE":{"!UCD":true,"!UCD_TASK":"task_4.tpl.json","VALUE":1}})";
+    vfm::StaticHelper::writeTextToFile(source, path);
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"","#TEMPLATE":{"VALUE":2,"!LOCKED":3}})", parent);
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"task_0-4.tpl.json","#TEMPLATE":{"VALUE":4,"UCD_EXP_NUM":4}})", leaf);
+    vfm::mc::McWorkflow workflow;
+    const auto config = workflow.getTemplateJSON(path.string());
+    EXPECT_EQ(config["#TEMPLATE"], nlohmann::json::parse(R"({"UCD":true,"UCD_TASK":"task_4.tpl.json","VALUE":4,"LOCKED":3,"UCD_EXP_NUM":4})"));
+    EXPECT_EQ(vfm::StaticHelper::readFile(path), source);
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"task_0-4.tpl.json","#TEMPLATE":{"LOCKED":3}})", leaf);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "final parameter.*LOCKED");
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"task_4.tpl.json","#TEMPLATE":{}})", parent);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "cycle");
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"missing.tpl.json","#TEMPLATE":{}})", parent);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "not found");
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"../outside.tpl.json","#TEMPLATE":{}})", parent);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "EXTENDS");
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":4,"#TEMPLATE":{}})", parent);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "EXTENDS");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"../task_4.tpl.json"}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "UCD_TASK");
+    fs::remove_all(folder);
+}
+
 TEST(MortyConfigTests, TaskRangesPreserveIdentityAndExactPrecedence) {
     const auto folder = fs::temp_directory_path() / ("vfm-task-ranges-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -161,22 +191,17 @@ TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
     const auto folder = fs::temp_directory_path() / ("vfm-task-expansion-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(folder / "master_templates");
-    for (const auto task : {0, 1, 2, 3, 4, 7, 10, 11}) {
+    fs::copy(repo / "morty/master_templates", folder / "master_templates", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    for (const auto task : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}) {
         auto config = central;
-        const auto selector = central["#TEMPLATE"].contains("!UCD_EXP_NUM") ? "!UCD_EXP_NUM" : "UCD_EXP_NUM";
-        config["#TEMPLATE"][selector] = task;
-        const auto task_name = task <= 4 ? "task_0-4.tpl.json" : "task_" + std::to_string(task) + ".tpl.json";
-        const auto overrides = nlohmann::json::parse(vfm::StaticHelper::readFile(repo / "morty/master_templates" / task_name));
-        EXPECT_LT(overrides["#TEMPLATE"].size(), central["#TEMPLATE"].size());
-        for (const auto& [key, value] : overrides["#TEMPLATE"].items()) {
-            EXPECT_TRUE(!central["#TEMPLATE"].contains(key) || central["#TEMPLATE"][key] != value) << task << ": " << key;
-        }
+        const auto selector = central["#TEMPLATE"].contains("!UCD_TASK") ? "!UCD_TASK" : "UCD_TASK";
+        config["#TEMPLATE"][selector] = "task_" + std::to_string(task) + ".tpl.json";
         vfm::StaticHelper::writeTextToFile(config.dump(), folder / "envmodel_config.tpl.json");
-        fs::copy_file(repo / "morty/master_templates" / task_name, folder / "master_templates" / task_name,
-                  fs::copy_options::overwrite_existing);
         vfm::mc::McWorkflow workflow;
         const auto effective = workflow.getTemplateJSON((folder / "envmodel_config.tpl.json").string());
-        EXPECT_EQ(effective["#TEMPLATE"]["UCD_COMPACT_ENCODING"], task == 7 || task == 11);
+        EXPECT_EQ(effective["#TEMPLATE"]["UCD_EXP_NUM"], task);
+        if (task <= 4) EXPECT_EQ(effective["#TEMPLATE"]["LATERAL_LC_GRANULARITY"], 10);
+        EXPECT_EQ(effective["#TEMPLATE"].value("UCD_COMPACT_ENCODING", false), task == 7 || task == 11);
         const auto priorities = vfm::StaticHelper::split(effective["#TEMPLATE"]["UCD_CONFIG_PRIOS"].get<std::string>(), ";");
         workflow.preprocessAndRewriteJSONTemplate(folder.string(), "envmodel_config.tpl.json", nullptr);
         const auto expanded = workflow.getJSON((folder / "envmodel_config.json").string());

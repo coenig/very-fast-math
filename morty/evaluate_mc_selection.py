@@ -131,6 +131,7 @@ def prepare_trial(folder, config):
                        + shlex.quote(str(REPO / 'external/linux64/nuXmv')) + ' "$@"\n')
     wrapper.chmod(0o755)
     isolated = json.loads(json.dumps(config))
+    isolated['#TEMPLATE'].pop('UCD_TASK', None)
     isolated['#TEMPLATE']['_CACHED_PATH'] = '../cache'
     isolated['#TEMPLATE']['_GENERATED_PATH'] = './generated'
     write_json(folder / 'morty/envmodel_config.tpl.json', isolated)

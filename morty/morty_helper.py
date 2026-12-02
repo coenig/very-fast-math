@@ -72,10 +72,14 @@ def _load_task_overrides(task_path, is_ucd):
         overrides = json.load(task_file)
     if not isinstance(overrides, dict) or not isinstance(overrides.get('#TEMPLATE'), dict):
         raise ValueError(f'{task_path} must contain a #TEMPLATE object')
-    overrides = overrides['#TEMPLATE']
+    parent = overrides.get('EXTENDS', '')
+    if not isinstance(parent, str) or (parent and not re.fullmatch(r'[^/\\]+\.tpl\.json', parent)):
+        raise ValueError(f'Invalid EXTENDS in {task_path}: expected a task filename or empty string')
+    values = overrides['#TEMPLATE']
+    final_fields = set()
     if is_ucd:
-        overrides, _ = normalize_ucd_parameters(overrides, task_path)
-    return overrides
+        values, final_fields = normalize_ucd_parameters(values, task_path)
+    return values, final_fields, parent
 
 
 def load_morty_config(path='morty/envmodel_config.tpl.json'):
@@ -96,37 +100,62 @@ def load_morty_config(path='morty/envmodel_config.tpl.json'):
         for candidate in sorted(task_dir.glob('task_*.tpl.json')):
             if not re.fullmatch(r'task_[0-9]+(-[0-9]+)?\.tpl\.json', candidate.name) or not candidate.is_file():
                 continue
-            protected = final_fields.intersection(_load_task_overrides(candidate, is_ucd))
+            protected = final_fields.intersection(_load_task_overrides(candidate, is_ucd)[0])
             if protected:
                 raise ValueError(f'{candidate} cannot override final parameter(s) '
                                  f'{", ".join(sorted(protected))} declared in {path}')
-    if 'UCD_EXP_NUM' not in template:
-        return config
-    task = template['UCD_EXP_NUM']
-    if type(task) is not int or task < 0:
+    task = template.get('UCD_EXP_NUM')
+    if 'UCD_EXP_NUM' in template and (type(task) is not int or task < 0):
         raise ValueError('UCD_EXP_NUM must be a nonnegative integer')
-    task_path = task_dir / f'task_{task}.tpl.json'
-    if not task_path.exists():
-        matches = []
-        for candidate in sorted(task_dir.glob('task_*-*.tpl.json')):
-            match = re.fullmatch(r'task_([0-9]+)-([0-9]+)\.tpl\.json', candidate.name)
-            if match is None or not candidate.is_file():
-                continue
-            first, last = map(int, match.groups())
-            if first > last:
-                raise ValueError(f'Task config range is reversed: {candidate}')
-            if first <= task <= last:
-                matches.append(candidate)
-        if len(matches) > 1:
-            raise ValueError(f'Overlapping task config ranges for task {task}: {matches}')
-        if not matches:
-            return config
-        task_path = matches[0]
-    overrides = _load_task_overrides(task_path, is_ucd)
-    if 'UCD_EXP_NUM' in overrides and (type(overrides['UCD_EXP_NUM']) is not int
-                                      or overrides['UCD_EXP_NUM'] != task):
-        raise ValueError(f'{task_path} cannot change UCD_EXP_NUM')
-    template.update(overrides)
+    explicit = 'UCD_TASK' in template
+    if explicit:
+        task_name = template['UCD_TASK']
+        if not isinstance(task_name, str) or not re.fullmatch(r'[^/\\]+\.tpl\.json', task_name):
+            raise ValueError('UCD_TASK must be a task filename')
+        task_path = task_dir / task_name
+    elif task is not None:
+        task_path = task_dir / f'task_{task}.tpl.json'
+        if not task_path.exists():
+            matches = []
+            for candidate in sorted(task_dir.glob('task_*-*.tpl.json')):
+                match = re.fullmatch(r'task_([0-9]+)-([0-9]+)\.tpl\.json', candidate.name)
+                if match is None or not candidate.is_file():
+                    continue
+                first, last = map(int, match.groups())
+                if first > last:
+                    raise ValueError(f'Task config range is reversed: {candidate}')
+                if first <= task <= last:
+                    matches.append(candidate)
+            if len(matches) > 1:
+                raise ValueError(f'Overlapping task config ranges for task {task}: {matches}')
+            if not matches:
+                return config
+            task_path = matches[0]
+    else:
+        return config
+
+    chain = []
+    visited = set()
+    while task_path is not None:
+        if task_path in visited:
+            raise ValueError(f'Task config inheritance cycle at {task_path}')
+        visited.add(task_path)
+        values, task_finals, parent = _load_task_overrides(task_path, is_ucd)
+        chain.append((task_path, values, task_finals))
+        task_path = task_dir / parent if parent else None
+    for task_path, values, task_finals in reversed(chain):
+        protected = final_fields.intersection(values)
+        if protected:
+            raise ValueError(f'{task_path} cannot override final parameter(s) {", ".join(sorted(protected))}')
+        if 'UCD_TASK' in values:
+            raise ValueError(f'{task_path} cannot change UCD_TASK')
+        if not explicit and 'UCD_EXP_NUM' in values and (type(values['UCD_EXP_NUM']) is not int
+                                                        or values['UCD_EXP_NUM'] != task):
+            raise ValueError(f'{task_path} cannot change UCD_EXP_NUM')
+        template.update(values)
+        final_fields.update(task_finals)
+    if 'UCD_EXP_NUM' in template and (type(template['UCD_EXP_NUM']) is not int or template['UCD_EXP_NUM'] < 0):
+        raise ValueError('UCD_EXP_NUM must be a nonnegative integer')
     return config
 
 

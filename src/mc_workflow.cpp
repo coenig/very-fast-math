@@ -472,17 +472,31 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
       return normalized;
    };
    if (is_ucd) central = normalize_parameters(central, path, final_fields);
-   const auto load_task_values = [&](const std::filesystem::path& task_path) -> nlohmann::json {
+   const auto load_task_values = [&](const std::filesystem::path& task_path, std::set<std::string>& task_finals,
+                                     std::string& parent) -> nlohmann::json {
+      if (!std::filesystem::is_regular_file(task_path)) {
+         addFatalError("Task config not found: '" + task_path.string() + "'.");
+         return {};
+      }
       const auto overrides = getJSON(task_path.string());
       if (!overrides.contains(JSON_TEMPLATE_DENOTER) || !overrides[JSON_TEMPLATE_DENOTER].is_object()) {
          addFatalError("Task config must contain a #TEMPLATE object: '" + task_path.string() + "'.");
          return {};
       }
-      auto values = overrides[JSON_TEMPLATE_DENOTER];
-      if (is_ucd) {
-         std::set<std::string> task_final_fields;
-         values = normalize_parameters(values, task_path.string(), task_final_fields);
+      static const std::regex filename{ R"([^/\\]+\.tpl\.json)" };
+      if (overrides.contains("EXTENDS")) {
+         if (!overrides["EXTENDS"].is_string()) {
+            addFatalError("Invalid EXTENDS in '" + task_path.string() + "'.");
+            return {};
+         }
+         parent = overrides["EXTENDS"].get<std::string>();
+         if (!parent.empty() && !std::regex_match(parent, filename)) {
+            addFatalError("Invalid EXTENDS in '" + task_path.string() + "'.");
+            return {};
+         }
       }
+      auto values = overrides[JSON_TEMPLATE_DENOTER];
+      if (is_ucd) values = normalize_parameters(values, task_path.string(), task_finals);
       return values;
    };
    const auto task_dir = std::filesystem::path(path).parent_path() / "master_templates";
@@ -497,7 +511,9 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
       }
       std::sort(task_paths.begin(), task_paths.end());
       for (const auto& task_path : task_paths) {
-         const auto values = load_task_values(task_path);
+         std::set<std::string> task_finals;
+         std::string parent;
+         const auto values = load_task_values(task_path, task_finals, parent);
          if (values.is_null()) return {};
          for (const auto& name : final_fields) {
             if (values.contains(name)) {
@@ -508,14 +524,27 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
          }
       }
    }
-   if (!central.contains("UCD_EXP_NUM")) return config;
-   const auto& task = central["UCD_EXP_NUM"];
-   if (!task.is_number_integer() || task.get<int>() < 0) {
+   if (central.contains("UCD_EXP_NUM") && (!central["UCD_EXP_NUM"].is_number_integer()
+      || central["UCD_EXP_NUM"].get<int>() < 0)) {
       addFatalError("UCD_EXP_NUM must be a nonnegative integer in '" + path + "'.");
       return {};
    }
-   auto task_path = task_dir / ("task_" + std::to_string(task.get<int>()) + ".tpl.json");
-   if (!std::filesystem::exists(task_path)) {
+   const bool explicit_task = central.contains("UCD_TASK");
+   if (!explicit_task && !central.contains("UCD_EXP_NUM")) return config;
+   const auto task = central.value("UCD_EXP_NUM", -1);
+   std::filesystem::path task_path;
+   if (explicit_task) {
+      static const std::regex filename{ R"([^/\\]+\.tpl\.json)" };
+      if (!central["UCD_TASK"].is_string()
+         || !std::regex_match(central["UCD_TASK"].get<std::string>(), filename)) {
+         addFatalError("UCD_TASK must be a task filename in '" + path + "'.");
+         return {};
+      }
+      task_path = task_dir / central["UCD_TASK"].get<std::string>();
+   } else {
+      task_path = task_dir / ("task_" + std::to_string(task) + ".tpl.json");
+   }
+   if (!explicit_task && !std::filesystem::exists(task_path)) {
       if (!std::filesystem::exists(task_dir)) return config;
       static const std::regex range_name{ R"(task_([0-9]+)-([0-9]+)\.tpl\.json)" };
       std::vector<std::filesystem::path> matches;
@@ -535,22 +564,55 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
             addFatalError("Task config range is reversed: '" + candidate.path().string() + "'.");
             return {};
          }
-         if (first <= task.get<int>() && task.get<int>() <= last) matches.push_back(candidate.path());
+         if (first <= task && task <= last) matches.push_back(candidate.path());
       }
       if (matches.size() > 1) {
-         addFatalError("Overlapping task config ranges for task " + std::to_string(task.get<int>()) + ".");
+         addFatalError("Overlapping task config ranges for task " + std::to_string(task) + ".");
          return {};
       }
       if (matches.empty()) return config;
       task_path = matches.front();
    }
-   auto values = load_task_values(task_path);
-   if (values.is_null()) return {};
-   if (values.contains("UCD_EXP_NUM") && (!values["UCD_EXP_NUM"].is_number_integer() || values["UCD_EXP_NUM"] != task)) {
-      addFatalError("Task config cannot change UCD_EXP_NUM: '" + task_path.string() + "'.");
+   using TaskLayer = std::tuple<std::filesystem::path, nlohmann::json, std::set<std::string>>;
+   std::vector<TaskLayer> chain;
+   std::set<std::filesystem::path> visited;
+   while (!task_path.empty()) {
+      if (!visited.insert(task_path).second) {
+         addFatalError("Task config inheritance cycle at '" + task_path.string() + "'.");
+         return {};
+      }
+      std::set<std::string> task_finals;
+      std::string parent;
+      auto values = load_task_values(task_path, task_finals, parent);
+      if (values.is_null()) return {};
+      chain.emplace_back(task_path, values, task_finals);
+      task_path = parent.empty() ? std::filesystem::path{} : task_dir / parent;
+   }
+   for (auto layer = chain.rbegin(); layer != chain.rend(); ++layer) {
+      const auto& [source, values, task_finals] = *layer;
+      for (const auto& name : final_fields) {
+         if (values.contains(name)) {
+            addFatalError("Task config '" + source.string() + "' cannot override final parameter '" + name + "'.");
+            return {};
+         }
+      }
+      if (values.contains("UCD_TASK")) {
+         addFatalError("Task config cannot change UCD_TASK: '" + source.string() + "'.");
+         return {};
+      }
+      if (!explicit_task && values.contains("UCD_EXP_NUM")
+         && (!values["UCD_EXP_NUM"].is_number_integer() || values["UCD_EXP_NUM"] != task)) {
+         addFatalError("Task config cannot change UCD_EXP_NUM: '" + source.string() + "'.");
+         return {};
+      }
+      central.update(values);
+      final_fields.insert(task_finals.begin(), task_finals.end());
+   }
+   if (central.contains("UCD_EXP_NUM") && (!central["UCD_EXP_NUM"].is_number_integer()
+      || central["UCD_EXP_NUM"].get<int>() < 0)) {
+      addFatalError("UCD_EXP_NUM must be a nonnegative integer in '" + path + "'.");
       return {};
    }
-   central.update(values);
    return config;
 }
 

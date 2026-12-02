@@ -21,28 +21,29 @@ python3 -m morty.morty --force -n 1 --record_video
 
 ### Central Config and Task Overrides
 
-Select the task with `#TEMPLATE.!UCD_EXP_NUM` in
-[envmodel_config.tpl.json](envmodel_config.tpl.json). Python and the native workflow
-load this central config first, then overlay the fields in
-`master_templates/task_<number>.tpl.json` if that file exists. For example, task 11
-loads [master_templates/task_11.tpl.json](master_templates/task_11.tpl.json).
-If the exact file is absent, an inclusive range file matching the task is used.
-Tasks 0-4 share [master_templates/task_0-4.tpl.json](master_templates/task_0-4.tpl.json),
-which contains the former task-4 configuration. `UCD_EXP_NUM` remains the selected
-task number, so each task retains its own goal.
+Select the task with `#TEMPLATE.!UCD_TASK` in
+[envmodel_config.tpl.json](envmodel_config.tpl.json), for example `task_4.tpl.json`.
+Python and the native workflow load the central config, then its task ancestors,
+then the selected leaf. A task file may name its parent using top-level `EXTENDS`;
+an empty or missing `EXTENDS` means the central config is its parent. Names are
+filenames within `master_templates`, not paths. Missing files and cycles are errors.
+Tasks 0-4 extend [master_templates/task_0-4.tpl.json](master_templates/task_0-4.tpl.json),
+and each leaf supplies its own `UCD_EXP_NUM` for existing task-specific behavior.
+Source files are never rewritten. Rebuild the native library after updating the loader.
 
-Only one task file is applied. An exact file takes precedence over ranges and
-replaces their configuration rather than extending it. Multiple matching ranges
-or a reversed range are errors when no exact file exists. There is no copying or
-rewriting of either source file. With no match, only central settings are used.
-Rebuild the native library after updating the loader.
+For legacy configs without `UCD_TASK`, `UCD_EXP_NUM` still selects an exact task
+file or one matching inclusive range. Overlapping matching ranges and reversed
+ranges are errors; without a match only central settings are used.
+To use the current leaf files with a legacy config, its central `UCD_EXP_NUM`
+must not be final because each leaf now declares that field. Prefer `UCD_TASK`
+for new configurations.
 
 The central config owns shared macros, formulas, paths, run/solver settings, and
 generic road and visualization defaults. Task files contain only task-specific
 differences: layout, lane/vehicle counts, model tuning, ranges/priorities, and
 framing. Overrides replace whole field values, not individual array elements or
 parts of formula strings. Each task file contains a partial `#TEMPLATE` object
-and cannot change `UCD_EXP_NUM`; matching values need not be repeated.
+and cannot change `UCD_TASK`; matching values need not be repeated.
 Task fields take precedence, so edit the task file when changing an overridden
 value. Files in this folder are no longer standalone configurations.
 
@@ -52,11 +53,12 @@ was preserved during the split, including its 900-by-900 window. Tasks 4 and 10
 also inherit these shared run settings instead of using older implicit defaults.
 Evaluation tools resolve overlays before creating isolated trial configs, and
 generated configs and archived templates capture the effective configuration.
+Standalone archived templates omit `UCD_TASK` so they do not depend on task files.
 
 #### Final UCD Parameters
 
 When the central `#TEMPLATE` has `"UCD": true`, prefix a parameter name with
-`!` to forbid task overrides. For example, replace the central seed field with:
+`!` to forbid descendant overrides. For example, replace the central seed field with:
 
 ```json
 "!UCD_START_SEED": 115
@@ -73,7 +75,7 @@ change their values directly in the central file; `!` only prohibits task overri
 
 Normalization and this check run even without a matching task template or task selector.
 `"!UCD": true` also enables this UCD-only preprocessing. Markers in task parameter
-names are stripped too, but central declarations determine override protection.
+names are stripped too; a final task parameter cannot be changed by descendants.
 Defining both `PARAMETER` and `!PARAMETER`, empty names, or repeated `!!` markers
 is an error. Only parameter names are normalized: `!` in string values or formulas
 is untouched. Source JSON files retain their markers; effective, generated and

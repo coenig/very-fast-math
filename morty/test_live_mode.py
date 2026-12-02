@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,6 +15,71 @@ from . import morty_helper as helper
 
 
 class LiveModeTests(unittest.TestCase):
+    def test_real_task_leaves_and_standalone_evaluation_template(self):
+        from .evaluate_mc_selection import prepare_trial
+
+        source = Path(__file__).parent
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'envmodel_config.tpl.json'
+            shutil.copytree(source / 'master_templates', root / 'master_templates')
+            central = json.loads((source / 'envmodel_config.tpl.json').read_text())
+            for task in range(12):
+                central['#TEMPLATE']['!UCD_TASK'] = f'task_{task}.tpl.json'
+                path.write_text(json.dumps(central))
+                template = helper.load_morty_config(path)['#TEMPLATE']
+                self.assertEqual(template['UCD_EXP_NUM'], task)
+                if task <= 4:
+                    self.assertEqual(template['LATERAL_LC_GRANULARITY'], 10)
+            central['#TEMPLATE']['!UCD_TASK'] = 'task_4.tpl.json'
+            path.write_text(json.dumps(central))
+            config = helper.load_morty_config(path)
+            trial = root / 'trial'
+            prepare_trial(trial, config)
+            standalone = helper.load_morty_config(trial / 'morty/envmodel_config.tpl.json')['#TEMPLATE']
+            self.assertNotIn('UCD_TASK', standalone)
+            self.assertEqual(standalone['UCD_EXP_NUM'], 4)
+            self.assertEqual(standalone['LATERAL_LC_GRANULARITY'], 10)
+            self.assertIn('UCD_TASK', config['#TEMPLATE'])
+
+    def test_explicit_task_inheritance_and_final_fields(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            central = {'#TEMPLATE': {'!UCD': True, '!UCD_TASK': 'task_4.tpl.json', 'VALUE': 1}}
+            path.write_text(json.dumps(central))
+            parent = tasks / 'task_0-4.tpl.json'
+            leaf = tasks / 'task_4.tpl.json'
+            parent.write_text(json.dumps({'EXTENDS': '', '#TEMPLATE': {'VALUE': 2, '!LOCKED': 3}}))
+            leaf.write_text(json.dumps({'EXTENDS': parent.name, '#TEMPLATE': {'VALUE': 4, 'UCD_EXP_NUM': 4}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'],
+                             {'UCD': True, 'UCD_TASK': leaf.name, 'VALUE': 4, 'LOCKED': 3, 'UCD_EXP_NUM': 4})
+            leaf.write_text(json.dumps({'EXTENDS': parent.name, '#TEMPLATE': {'LOCKED': 3}}))
+            with self.assertRaisesRegex(ValueError, 'final parameter.*LOCKED'):
+                helper.load_morty_config(path)
+            parent.write_text(json.dumps({'EXTENDS': leaf.name, '#TEMPLATE': {}}))
+            with self.assertRaisesRegex(ValueError, 'cycle'):
+                helper.load_morty_config(path)
+            parent.write_text(json.dumps({'EXTENDS': 'missing.tpl.json', '#TEMPLATE': {}}))
+            with self.assertRaises(FileNotFoundError):
+                helper.load_morty_config(path)
+            parent.write_text(json.dumps({'EXTENDS': '../outside.tpl.json', '#TEMPLATE': {}}))
+            with self.assertRaisesRegex(ValueError, 'EXTENDS'):
+                helper.load_morty_config(path)
+            parent.write_text(json.dumps({'EXTENDS': 4, '#TEMPLATE': {}}))
+            with self.assertRaisesRegex(ValueError, 'EXTENDS'):
+                helper.load_morty_config(path)
+            parent.write_text(json.dumps({'#TEMPLATE': {}}))
+            leaf.write_text(json.dumps({'EXTENDS': parent.name, '#TEMPLATE': {'UCD_TASK': leaf.name}}))
+            with self.assertRaisesRegex(ValueError, 'UCD_TASK'):
+                helper.load_morty_config(path)
+            self.assertEqual(json.loads(path.read_text()), central)
+            for selector in ('', '../task_4.tpl.json', 4):
+                path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, 'UCD_TASK': selector}}))
+                with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, 'UCD_TASK'):
+                    helper.load_morty_config(path)
+
     def test_task_config_overlays_are_optional_and_do_not_modify_sources(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'envmodel_config.tpl.json'
