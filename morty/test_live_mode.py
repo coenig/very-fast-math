@@ -99,6 +99,9 @@ class LiveModeTests(unittest.TestCase):
                     helper.load_morty_config(path)
             exact = tasks / 'task_2.tpl.json'
             exact.write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 8}}))
+            with self.assertRaisesRegex(ValueError, r'task_0-4\.tpl\.json cannot override final parameter\(s\) UCD '):
+                helper.load_morty_config(path)
+            task_path.write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 4}}))
             self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], dict(expected, NUMLANES=8))
             exact.write_text(json.dumps({'#TEMPLATE': {'BMC_CNT': 50}}))
             with self.assertRaisesRegex(ValueError, 'BMC_CNT'):
@@ -111,6 +114,9 @@ class LiveModeTests(unittest.TestCase):
             path.write_text(json.dumps({'#TEMPLATE': {'UCD': False, '!BMC_CNT': 30}}))
             self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], {'UCD': False, '!BMC_CNT': 30})
             path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, '!BMC_CNT': 30}}))
+            with self.assertRaisesRegex(ValueError, r'task_2\.tpl\.json cannot override'):
+                helper.load_morty_config(path)
+            exact.unlink()
             self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], {'UCD': True, 'BMC_CNT': 30})
 
     def test_stitching_uses_task_priorities(self):

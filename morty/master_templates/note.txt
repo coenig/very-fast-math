@@ -17,8 +17,9 @@ and cannot change UCD_EXP_NUM. A missing task file leaves the central defaults
 unchanged. Source files are never rewritten during loading.
 
 For UCD configs (central UCD or !UCD is true), prefix central parameter names
-with ! to make them final, for example "!UCD_START_SEED": 115. The selected task
-file cannot redeclare a final parameter, even with the same value or a ! prefix.
+with ! to make them final, for example "!UCD_START_SEED": 115. No task file in
+this folder may redeclare a final parameter, whether it is selected or not, even
+with the same value or a ! prefix.
 Python and native loading stop with an error on such overrides, then otherwise
 strip markers from effective parameter names before using the config. This also
 runs without a matching task file. Markers in task names are normalized too;

@@ -134,6 +134,9 @@ TEST(MortyConfigTests, UcdFinalParametersAreNormalizedAndProtected) {
     }
     const auto exact = folder / "master_templates/task_2.tpl.json";
     vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"NUMLANES":8}})", exact);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE),
+                "task_0-4.tpl.json' cannot override final parameter 'UCD'");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"NUMLANES":4}})", task_path);
     EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["NUMLANES"], 8);
     vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":50}})", exact);
     EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "BMC_CNT");
@@ -145,6 +148,8 @@ TEST(MortyConfigTests, UcdFinalParametersAreNormalizedAndProtected) {
     vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":false,"!BMC_CNT":30}})", path);
     EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["!BMC_CNT"], 30);
     vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"!BMC_CNT":30}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "task_2.tpl.json' cannot override");
+    fs::remove(exact);
     EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["BMC_CNT"], 30);
     fs::remove_all(folder);
 }

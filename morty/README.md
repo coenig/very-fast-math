@@ -63,14 +63,15 @@ When the central `#TEMPLATE` has `"UCD": true`, prefix a parameter name with
 ```
 
 Python and the native workflow remove the leading marker before using the
-configuration. The selected exact or range task template cannot redeclare that
-parameter, even with the same value or a `!` prefix; an error names the parameter
-and source files and stops the run. Unmarked central parameters remain overridable.
+configuration. No exact or range task template in `master_templates/` may
+redeclare that parameter, whether it is selected or not, even with the same value
+or a `!` prefix; an error names the parameter and source files and stops the run.
+Unmarked central parameters remain overridable.
 Central parameters that no current task template redeclares are marked final,
 including shared macros, run settings, paths, and the task selector. You can still
 change their values directly in the central file; `!` only prohibits task overrides.
 
-Normalization runs even without a matching task template or task selector.
+Normalization and this check run even without a matching task template or task selector.
 `"!UCD": true` also enables this UCD-only preprocessing. Markers in task parameter
 names are stripped too, but central declarations determine override protection.
 Defining both `PARAMETER` and `!PARAMETER`, empty names, or repeated `!!` markers

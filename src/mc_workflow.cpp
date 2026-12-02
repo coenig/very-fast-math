@@ -8,6 +8,7 @@
 #include "model_checking/mc_workflow.h"
 #include "testing/interactive_testing.h"
 #include "vfmacro/script.h"
+#include <algorithm>
 #include <thread>
 #include <map>
 #include <mutex>
@@ -471,13 +472,48 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
       return normalized;
    };
    if (is_ucd) central = normalize_parameters(central, path, final_fields);
+   const auto load_task_values = [&](const std::filesystem::path& task_path) -> nlohmann::json {
+      const auto overrides = getJSON(task_path.string());
+      if (!overrides.contains(JSON_TEMPLATE_DENOTER) || !overrides[JSON_TEMPLATE_DENOTER].is_object()) {
+         addFatalError("Task config must contain a #TEMPLATE object: '" + task_path.string() + "'.");
+         return {};
+      }
+      auto values = overrides[JSON_TEMPLATE_DENOTER];
+      if (is_ucd) {
+         std::set<std::string> task_final_fields;
+         values = normalize_parameters(values, task_path.string(), task_final_fields);
+      }
+      return values;
+   };
+   const auto task_dir = std::filesystem::path(path).parent_path() / "master_templates";
+   if (!final_fields.empty() && std::filesystem::is_directory(task_dir)) {
+      // Check every task file, not only the selected one.
+      static const std::regex task_name{ R"(task_[0-9]+(-[0-9]+)?\.tpl\.json)" };
+      std::vector<std::filesystem::path> task_paths;
+      for (const auto& candidate : std::filesystem::directory_iterator(task_dir)) {
+         if (candidate.is_regular_file() && std::regex_match(candidate.path().filename().string(), task_name)) {
+            task_paths.push_back(candidate.path());
+         }
+      }
+      std::sort(task_paths.begin(), task_paths.end());
+      for (const auto& task_path : task_paths) {
+         const auto values = load_task_values(task_path);
+         if (values.is_null()) return {};
+         for (const auto& name : final_fields) {
+            if (values.contains(name)) {
+               addFatalError("Task config '" + task_path.string() + "' cannot override final parameter '"
+                  + name + "' declared in '" + path + "'.");
+               return {};
+            }
+         }
+      }
+   }
    if (!central.contains("UCD_EXP_NUM")) return config;
    const auto& task = central["UCD_EXP_NUM"];
    if (!task.is_number_integer() || task.get<int>() < 0) {
       addFatalError("UCD_EXP_NUM must be a nonnegative integer in '" + path + "'.");
       return {};
    }
-   const auto task_dir = std::filesystem::path(path).parent_path() / "master_templates";
    auto task_path = task_dir / ("task_" + std::to_string(task.get<int>()) + ".tpl.json");
    if (!std::filesystem::exists(task_path)) {
       if (!std::filesystem::exists(task_dir)) return config;
@@ -508,23 +544,8 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
       if (matches.empty()) return config;
       task_path = matches.front();
    }
-   const auto overrides = getJSON(task_path.string());
-   if (!overrides.contains(JSON_TEMPLATE_DENOTER) || !overrides[JSON_TEMPLATE_DENOTER].is_object()) {
-      addFatalError("Task config must contain a #TEMPLATE object: '" + task_path.string() + "'.");
-      return {};
-   }
-   auto values = overrides[JSON_TEMPLATE_DENOTER];
-   if (is_ucd) {
-      std::set<std::string> task_final_fields;
-      values = normalize_parameters(values, task_path.string(), task_final_fields);
-      for (const auto& name : final_fields) {
-         if (values.contains(name)) {
-            addFatalError("Task config '" + task_path.string() + "' cannot override final parameter '"
-               + name + "' declared in '" + path + "'.");
-            return {};
-         }
-      }
-   }
+   auto values = load_task_values(task_path);
+   if (values.is_null()) return {};
    if (values.contains("UCD_EXP_NUM") && (!values["UCD_EXP_NUM"].is_number_integer() || values["UCD_EXP_NUM"] != task)) {
       addFatalError("Task config cannot change UCD_EXP_NUM: '" + task_path.string() + "'.");
       return {};

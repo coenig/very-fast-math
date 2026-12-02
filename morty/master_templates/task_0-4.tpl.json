@@ -3,7 +3,6 @@
       "UCD_COMPACT_ENCODING": false,
       "#013": "range(@vehlen, 5, 7);",
       "#024": "range(@vehwidth, 6, 8);",
-      "BMC_CNT": 100,
       "FACTORED_CROSSING_CHECKS": false,
       "FIXED_SECTION_IDs": "@(0)@",
       "FIXED_SECTION_SOURCE_Xs": "@(0)@",

@@ -67,6 +67,17 @@ def normalize_ucd_parameters(parameters, source):
     return normalized, final_fields
 
 
+def _load_task_overrides(task_path, is_ucd):
+    with task_path.open() as task_file:
+        overrides = json.load(task_file)
+    if not isinstance(overrides, dict) or not isinstance(overrides.get('#TEMPLATE'), dict):
+        raise ValueError(f'{task_path} must contain a #TEMPLATE object')
+    overrides = overrides['#TEMPLATE']
+    if is_ucd:
+        overrides, _ = normalize_ucd_parameters(overrides, task_path)
+    return overrides
+
+
 def load_morty_config(path='morty/envmodel_config.tpl.json'):
     path = Path(path)
     with path.open() as config_file:
@@ -79,12 +90,21 @@ def load_morty_config(path='morty/envmodel_config.tpl.json'):
     if is_ucd:
         template, final_fields = normalize_ucd_parameters(template, path)
         config['#TEMPLATE'] = template
+    task_dir = path.parent / 'master_templates'
+    if final_fields:
+        # Check every task file, not only the selected one.
+        for candidate in sorted(task_dir.glob('task_*.tpl.json')):
+            if not re.fullmatch(r'task_[0-9]+(-[0-9]+)?\.tpl\.json', candidate.name) or not candidate.is_file():
+                continue
+            protected = final_fields.intersection(_load_task_overrides(candidate, is_ucd))
+            if protected:
+                raise ValueError(f'{candidate} cannot override final parameter(s) '
+                                 f'{", ".join(sorted(protected))} declared in {path}')
     if 'UCD_EXP_NUM' not in template:
         return config
     task = template['UCD_EXP_NUM']
     if type(task) is not int or task < 0:
         raise ValueError('UCD_EXP_NUM must be a nonnegative integer')
-    task_dir = path.parent / 'master_templates'
     task_path = task_dir / f'task_{task}.tpl.json'
     if not task_path.exists():
         matches = []
@@ -102,17 +122,7 @@ def load_morty_config(path='morty/envmodel_config.tpl.json'):
         if not matches:
             return config
         task_path = matches[0]
-    with task_path.open() as task_file:
-        overrides = json.load(task_file)
-    if not isinstance(overrides, dict) or not isinstance(overrides.get('#TEMPLATE'), dict):
-        raise ValueError(f'{task_path} must contain a #TEMPLATE object')
-    overrides = overrides['#TEMPLATE']
-    if is_ucd:
-        overrides, _ = normalize_ucd_parameters(overrides, task_path)
-        protected = final_fields.intersection(overrides)
-        if protected:
-            raise ValueError(f'{task_path} cannot override final parameter(s) '
-                             f'{", ".join(sorted(protected))} declared in {path}')
+    overrides = _load_task_overrides(task_path, is_ucd)
     if 'UCD_EXP_NUM' in overrides and (type(overrides['UCD_EXP_NUM']) is not int
                                       or overrides['UCD_EXP_NUM'] != task):
         raise ValueError(f'{task_path} cannot change UCD_EXP_NUM')
