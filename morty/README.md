@@ -21,7 +21,7 @@ python3 -m morty.morty --force -n 1 --record_video
 
 ### Central Config and Task Overrides
 
-Select the task with `#TEMPLATE.UCD_EXP_NUM` in
+Select the task with `#TEMPLATE.!UCD_EXP_NUM` in
 [envmodel_config.tpl.json](envmodel_config.tpl.json). Python and the native workflow
 load this central config first, then overlay the fields in
 `master_templates/task_<number>.tpl.json` if that file exists. For example, task 11
@@ -34,7 +34,7 @@ task number, so each task retains its own goal.
 Only one task file is applied. An exact file takes precedence over ranges and
 replaces their configuration rather than extending it. Multiple matching ranges
 or a reversed range are errors when no exact file exists. There is no copying or
-rewriting of either source file. With no match, the central config is unchanged.
+rewriting of either source file. With no match, only central settings are used.
 Rebuild the native library after updating the loader.
 
 The central config owns shared macros, formulas, paths, run/solver settings, and
@@ -52,6 +52,31 @@ was preserved during the split, including its 900-by-900 window. Tasks 4 and 10
 also inherit these shared run settings instead of using older implicit defaults.
 Evaluation tools resolve overlays before creating isolated trial configs, and
 generated configs and archived templates capture the effective configuration.
+
+#### Final UCD Parameters
+
+When the central `#TEMPLATE` has `"UCD": true`, prefix a parameter name with
+`!` to forbid task overrides. For example, replace the central seed field with:
+
+```json
+"!UCD_START_SEED": 115
+```
+
+Python and the native workflow remove the leading marker before using the
+configuration. The selected exact or range task template cannot redeclare that
+parameter, even with the same value or a `!` prefix; an error names the parameter
+and source files and stops the run. Unmarked central parameters remain overridable.
+Central parameters that no current task template redeclares are marked final,
+including shared macros, run settings, paths, and the task selector. You can still
+change their values directly in the central file; `!` only prohibits task overrides.
+
+Normalization runs even without a matching task template or task selector.
+`"!UCD": true` also enables this UCD-only preprocessing. Markers in task parameter
+names are stripped too, but central declarations determine override protection.
+Defining both `PARAMETER` and `!PARAMETER`, empty names, or repeated `!!` markers
+is an error. Only parameter names are normalized: `!` in string values or formulas
+is untouched. Source JSON files retain their markers; effective, generated and
+archived configurations use ordinary names. Non-UCD configs are not normalized.
 
 Task-specific framing is configured in the central/task `#TEMPLATE` fields,
 not on the command line.

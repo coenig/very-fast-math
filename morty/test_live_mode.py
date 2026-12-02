@@ -78,6 +78,41 @@ class LiveModeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'reversed'):
                 helper.load_morty_config(path)
 
+    def test_ucd_final_parameters_are_normalized_and_protected(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            central = {'#TEMPLATE': {'!UCD': True, '!UCD_EXP_NUM': 2,
+                                     '!BMC_CNT': 30, 'NUMLANES': 2, 'TEXT': '!literal'}}
+            path.write_text(json.dumps(central))
+            expected = {'UCD': True, 'UCD_EXP_NUM': 2, 'BMC_CNT': 30,
+                        'NUMLANES': 2, 'TEXT': '!literal'}
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], expected)
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            task_path = tasks / 'task_0-4.tpl.json'
+            task_path.write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 4, '!EXTRA': 7}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], dict(expected, NUMLANES=4, EXTRA=7))
+            for override in ({'BMC_CNT': 50}, {'BMC_CNT': 30}, {'!BMC_CNT': 50},
+                             {'UCD_EXP_NUM': 2}, {'UCD': False}):
+                task_path.write_text(json.dumps({'#TEMPLATE': override}))
+                with self.subTest(override=override), self.assertRaisesRegex(ValueError, 'final parameter'):
+                    helper.load_morty_config(path)
+            exact = tasks / 'task_2.tpl.json'
+            exact.write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 8}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], dict(expected, NUMLANES=8))
+            exact.write_text(json.dumps({'#TEMPLATE': {'BMC_CNT': 50}}))
+            with self.assertRaisesRegex(ValueError, 'BMC_CNT'):
+                helper.load_morty_config(path)
+            self.assertEqual(json.loads(path.read_text()), central)
+            for fields in ({'!BMC_CNT': 30, 'BMC_CNT': 30}, {'!': 1}, {'!!BMC_CNT': 30}):
+                path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, **fields}}))
+                with self.subTest(fields=fields), self.assertRaises(ValueError):
+                    helper.load_morty_config(path)
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD': False, '!BMC_CNT': 30}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], {'UCD': False, '!BMC_CNT': 30})
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, '!BMC_CNT': 30}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], {'UCD': True, 'BMC_CNT': 30})
+
     def test_stitching_uses_task_priorities(self):
         from . import stitch_gifs, stitch_pngs
 

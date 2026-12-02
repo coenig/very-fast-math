@@ -1,4 +1,4 @@
-Select a task by setting #TEMPLATE.UCD_EXP_NUM in ../envmodel_config.tpl.json.
+Select a task by setting #TEMPLATE.!UCD_EXP_NUM in ../envmodel_config.tpl.json.
 Python and the native workflow first read that central config, then overlay
 master_templates/task_<number>.tpl.json if it exists. Otherwise, an inclusive
 range file such as task_0-4.tpl.json is used if its range contains the task.
@@ -15,6 +15,18 @@ Fields are replaced whole (including arrays and formula strings); no recursive
 merge or deletion syntax is used. Task files must contain a #TEMPLATE object
 and cannot change UCD_EXP_NUM. A missing task file leaves the central defaults
 unchanged. Source files are never rewritten during loading.
+
+For UCD configs (central UCD or !UCD is true), prefix central parameter names
+with ! to make them final, for example "!UCD_START_SEED": 115. The selected task
+file cannot redeclare a final parameter, even with the same value or a ! prefix.
+Python and native loading stop with an error on such overrides, then otherwise
+strip markers from effective parameter names before using the config. This also
+runs without a matching task file. Markers in task names are normalized too;
+only central final declarations protect inherited values. Duplicate normalized
+names, empty names and repeated !! prefixes are errors. Values are untouched,
+source files retain markers, and non-UCD configs are not normalized.
+All central fields untouched by current task templates are marked final. Their
+values can still be edited directly in the central config; ! only blocks task overrides.
 
 * Task 0  (Brake to 0)
 * Task 1  (Accelerate to 50)

@@ -448,6 +448,29 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
    auto config = getJSON(path);
    if (!config.contains(JSON_TEMPLATE_DENOTER) || !config[JSON_TEMPLATE_DENOTER].is_object()) return config;
    auto& central = config[JSON_TEMPLATE_DENOTER];
+   const bool is_ucd = (central.contains("UCD") && central["UCD"] == true)
+      || (central.contains("!UCD") && central["!UCD"] == true);
+   std::set<std::string> final_fields;
+   const auto normalize_parameters = [this](const nlohmann::json& parameters, const std::string& source,
+                                            std::set<std::string>& finals) {
+      auto normalized = nlohmann::json::object();
+      for (const auto& [key, value] : parameters.items()) {
+         const bool final = !key.empty() && key.front() == '!';
+         const auto name = final ? key.substr(1) : key;
+         if (name.empty() || name.front() == '!') {
+            addFatalError("Invalid final parameter '" + key + "' in '" + source + "'.");
+            return nlohmann::json{};
+         }
+         if (normalized.contains(name)) {
+            addFatalError("Duplicate parameter '" + name + "' after removing final markers in '" + source + "'.");
+            return nlohmann::json{};
+         }
+         normalized[name] = value;
+         if (final) finals.insert(name);
+      }
+      return normalized;
+   };
+   if (is_ucd) central = normalize_parameters(central, path, final_fields);
    if (!central.contains("UCD_EXP_NUM")) return config;
    const auto& task = central["UCD_EXP_NUM"];
    if (!task.is_number_integer() || task.get<int>() < 0) {
@@ -490,7 +513,18 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
       addFatalError("Task config must contain a #TEMPLATE object: '" + task_path.string() + "'.");
       return {};
    }
-   const auto& values = overrides[JSON_TEMPLATE_DENOTER];
+   auto values = overrides[JSON_TEMPLATE_DENOTER];
+   if (is_ucd) {
+      std::set<std::string> task_final_fields;
+      values = normalize_parameters(values, task_path.string(), task_final_fields);
+      for (const auto& name : final_fields) {
+         if (values.contains(name)) {
+            addFatalError("Task config '" + task_path.string() + "' cannot override final parameter '"
+               + name + "' declared in '" + path + "'.");
+            return {};
+         }
+      }
+   }
    if (values.contains("UCD_EXP_NUM") && (!values["UCD_EXP_NUM"].is_number_integer() || values["UCD_EXP_NUM"] != task)) {
       addFatalError("Task config cannot change UCD_EXP_NUM: '" + task_path.string() + "'.");
       return {};

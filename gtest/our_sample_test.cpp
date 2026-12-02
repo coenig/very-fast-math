@@ -102,6 +102,53 @@ TEST(MortyConfigTests, TaskRangesPreserveIdentityAndExactPrecedence) {
     fs::remove_all(folder);
 }
 
+TEST(MortyConfigTests, UcdFinalParametersAreNormalizedAndProtected) {
+    const auto folder = fs::temp_directory_path() / ("vfm-final-parameters-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const std::string source = R"({"#TEMPLATE":{"!UCD":true,"!UCD_EXP_NUM":2,"!BMC_CNT":30,"LTL_MODE":false,"NUMLANES":2,"TEXT":"!literal"}})";
+    const auto expected = nlohmann::json::parse(R"({"#TEMPLATE":{"UCD":true,"UCD_EXP_NUM":2,"BMC_CNT":30,"LTL_MODE":false,"NUMLANES":2,"TEXT":"!literal"}})");
+    vfm::StaticHelper::writeTextToFile(source, path);
+    vfm::mc::McWorkflow workflow;
+    EXPECT_EQ(workflow.getTemplateJSON(path.string()), expected);
+    const auto task_path = folder / "master_templates/task_0-4.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"NUMLANES":4,"!EXTRA":7}})", task_path);
+    const auto config = workflow.getTemplateJSON(path.string());
+    EXPECT_EQ(config["#TEMPLATE"]["BMC_CNT"], 30);
+    EXPECT_EQ(config["#TEMPLATE"]["NUMLANES"], 4);
+    EXPECT_EQ(config["#TEMPLATE"]["EXTRA"], 7);
+    EXPECT_FALSE(config["#TEMPLATE"].contains("!BMC_CNT"));
+    EXPECT_TRUE(workflow.putJSONIntoDataPack(folder.string(), path.filename().string()));
+    EXPECT_EQ(workflow.getValueForJSONKeyAsString("BMC_CNT", folder.string(), path.filename().string(), vfm::JSON_TEMPLATE_DENOTER), "30");
+    workflow.preprocessAndRewriteJSONTemplate(folder.string(), path.filename().string(), nullptr);
+    const auto expanded = workflow.getJSON((folder / "envmodel_config.json").string());
+    for (const auto& [name, values] : expanded.items()) {
+        EXPECT_EQ(values["BMC_CNT"], 30);
+        EXPECT_FALSE(values.contains("!BMC_CNT"));
+    }
+    for (const auto& override_fields : {R"({"BMC_CNT":50})", R"({"BMC_CNT":30})", R"({"!BMC_CNT":50})",
+                                       R"({"UCD_EXP_NUM":2})", R"({"UCD":false})"}) {
+        vfm::StaticHelper::writeTextToFile("{\"#TEMPLATE\":" + std::string(override_fields) + "}", task_path);
+        EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "final parameter");
+    }
+    const auto exact = folder / "master_templates/task_2.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"NUMLANES":8}})", exact);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["NUMLANES"], 8);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":50}})", exact);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "BMC_CNT");
+    EXPECT_EQ(vfm::StaticHelper::readFile(path), source);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"!BMC_CNT":30,"BMC_CNT":30}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "Duplicate parameter");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"!!BMC_CNT":30}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "Invalid final parameter");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":false,"!BMC_CNT":30}})", path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["!BMC_CNT"], 30);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"!BMC_CNT":30}})", path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["BMC_CNT"], 30);
+    fs::remove_all(folder);
+}
+
 TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
     const auto repo = fs::absolute(fs::path(__FILE__).parent_path().parent_path());
     const auto central_path = repo / "morty/envmodel_config.tpl.json";
@@ -111,7 +158,8 @@ TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
     fs::create_directories(folder / "master_templates");
     for (const auto task : {0, 1, 2, 3, 4, 7, 10, 11}) {
         auto config = central;
-        config["#TEMPLATE"]["UCD_EXP_NUM"] = task;
+        const auto selector = central["#TEMPLATE"].contains("!UCD_EXP_NUM") ? "!UCD_EXP_NUM" : "UCD_EXP_NUM";
+        config["#TEMPLATE"][selector] = task;
         const auto task_name = task <= 4 ? "task_0-4.tpl.json" : "task_" + std::to_string(task) + ".tpl.json";
         const auto overrides = nlohmann::json::parse(vfm::StaticHelper::readFile(repo / "morty/master_templates" / task_name));
         EXPECT_LT(overrides["#TEMPLATE"].size(), central["#TEMPLATE"].size());
@@ -132,7 +180,8 @@ TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
             ASSERT_TRUE(expanded.contains(priority)) << task << ": " << priority;
             EXPECT_EQ(expanded[priority]["UCD_EXP_NUM"], task);
             EXPECT_EQ(expanded[priority]["NONEGOS"], effective["#TEMPLATE"]["NONEGOS"]);
-            EXPECT_EQ(expanded[priority]["UCD_START_SEED"], central["#TEMPLATE"]["UCD_START_SEED"]);
+            const auto seed_key = central["#TEMPLATE"].contains("!UCD_START_SEED") ? "!UCD_START_SEED" : "UCD_START_SEED";
+            EXPECT_EQ(expanded[priority]["UCD_START_SEED"], central["#TEMPLATE"][seed_key]);
         }
     }
     fs::remove_all(folder);

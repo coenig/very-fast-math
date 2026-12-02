@@ -51,6 +51,22 @@ def ensure_empty_file(path: str) -> None:
         pass
 
 
+def normalize_ucd_parameters(parameters, source):
+    normalized = {}
+    final_fields = set()
+    for key, value in parameters.items():
+        final = key.startswith('!')
+        name = key[1:] if final else key
+        if not name or name.startswith('!'):
+            raise ValueError(f'Invalid final parameter {key!r} in {source}')
+        if name in normalized:
+            raise ValueError(f'Duplicate parameter {name!r} after removing final markers in {source}')
+        normalized[name] = value
+        if final:
+            final_fields.add(name)
+    return normalized, final_fields
+
+
 def load_morty_config(path='morty/envmodel_config.tpl.json'):
     path = Path(path)
     with path.open() as config_file:
@@ -58,6 +74,11 @@ def load_morty_config(path='morty/envmodel_config.tpl.json'):
     if not isinstance(config, dict) or not isinstance(config.get('#TEMPLATE'), dict):
         raise ValueError(f'{path} must contain a #TEMPLATE object')
     template = config['#TEMPLATE']
+    is_ucd = template.get('UCD') is True or template.get('!UCD') is True
+    final_fields = set()
+    if is_ucd:
+        template, final_fields = normalize_ucd_parameters(template, path)
+        config['#TEMPLATE'] = template
     if 'UCD_EXP_NUM' not in template:
         return config
     task = template['UCD_EXP_NUM']
@@ -86,6 +107,12 @@ def load_morty_config(path='morty/envmodel_config.tpl.json'):
     if not isinstance(overrides, dict) or not isinstance(overrides.get('#TEMPLATE'), dict):
         raise ValueError(f'{task_path} must contain a #TEMPLATE object')
     overrides = overrides['#TEMPLATE']
+    if is_ucd:
+        overrides, _ = normalize_ucd_parameters(overrides, task_path)
+        protected = final_fields.intersection(overrides)
+        if protected:
+            raise ValueError(f'{task_path} cannot override final parameter(s) '
+                             f'{", ".join(sorted(protected))} declared in {path}')
     if 'UCD_EXP_NUM' in overrides and (type(overrides['UCD_EXP_NUM']) is not int
                                       or overrides['UCD_EXP_NUM'] != task):
         raise ValueError(f'{task_path} cannot change UCD_EXP_NUM')
