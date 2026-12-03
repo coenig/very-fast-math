@@ -1,6 +1,7 @@
 {
    "#TEMPLATE": {
       "!UCD_EXP_NUM": 7,
+      "UCD_SUCCESS_CONDITION": "veh_0.x >= veh_x[NONEGOS - 1] && veh_1.x <= veh_2.x",
       "UCD_COMPACT_ENCODING": true,
       "FIXED_SECTION_IDs": "@(0)@",
       "FIXED_SECTION_SOURCE_Xs": "@(0)@",

@@ -2444,3 +2444,64 @@ VFM_API char* expandScript(const char* input, char* result, size_t resultMaxLeng
    snprintf(result, resultMaxLength, "%s", res.c_str());
    return result;
 }
+
+extern "C" VFM_API int expandScriptChecked(const char* input, char* result, size_t resultMaxLength)
+{
+   if (!input || !result || resultMaxLength == 0) return 1;
+#ifdef CUT_OUT_ALL_DEBUG_OUTPUT_FOR_RELEASE
+   snprintf(result, resultMaxLength, "Checked VFM evaluation requires Failable diagnostics");
+   return 1;
+#else
+   static std::mutex parser_mutex;
+   static std::shared_ptr<vfm::FormulaParser> parser;
+   static size_t parser_uses{ 0 };
+   const std::lock_guard<std::mutex> lock{ parser_mutex };
+   try {
+      if (!parser || parser_uses >= 64) {
+         parser = std::make_shared<vfm::FormulaParser>();
+         parser->addDefaultDynamicTerms();
+         parser->setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid);
+         parser_uses = 0;
+      }
+      parser->resetAllErrors();
+      const auto definitions_version = parser->getDefinitionsVersion();
+      ++parser_uses;
+      auto data = std::make_shared<vfm::DataPack>();
+      data->setErrorOnUndeclaredReads(true);
+      auto diagnostics = std::make_shared<vfm::Failable>("MortySuccessCondition");
+      data->setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid);
+      diagnostics->setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid);
+      const auto singleton = vfm::Failable::getSingleton();
+      const int errors_before = singleton->hasErrorOccurred(vfm::ErrorLevelEnum::error, false);
+      auto script = std::make_shared<vfm::macro::Script>(data, parser);
+      script->setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid);
+      const std::string expanded = macro::Script::processScript(input, macro::Script::DataPreparation::none,
+         false, data, parser, diagnostics, macro::Script::SpecialOption::none, script);
+      const bool failed = parser->hasErrorOccurred(vfm::ErrorLevelEnum::error)
+         || data->hasErrorOccurred(vfm::ErrorLevelEnum::error)
+         || diagnostics->hasErrorOccurred(vfm::ErrorLevelEnum::error)
+         || singleton->hasErrorOccurred(vfm::ErrorLevelEnum::error, false) > errors_before;
+      std::string output = failed ? "VFM script evaluation failed" : expanded;
+      if (failed) {
+         for (const auto& source : { parser->getErrors(), data->getErrors(), diagnostics->getErrors() }) {
+            const auto errors = source.find(vfm::ErrorLevelEnum::error);
+            if (errors != source.end() && !errors->second.empty()) {
+               output = errors->second.front().second;
+               break;
+            }
+         }
+      }
+      const int written = snprintf(result, resultMaxLength, "%s", output.c_str());
+      if (failed || parser->getDefinitionsVersion() != definitions_version) parser.reset();
+      return failed || written < 0 || static_cast<size_t>(written) >= resultMaxLength ? 1 : 0;
+   } catch (const std::exception& error) {
+      parser.reset();
+      snprintf(result, resultMaxLength, "VFM script evaluation failed: %s", error.what());
+      return 1;
+   } catch (...) {
+      parser.reset();
+      snprintf(result, resultMaxLength, "VFM script evaluation failed with an unknown exception");
+      return 1;
+   }
+#endif
+}

@@ -204,6 +204,7 @@ public:
 
    void declareVariable(const std::string& var_name, const bool is_const = false, const bool is_hidden = false);
 
+   void setErrorOnUndeclaredReads(bool enabled) { error_on_undeclared_reads_ = enabled; }
    float getSingleVal(const std::string& var_name) const;
    std::set<std::string> getAllSingleValVarNames(const bool include_hidden = true) const;
    int getAddressOf(const std::string& var_or_arr_name) const;
@@ -396,6 +397,7 @@ public:
 private:
    static std::shared_ptr<DataPack> instance_;
 
+   bool error_on_undeclared_reads_{ false };
    std::shared_ptr<FormulaParser> parser_for_program_parsing_{};
    int external_addresses_need_recalculation_from_{ 0 };
    std::vector<void*> precalculated_external_addresses_{};

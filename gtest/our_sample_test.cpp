@@ -308,6 +308,24 @@ TEST(VfmacroTests, NilYieldsEmptyString) {
     ASSERT_EQ(result, "");
 }
 
+TEST(VfmacroTests, CheckedExpansionReportsParserErrors) {
+    char result[256];
+    EXPECT_EQ(vfm::test::expandScriptChecked("@{@veh_0.v = 7; @veh_1.v = 9; veh_0.v < veh_1.v}@.eval", result, sizeof(result)), 0);
+    EXPECT_EQ(std::string(result), "1.000000");
+    EXPECT_EQ(vfm::test::expandScriptChecked("@{@veh_0.v = 9; @veh_1.v = 7; veh_0.v < veh_1.v}@.eval", result, sizeof(result)), 0);
+    EXPECT_EQ(std::string(result), "0.000000");
+    EXPECT_NE(vfm::test::expandScriptChecked("@{0 + }@.eval", result, sizeof(result)), 0);
+    EXPECT_NE(vfm::test::expandScriptChecked("@{missing_variable > 0}@.eval", result, sizeof(result)), 0);
+    EXPECT_NE(std::string(result).find("missing_variable"), std::string::npos);
+    EXPECT_EQ(vfm::test::expandScriptChecked("@{@vel = array(2); @vel[0] = 7; @vel[1] = 9; @i = 0; @ok = 1; while(i < 2) { @ok = ok && vel[i] > 0; @i = i + 1 }; ok}@.eval", result, sizeof(result)), 0);
+    EXPECT_EQ(std::string(result), "1.000000");
+    EXPECT_EQ(vfm::test::expandScriptChecked("@{@f(foo) { 1 }; foo()}@.eval", result, sizeof(result)), 0);
+    EXPECT_NE(vfm::test::expandScriptChecked("@{foo()}@.eval", result, sizeof(result)), 0);
+    EXPECT_NE(vfm::test::expandScriptChecked("@{@a = array(1); a[0 - 100000]}@.eval", result, sizeof(result)), 0);
+    EXPECT_EQ(vfm::test::expandScriptChecked("@{1}@.eval", result, sizeof(result)), 0);
+    EXPECT_EQ(std::string(result), "1.000000");
+}
+
 TEST(VfmacroTests, ScriptVariableAnnotationsDoNotAddApostrophes) {
     EXPECT_EQ(vfm::macro::Script::processScript(
         "@{42}@*.setScriptVar[test_number]\n@{test_number}@.scriptVar"),

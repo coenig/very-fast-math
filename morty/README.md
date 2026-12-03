@@ -43,11 +43,11 @@ empty string and put the experiment number there as well:
 
 These are fields inside `#TEMPLATE`, not a complete template. `UCD_EXP_NUM` must
 be a nonnegative integer and is still required by the Morty driver: it selects
-the existing task-specific Python and native behavior, including success
-conditions and add-ons. Empty `UCD_TASK` disables task-file selection, not that behavior.
+the existing task-specific Python and native behavior, including add-ons.
+Empty `UCD_TASK` disables task-file selection, not that behavior.
 
 Put every required road layout, vehicle setting, priority, and other task-specific
-value, including `SPEC`, directly in the central `#TEMPLATE`. To migrate an existing task, copy the
+value, including `SPEC` and `UCD_SUCCESS_CONDITION`, directly in the central `#TEMPLATE`. To migrate an existing task, copy the
 desired values from its ancestors and leaf, in that order, into the central file;
 the leaf's value wins when a field occurs more than once. Keep only one version of
 each normalized parameter name. Edit those central values thereafter; changes to
@@ -89,9 +89,45 @@ The persistent solver currently optimizes invariants only; LTL queries fall back
 to the native solver even when `UCD_PERSISTENT_SOLVER` is enabled. Bounded LTL
 shortcuts use the configured BMC bound and slack.
 
-Python success conditions and task add-ons are still selected by `UCD_EXP_NUM`.
-Changing `SPEC` does not automatically change the success condition, so keep the
-two consistent when customizing a goal.
+Task add-ons are still selected by `UCD_EXP_NUM`. Changing `SPEC` does not
+automatically change `UCD_SUCCESS_CONDITION`, so keep the two consistent when
+customizing a goal.
+
+#### Success Conditions
+
+`UCD_SUCCESS_CONDITION` is a plain VFM expression, not a `#{ ... }#` nuXmv
+formula or an `@{ ... }@` script. It is evaluated after the current observations
+are collected and must return `0` or `1`. For example:
+
+```json
+"UCD_SUCCESS_CONDITION": "veh_0.v < veh_1.v"
+```
+
+`NONEGOS` is the number of vehicles. `veh_0.x`, `veh_0.y`, and `veh_0.v`
+refer to the first vehicle's longitudinal position, lateral position, and signed
+velocity in its section frame, in meters and meters per second. Corresponding
+indexed arrays `veh_x`, `veh_y`, and `veh_v` allow loops; for example,
+`veh_x[0]` and `veh_0.x` have the same value. Arrays and dotted names include an
+extra trailing zero at index `NONEGOS` to preserve the original Python conditions.
+The provided task 1 and task 9 conditions therefore remain false, and task 4's
+ordering condition also compares the final vehicle against zero. This compatibility
+behavior can be removed in a separate change to the task formulas.
+
+Expressions can use VFM operations, assignments, arrays, and loops. For example,
+all actual vehicles stopped can be written as
+`@i = 0; @ok = 1; while(i < NONEGOS) { @ok = ok && veh_v[i] < 1; @i = i + 1 }; ok`.
+Use bounded loops and trusted configuration files. VFM evaluates using float
+precision; choose tolerances accordingly. Invalid expressions, undeclared variable
+reads, non-finite inputs, and results other than `0` or `1` stop the run with an
+error. Errors in branches that are not evaluated cannot be detected until reached.
+The model checker's `FINISHED` result remains an independent success path.
+
+Each task supplies its own condition. When using a single central template, set
+`UCD_SUCCESS_CONDITION` there as well as `SPEC`; the central placeholder is an
+error. Detailed archives retain both source and merged expressions. Rebuild the
+native library after updating; the checked evaluator is required in both live and
+regular modes. Checked evaluation requires Failable diagnostics to be enabled;
+builds with `CUT_OUT_ALL_DEBUG_OUTPUT_FOR_RELEASE` cannot evaluate these expressions.
 
 For legacy configs without `UCD_TASK`, `UCD_EXP_NUM` still selects an exact task
 file or one matching inclusive range. Overlapping matching ranges and reversed

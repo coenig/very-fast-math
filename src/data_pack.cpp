@@ -235,6 +235,7 @@ float DataPack::getSingleVal(const std::string& name_orig) const
          return names_to_addresses_.at(raw_name);
       }
 
+      if (error_on_undeclared_reads_) addError("Undeclared variable '" + var_name + "'.");
       return 0;
    }
 

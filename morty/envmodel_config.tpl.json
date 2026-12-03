@@ -93,6 +93,7 @@
       "UCD_CONFIG_PRIOS": "_config_vehlen=9_vehwidth=9;_config_vehlen=8_vehwidth=9;_config_vehlen=7_vehwidth=9;_config_vehlen=6_vehwidth=9;_config_vehlen=9_vehwidth=8;_config_vehlen=8_vehwidth=8;_config_vehlen=7_vehwidth=8;_config_vehlen=6_vehwidth=8;_config_vehlen=9_vehwidth=7;_config_vehlen=8_vehwidth=7;_config_vehlen=7_vehwidth=7;_config_vehlen=6_vehwidth=7;_config_vehlen=9_vehwidth=6;_config_vehlen=8_vehwidth=6;_config_vehlen=7_vehwidth=6;_config_vehlen=6_vehwidth=6;",
       "UCD_MIN_VELOCITY_TO_ALLOW_LC": 1,
       "UCD_USE_SHORTCUT": false,
+      "UCD_SUCCESS_CONDITION": "MORTY_PLACEHOLDER_SUCCESS_CONDITION",
       "!UCD": true,
       "!UCD_TASK": "task_11.tpl.json",
       "!UCD_START_SEED": 0,

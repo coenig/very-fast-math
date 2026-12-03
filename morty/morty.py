@@ -68,13 +68,13 @@ import glob
 from time import perf_counter
 from .morty_helper import (
     ensure_empty_file, min_max_curr, dpoint_following_angle,
-    maxDifferenceArray, inverseSortingArray, _latest_nuxmv_runtime_seconds,
+    _latest_nuxmv_runtime_seconds,
     _hash_file, _snapshot_configs, _save_configs_to_archive, _save_source_configs_to_archive,
     _save_merged_config_to_archive, archive, morty_script_context,
     VizState, PLANNED_POSITION_COLORS, install_vehicle_graphics_patches, install_world_surface_patches,
     RunScheduler, MCConfigSelector, load_morty_config, load_run_settings, load_visualization_settings,
     snapshot_mc_results_offsets, run_reached_threshold, discard_run,
-    clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound, shortcut_spec,
+    clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound, shortcut_spec, evaluate_success_condition,
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
     recycle_junction_vehicles, reset_world_surface_camera,
@@ -135,6 +135,7 @@ try:
     config_sources = {} if args.detailed_archive else None
     d = load_morty_config(source_files=config_sources)
     archive_config = d if args.detailed_archive else None
+    success_condition = d['#TEMPLATE'].get('UCD_SUCCESS_CONDITION')
     vars(args).update(load_run_settings(d['#TEMPLATE']))
     vars(args).update(load_visualization_settings(d['#TEMPLATE']))
 except (OSError, ValueError, KeyError, TypeError) as error:
@@ -296,6 +297,9 @@ import numpy as np
 
 
 # Load parameters from JSON.
+if (not isinstance(success_condition, str) or not success_condition.strip()
+    or success_condition.strip() == 'MORTY_PLACEHOLDER_SUCCESS_CONDITION'):
+    parser.error('Set UCD_SUCCESS_CONDITION to a VFM expression in the task or central template')
 ucd_config_prios_str = [s for s in d["#TEMPLATE"]["UCD_CONFIG_PRIOS"].split(';') if s] # only non-empty strings
 generated_path_prefix = d["#TEMPLATE"]["_GENERATED_PATH"]
 
@@ -394,29 +398,7 @@ with open('morty/envmodel_config.json') as f:
 # only on MC side as backward-driving, forward-facing. This has to be modeled on the interface.
 
 
-SUCC_CONDS = [] # Conditions determining success of the specs.
-
-TARGET_VEL = 50 # Target velocity in real-world m/s.
-TARGET_DIST = 20 # Target distance in real-world meters.
-TARGET_VEL_LOW = 10 # Target velocity lower bound in real-world m/s.
-TARGET_VEL_HIGH = 20 # Target velocity upper bound in real-world m/s.
-DIST_EXP_9 = 475;
-
-SUCC_CONDS.append(lambda: all(x < 1 for x in egos_v))
-SUCC_CONDS.append(lambda: all(abs(x - TARGET_VEL) < 1 for x in egos_v))
-SUCC_CONDS.append(lambda: maxDifferenceArray(egos_y[:-1]) < 4)
-SUCC_CONDS.append(lambda: egos_x[0] >= egos_x[1] - TARGET_DIST and egos_x[1] >= egos_x[2] - TARGET_DIST and egos_x[2] >= egos_x[3] - TARGET_DIST and egos_x[3] >= egos_x[4] - TARGET_DIST
-                  and egos_v[0] <= TARGET_VEL_LOW and egos_v[1] <= TARGET_VEL_LOW and egos_v[2] <= TARGET_VEL_LOW and egos_v[3] <= TARGET_VEL_LOW and egos_v[4] >= TARGET_VEL_HIGH)
-SUCC_CONDS.append(lambda: inverseSortingArray(egos_x))
-SUCC_CONDS.append(lambda: True)
-SUCC_CONDS.append(lambda: True)
-SUCC_CONDS.append(lambda: egos_x[0] >= egos_x[nonegos - 1] and egos_x[1] <= egos_x[2]) # 7
-SUCC_CONDS.append(lambda: False) # 8
-SUCC_CONDS.append(lambda: all(x > DIST_EXP_9 for x in egos_x)) # 9
-SUCC_CONDS.append(lambda: False) # 10
-SUCC_CONDS.append(lambda: False) # 11 - no success condition for now as we use it as infinite scenario.
-
-addons = [''] * len(SUCC_CONDS) # Add to main.smv depending on the experiment.
+addons = [''] * 12 # Add to main.smv depending on the experiment.
 ADDONS_CORE_DENOTER = "UCD addons"
 ADDONS_BEGIN_DENOTER = "-- " + ADDONS_CORE_DENOTER + " --\n"
 ADDONS_END_DENOTER = "-- EO " + ADDONS_CORE_DENOTER + " --\n"
@@ -1205,7 +1187,7 @@ for run_id, seedo in scheduler:
         ### EO POSTPROCESS RESULT ###
         #### EO MODEL CHECKER CALL ####
 
-        successed = SUCC_CONDS[exp_num]()
+        successed = evaluate_success_condition(success_condition, egos_x, egos_y, egos_v, nonegos, live=args.live)
         
         # We check both (1) the MC result and (2) the success condition to determine if we are done. Reason:
         # (1) alone is not sufficient because the MC cares only about the SPEC being satisfied in the last step.

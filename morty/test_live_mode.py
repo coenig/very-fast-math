@@ -16,6 +16,74 @@ from . import morty_helper as helper
 
 
 class LiveModeTests(unittest.TestCase):
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_checked_success_condition_evaluates_and_reports_errors(self):
+        values = ([10.0, 5.0, 0.0], [1.0, 2.0, 0.0], [1e-7, 3.0, 0.0])
+        self.assertTrue(helper.evaluate_success_condition('veh_0.v < veh_1.v && veh_v[0] > 0', *values, 2, live=True))
+        self.assertFalse(helper.evaluate_success_condition('veh_0.x < veh_1.x', *values, 2, live=True))
+        self.assertTrue(helper.evaluate_success_condition('@i = 0; @ok = 1; while(i < NONEGOS) { @ok = ok && veh_x[i] > 0; @i = i + 1 }; ok', *values, 2, live=True))
+        for expression in ('veh_0.v <', 'veh_9.v > 0', '0 / 0', '2', '@{1}@.eval'):
+            with self.subTest(expression=expression), self.assertRaises(ValueError):
+                helper.evaluate_success_condition(expression, *values, 2, live=True)
+        with self.assertRaisesRegex(ValueError, 'out-of-range'):
+            helper.evaluate_success_condition('true', [float('inf'), 5.0, 0.0], *values[1:], 2, live=True)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_task_success_expressions_match_previous_conditions(self):
+        source = Path(__file__).parent
+        cases = [([50, 40, 30, 20, 10, 0], [1, 2, 3, 1, 2, 0], [0, 0, 0, 0, 0, 0]),
+                 ([480, 490, 500, 510, 520, 0], [0, 4, 0, 0, 0, 0], [50, 50, 50, 50, 50, 0]),
+                 ([100, 110, 120, 130, 140, 0], [1, 1, 1, 1, 1, 0], [10, 10, 10, 10, 20, 0]),
+                 ([-1, -2, -3, -4, -5, 0], [1, 1, 1, 1, 1, 0], [2, 3, 4, 5, 6, 0])]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            shutil.copytree(source / 'master_templates', path.parent / 'master_templates')
+            central = json.loads((source / 'envmodel_config.tpl.json').read_text())
+            for task in range(12):
+                central['#TEMPLATE']['!UCD_TASK'] = f'task_{task}.tpl.json'
+                path.write_text(json.dumps(central))
+                condition = helper.load_morty_config(path)['#TEMPLATE']['UCD_SUCCESS_CONDITION']
+                for positions, laterals, velocities in cases:
+                    expected = [all(value < 1 for value in velocities),
+                                all(abs(value - 50) < 1 for value in velocities),
+                                helper.maxDifferenceArray(laterals[:-1]) < 4,
+                                all(positions[index] >= positions[index + 1] - 20 for index in range(4))
+                                and all(velocities[index] <= 10 for index in range(4)) and velocities[4] >= 20,
+                                helper.inverseSortingArray(positions), True, True,
+                                positions[0] >= positions[4] and positions[1] <= positions[2], False,
+                                all(value > 475 for value in positions), False, False][task]
+                    with self.subTest(task=task, positions=positions):
+                        self.assertEqual(helper.evaluate_success_condition(condition, positions, laterals, velocities, 5, live=True), expected)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_success_expression_preserves_variable_vehicle_counts(self):
+        source = Path(__file__).parent
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            shutil.copytree(source / 'master_templates', path.parent / 'master_templates')
+            central = json.loads((source / 'envmodel_config.tpl.json').read_text())
+            for task in range(12):
+                central['#TEMPLATE']['!UCD_TASK'] = f'task_{task}.tpl.json'
+                path.write_text(json.dumps(central))
+                condition = helper.load_morty_config(path)['#TEMPLATE']['UCD_SUCCESS_CONDITION']
+                for count in (0, 1, 2, 4, 6, 10):
+                    if (task == 3 and count < 4) or (task == 7 and count < 2):
+                        continue
+                    positions = [float(100 - 10 * index) for index in range(count)] + [0.0]
+                    laterals = [float(index % 3) for index in range(count)] + [0.0]
+                    velocities = [float(index % 2) for index in range(count)] + [0.0]
+                    expected = [lambda: all(value < 1 for value in velocities),
+                                lambda: all(abs(value - 50) < 1 for value in velocities),
+                                lambda: helper.maxDifferenceArray(laterals[:-1]) < 4,
+                                lambda: all(positions[index] >= positions[index + 1] - 20 for index in range(4))
+                                and all(velocities[index] <= 10 for index in range(4)) and velocities[4] >= 20,
+                                lambda: helper.inverseSortingArray(positions), lambda: True, lambda: True,
+                                lambda: positions[0] >= positions[count - 1] and positions[1] <= positions[2],
+                                lambda: False, lambda: all(value > 475 for value in positions),
+                                lambda: False, lambda: False][task]()
+                    with self.subTest(task=task, count=count):
+                        self.assertEqual(helper.evaluate_success_condition(condition, positions, laterals, velocities, count, live=True), expected)
+
     def test_shortcut_spec_preserves_property_kind(self):
         self.assertEqual(helper.shortcut_spec('INVARSPEC !(x = 1);', '& x = 2'),
                          'INVARSPEC !(TRUE & x = 2);')

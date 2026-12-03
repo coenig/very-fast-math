@@ -133,6 +133,7 @@ bool isMortyLiveMode();
 #endif
 
 extern "C" VFM_API char* expandScript(const char* input, char* result, size_t resultMaxLength);
+extern "C" VFM_API int expandScriptChecked(const char* input, char* result, size_t resultMaxLength);
 extern "C" VFM_API void setMortyLiveMode(bool enabled);
 } // test
 } // vfm

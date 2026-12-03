@@ -8,7 +8,7 @@ partial templates.
 
 For a complete single-file config, set #TEMPLATE.!UCD_TASK to "" in the central
 config and define !UCD_EXP_NUM there. Copy any wanted task and ancestor values
-including SPEC into that same #TEMPLATE; the selector disables all task-file loading and checks,
+including SPEC and UCD_SUCCESS_CONDITION into that same #TEMPLATE; the selector disables all task-file loading and checks,
 but UCD_EXP_NUM still controls the existing task-specific behavior. Central UCD
 name normalization and validation remain active. Empty UCD_TASK is preserved in
 standalone archives and evaluation templates, and detailed source archives contain
@@ -57,9 +57,12 @@ values can still be edited directly in the central config; ! only blocks task ov
 
 Tasks 0-4 extend task_0-4.tpl.json (the former task-4 configuration). Each leaf
 sets its own UCD_EXP_NUM, so sharing config does not change the task's goal.
-Each leaf defines SPEC; the formula and its script macros are expanded per
-configuration. Python success conditions and add-ons remain tied to UCD_EXP_NUM,
-so changing SPEC does not update those conditions automatically.
+Each leaf defines SPEC and UCD_SUCCESS_CONDITION. SPEC and its script macros are
+expanded per configuration; the success condition is a plain VFM expression
+evaluated using current real-world observations. Add-ons remain tied to
+UCD_EXP_NUM, and changing SPEC does not update the success condition automatically.
+The success-condition arrays include a trailing zero for compatibility with the
+old Python conditions. See the Morty README for variables, examples and errors.
 To use LTLSPEC, set central !LTL_MODE to true and supply the intended temporal
 operators in SPEC. Existing invariant formulas are not automatically wrapped
 in G. LTL shortcut checks use G !(waypoint); the persistent invariant solver

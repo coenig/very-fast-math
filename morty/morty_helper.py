@@ -13,6 +13,7 @@ import ctypes
 import ctypes.util
 from contextlib import contextmanager
 from ctypes import CDLL
+from decimal import Decimal
 from time import perf_counter
 
 
@@ -772,6 +773,48 @@ def morty_script_context(live=False):
         morty_lib.expandScript.restype = ctypes.c_char_p
         
         yield morty_lib
+
+def evaluate_success_condition(condition, positions, laterals, velocities, nonegos, *, live=False):
+    if not isinstance(condition, str) or not condition.strip() or '@{' in condition or '}@' in condition:
+        raise ValueError('UCD_SUCCESS_CONDITION must be a nonempty VFM expression without script tags')
+    if any(len(values) != nonegos + 1 for values in (positions, laterals, velocities)):
+        raise ValueError('Success-condition vehicle arrays must include the trailing zero')
+    normalized = []
+    for field, values in (('x', positions), ('y', laterals), ('v', velocities)):
+        numbers = []
+        for index, value in enumerate(values):
+            value = float(value)
+            if not math.isfinite(value) or not math.isfinite(ctypes.c_float(value).value):
+                raise ValueError(f'Non-finite or out-of-range veh_{index}.{field} in success condition')
+            numbers.append(value)
+        normalized.append((field, numbers))
+    if condition.strip() in ('true', 'false', '1', '0'):
+        return condition.strip() in ('true', '1')
+    assignments = [f'@NONEGOS = {nonegos}']
+    for field, values in normalized:
+        assignments.append(f'@veh_{field} = array({len(values)})')
+        for index, value in enumerate(values):
+            number = format(Decimal(repr(value)), 'f')
+            assignments.append(f'@veh_{field}[{index}] = {number}')
+            assignments.append(f'@veh_{index}.{field} = {number}')
+    script = '@{' + '; '.join(assignments) + '; ' + condition + '}@.eval'
+    result = ctypes.create_string_buffer(4096)
+    with morty_script_context(live=live) as library:
+        try:
+            checked = library.expandScriptChecked
+        except AttributeError as error:
+            raise RuntimeError('Success conditions require rebuilding the native VFM library') from error
+        checked.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        checked.restype = ctypes.c_int
+        if checked(script.encode('utf-8'), result, ctypes.sizeof(result)):
+            raise ValueError(f'Invalid UCD_SUCCESS_CONDITION: {result.value.decode("utf-8", errors="replace")}')
+    try:
+        value = float(result.value.decode('utf-8'))
+    except ValueError as error:
+        raise ValueError('UCD_SUCCESS_CONDITION did not produce a boolean result') from error
+    if value not in (0.0, 1.0):
+        raise ValueError('UCD_SUCCESS_CONDITION must evaluate to 0 or 1')
+    return bool(value)
 
 # --- How to use
 # for item in [...]:
