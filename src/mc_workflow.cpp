@@ -250,7 +250,8 @@ void McWorkflow::runMCJob(
       main_smv += spec_part + "\n";
       main_smv += SPEC_END + "\n";
 
-      if (StaticHelper::stringContains(spec_part, "MORTY_PLACEHOLDER_SPEC")) {
+      if (StaticHelper::stringContains(spec_part, "MORTY_PLACEHOLDER_SPEC")
+         || StaticHelper::stringContains(main_smv_orig, "-- UCD addons --")) {
          // TODO: This is a bit of a hack. To have the correct git commit, we keep
          // everything above --ADDONS from main_smv since it got regenerated there.
          // The actual addons are then taken over from the python-generated main file.

@@ -1,4 +1,7 @@
 {
    "EXTENDS": "task_0-4.tpl.json",
-   "#TEMPLATE": { "!UCD_EXP_NUM": 3 }
+   "#TEMPLATE": {
+      "!UCD_EXP_NUM": 3,
+      "SPEC": "#{ !(env.veh___609___.abs_pos >= env.veh___619___.abs_pos - @{trunc(20 * DISTANCESCALING / 1000)}@.eval[0] & env.veh___619___.abs_pos >= env.veh___629___.abs_pos - @{trunc(20 * DISTANCESCALING / 1000)}@.eval[0] & env.veh___629___.abs_pos >= env.veh___639___.abs_pos - @{trunc(20 * DISTANCESCALING / 1000)}@.eval[0] & env.veh___639___.abs_pos >= env.veh___649___.abs_pos - @{trunc(20 * DISTANCESCALING / 1000)}@.eval[0] & env.veh___609___.abs_pos <= env.veh___619___.abs_pos & env.veh___619___.abs_pos <= env.veh___629___.abs_pos & env.veh___629___.abs_pos <= env.veh___639___.abs_pos & env.veh___639___.abs_pos <= env.veh___649___.abs_pos & env.veh___609___.v <= @{trunc(10 * DISTANCESCALING / TIMESCALING)}@.eval[0] & env.veh___619___.v <= @{trunc(10 * DISTANCESCALING / TIMESCALING)}@.eval[0] & env.veh___629___.v <= @{trunc(10 * DISTANCESCALING / TIMESCALING)}@.eval[0] & env.veh___639___.v <= @{trunc(10 * DISTANCESCALING / TIMESCALING)}@.eval[0] & env.veh___649___.v >= @{trunc(20 * DISTANCESCALING / TIMESCALING)}@.eval[0]) }#"
+   }
 }

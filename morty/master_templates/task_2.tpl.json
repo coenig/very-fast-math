@@ -1,4 +1,7 @@
 {
    "EXTENDS": "task_0-4.tpl.json",
-   "#TEMPLATE": { "!UCD_EXP_NUM": 2 }
+   "#TEMPLATE": {
+      "!UCD_EXP_NUM": 2,
+      "SPEC": "#{ !(@{ env.veh___609___.on_lane_max = env.veh___6[i]9___.on_lane_max }@*.for[[i], 1, @{NONEGOS - 1}@.eval[0], 1, &]) }#"
+   }
 }

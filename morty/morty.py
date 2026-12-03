@@ -270,7 +270,7 @@ def run_adaptive_planning(input_script, solver_script, future_points, empty_cex,
     for config_index, point_index in config_selector.queries(len(future_points), priority_floor, plan_priority):
         config_name = ucd_config_prios_str[config_index]
         shortcut = point_index is not None
-        target = "INVARSPEC !(TRUE " + future_points[point_index] + ");" if shortcut else spec_res
+        target = "INVARSPEC !(TRUE " + future_points[point_index] + ");" if shortcut else spec_res[config_name]
         write_spec_to_main_smv(config_name, target)
         if args.shortcut_bmc_slack is not None:
             write_bmc_bound(config_name, shortcut_bmc_bound(point_index, args.shortcut_bmc_slack, bmc_cnt)
@@ -394,63 +394,13 @@ with open('morty/envmodel_config.json') as f:
 # only on MC side as backward-driving, forward-facing. This has to be modeled on the interface.
 
 
-# NOTE: Update the master_templates/note.txt whan something changes here.
-SPECS = []      # Predefined specs as checked in the experiments. (Collision-freedom is implicit.)
 SUCC_CONDS = [] # Conditions determining success of the specs.
 
-SPECS.append("INVARSPEC !(@{ env.veh___6[i]9___.v = 0 }@.for[[i], 0, %r, 1, & ]);" % (nonegos - 1)) # 0: All cars stopped.
-
 TARGET_VEL = 50 # Target velocity in real-world m/s.
-MC_TARGET_VEL = int(TARGET_VEL * vel_scale) # Scaled to MC-space.
-SPECS.append("INVARSPEC !(@{ env.veh___6[i]9___.v = %r }@.for[[i], 0, %r, 1, & ]);" % (MC_TARGET_VEL, nonegos - 1)) # 1: All cars at target velocity.
-
-SPECS.append("INVARSPEC !(@{ env.veh___609___.on_lane_max = env.veh___6[i]9___.on_lane_max}@.for[[i], 1, %r, 1, & ]);" % (nonegos - 1)) # 2: All cars at max one lane width apart in lateral direction.
-
 TARGET_DIST = 20 # Target distance in real-world meters.
 TARGET_VEL_LOW = 10 # Target velocity lower bound in real-world m/s.
 TARGET_VEL_HIGH = 20 # Target velocity upper bound in real-world m/s.
-MC_TARGET_DIST = int(TARGET_DIST * dist_scale) # Scaled to MC-space.
-MC_TARGET_VEL_LOW = int(TARGET_VEL_LOW * vel_scale) # Scaled to MC-space.
-MC_TARGET_VEL_HIGH = int(TARGET_VEL_HIGH * vel_scale) # Scaled to MC-space.
-SPECS.append(f"""INVARSPEC !(env.veh___609___.abs_pos >= env.veh___619___.abs_pos - {MC_TARGET_DIST}
- & env.veh___619___.abs_pos >= env.veh___629___.abs_pos - {MC_TARGET_DIST}
- & env.veh___629___.abs_pos >= env.veh___639___.abs_pos - {MC_TARGET_DIST}
- & env.veh___639___.abs_pos >= env.veh___649___.abs_pos - {MC_TARGET_DIST}
- & env.veh___609___.abs_pos <= env.veh___619___.abs_pos
- & env.veh___619___.abs_pos <= env.veh___629___.abs_pos
- & env.veh___629___.abs_pos <= env.veh___639___.abs_pos
- & env.veh___639___.abs_pos <= env.veh___649___.abs_pos
- & env.veh___609___.v <= {MC_TARGET_VEL_LOW}
- & env.veh___619___.v <= {MC_TARGET_VEL_LOW}
- & env.veh___629___.v <= {MC_TARGET_VEL_LOW}
- & env.veh___639___.v <= {MC_TARGET_VEL_LOW}
- & env.veh___649___.v >= {MC_TARGET_VEL_HIGH}
-);
-""") # 3: All cars longitudinally close to each other, one drives faster.
-
-SPECS.append(("INVARSPEC !(env.veh___609___.abs_pos - env.veh___6%r9___.abs_pos < %r " % (nonegos - 1, int(50 * dist_scale))) 
-             + ("@{& env.veh___6@{[i] - 1}@.eval[0]9___.abs_pos > env.veh___6[i]9___.abs_pos}@*.for[[i], 1, %r]);" % (nonegos - 1))) 
-            # 4: Reversed order of cars, i.e. the first car is the one with the highest abs_pos.
-
-SPECS.append(r"""INVARSPEC TRUE;""") # 5: Benchmark 1.
-SPECS.append(r"""INVARSPEC FALSE;""") # 6: Benchmark 2.
-
-SPECS.append(f"INVARSPEC !(env.veh___609___.abs_pos >= env.veh___6{nonegos - 1}9___.abs_pos & env.veh___619___.abs_pos <= env.veh___629___.abs_pos);") # 7
-
-SPECS.append(r"""INVARSPEC !(env.veh___609___.lane_b0 & !env.veh___609___.lane_b1);""") # 8: Car 609 reaches leftmost lane (b0)
-
 DIST_EXP_9 = 475;
-DIST_EXP_9_MC = int(DIST_EXP_9 * dist_scale)
-SPECS.append(f"""INVARSPEC !(@{{env.veh___6@{{[i]}}@.eval[0]9___.abs_pos > {DIST_EXP_9_MC}}}@*.for[[i], 0, {nonegos - 1}, 1, &]);""") 
-# 9: Only reach some distance.
-
-DIST_EXP_10 = 40;
-DIST_EXP_10_MC = int(DIST_EXP_10 * dist_scale)
-SPECS.append(f"""INVARSPEC !(@{{env.veh___6@{{[i]}}@.eval[0]9___.is_on_sec_1 = 1 & env.veh___6@{{[i]}}@.eval[0]9___.abs_pos > {DIST_EXP_10_MC}}}@*.for[[i], 0, {nonegos - 1}, 1, &]);""")
-# 10 Reach next section
-
-# 11: Junction (sections 0 -> 1 west to east, 2 -> 3 north to south): all cars have crossed. Even car IDs start west, odd ones north.
-SPECS.append("INVARSPEC !(" + " & ".join(f"env.veh___6{i}9___.is_on_sec_{1 + 2 * (i % 2)} = 1 & env.veh___6{i}9___.abs_pos > 5" for i in range(nonegos)) + ");")
 
 SUCC_CONDS.append(lambda: all(x < 1 for x in egos_v))
 SUCC_CONDS.append(lambda: all(abs(x - TARGET_VEL) < 1 for x in egos_v))
@@ -466,12 +416,12 @@ SUCC_CONDS.append(lambda: all(x > DIST_EXP_9 for x in egos_x)) # 9
 SUCC_CONDS.append(lambda: False) # 10
 SUCC_CONDS.append(lambda: False) # 11 - no success condition for now as we use it as infinite scenario.
 
-addons = [''] * len(SPECS) # Add to main.smv depending on the experiment.
+addons = [''] * len(SUCC_CONDS) # Add to main.smv depending on the experiment.
 ADDONS_CORE_DENOTER = "UCD addons"
 ADDONS_BEGIN_DENOTER = "-- " + ADDONS_CORE_DENOTER + " --\n"
 ADDONS_END_DENOTER = "-- EO " + ADDONS_CORE_DENOTER + " --\n"
 
-for i in range(0, len(SPECS)):
+for i in range(0, len(addons)):
     addons[i] += ADDONS_BEGIN_DENOTER
     addons[i] += f"-- UCD experiment{i} --\n"
 
@@ -532,7 +482,7 @@ for i in range(0, nonegos): # No turning in the junction (for now).
 
 
 
-for i in range(0, len(SPECS)):
+for i in range(0, len(addons)):
     addons[i] += ADDONS_END_DENOTER
 
 
@@ -576,18 +526,24 @@ all_selected_runtime_histories = {}
 def collapse_empty_lines(text): # Replace n > 1 empty lines with exactly one empty line.
     return re.sub(r'\n\s*\n+', '\n\n', text)
 
+def read_spec_from_main_smv(ucd_config_str):
+    path = Path(generated_path_prefix + ucd_config_str + '/main.smv')
+    match = re.search(r'(?m)^[ \t]*(?:INVARSPEC|LTLSPEC)\b[^;]*;', path.read_text())
+    if match is None:
+        raise ValueError(f'No complete INVARSPEC or LTLSPEC found in {path}')
+    spec = match.group().strip()
+    if 'MORTY_PLACEHOLDER_SPEC' in spec:
+        raise ValueError(f'No task goal configured in {path}; set SPEC in the task or central template')
+    return spec
+
 def write_spec_to_main_smv(ucd_config_str, spec_str):
     with open(generated_path_prefix + ucd_config_str + "/main.smv", "r+") as f:
         content = f.read()
 
-        invarspec_idx = content.find("INVARSPEC") # Cut out SPEC and replace with new one.
-        if invarspec_idx == -1:
-            print(f"Error: no INVARSPEC found in {generated_path_prefix + ucd_config_str + '/main.smv'}. Failing fast...")
-            exit(1)
-        else:
-            semicolon_idx = content.find(";", invarspec_idx)
-            if semicolon_idx != -1:
-                content = content[:invarspec_idx] + spec_str + content[semicolon_idx + 1:]
+        match = re.search(r'(?m)^[ \t]*(?:INVARSPEC|LTLSPEC)\b[^;]*;', content)
+        if match is None:
+            raise ValueError(f"No complete INVARSPEC or LTLSPEC found in {generated_path_prefix + ucd_config_str + '/main.smv'}")
+        content = content[:match.start()] + spec_str + content[match.end():]
 
         f.seek(0)
         f.write(collapse_empty_lines(content))
@@ -608,9 +564,7 @@ def write_addons_to_main_smv(ucd_config_str, addons_str):
         f.write(collapse_empty_lines(content))
         f.truncate()
 
-specification = create_string_buffer(2000)
-with morty_script_context(live=args.live) as morty_lib:
-    spec_res = morty_lib.expandScript(SPECS[exp_num].encode('utf-8'), specification, sizeof(specification)).decode()
+spec_res = {ucd_config_str: read_spec_from_main_smv(ucd_config_str) for ucd_config_str in ucd_config_prios_str}
 
 for ucd_config_str in ucd_config_prios_str:
     if not args.live:
@@ -1040,7 +994,7 @@ for run_id, seedo in scheduler:
         if config_selector is None and not found_shortcut:
             show_sim_status(f"Cycle {global_counter + 1} | Preparing full plan")
             for ucd_config_str in ucd_config_prios_str: # Back to actual SPEC
-                write_spec_to_main_smv(ucd_config_str, spec_res)
+                write_spec_to_main_smv(ucd_config_str, spec_res[ucd_config_str])
 
             result = create_string_buffer(100000)
             res = run_planning_script(MC_SCRIPT, result, "full plan")

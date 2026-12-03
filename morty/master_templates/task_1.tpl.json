@@ -1,4 +1,7 @@
 {
    "EXTENDS": "task_0-4.tpl.json",
-   "#TEMPLATE": { "!UCD_EXP_NUM": 1 }
+   "#TEMPLATE": {
+      "!UCD_EXP_NUM": 1,
+      "SPEC": "#{ !(@{ env.veh___6[i]9___.v = @{trunc(50 * DISTANCESCALING / TIMESCALING)}@.eval[0] }@*.for[[i], 0, @{NONEGOS - 1}@.eval[0], 1, &]) }#"
+   }
 }

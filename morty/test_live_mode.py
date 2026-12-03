@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -15,6 +16,47 @@ from . import morty_helper as helper
 
 
 class LiveModeTests(unittest.TestCase):
+    def test_goal_extraction_and_replacement_are_per_configuration(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
+                     and node.name in {'collapse_empty_lines', 'read_spec_from_main_smv', 'write_spec_to_main_smv'}]
+        namespace = {'Path': Path, 're': re}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<goal functions>', 'exec'), namespace)
+        with TemporaryDirectory() as folder:
+            namespace['generated_path_prefix'] = str(Path(folder) / 'exp')
+            goals = {}
+            for name, value, kind in [('_a', 1, 'INVARSPEC'), ('_b', 2, 'LTLSPEC')]:
+                package = Path(namespace['generated_path_prefix'] + name)
+                package.mkdir()
+                (package / 'main.smv').write_text(f'-- INVARSPEC in a comment;\n{kind} !(x = {value});\n')
+                goals[name] = namespace['read_spec_from_main_smv'](name)
+                namespace['write_spec_to_main_smv'](name, 'INVARSPEC FALSE;')
+                namespace['write_spec_to_main_smv'](name, goals[name])
+                self.assertEqual(namespace['read_spec_from_main_smv'](name), f'{kind} !(x = {value});')
+                self.assertIn('-- INVARSPEC in a comment;', (package / 'main.smv').read_text())
+            (Path(namespace['generated_path_prefix'] + '_a') / 'main.smv').write_text('INVARSPEC incomplete')
+            with self.assertRaisesRegex(ValueError, 'No complete INVARSPEC'):
+                namespace['read_spec_from_main_smv']('_a')
+            (Path(namespace['generated_path_prefix'] + '_a') / 'main.smv').write_text('INVARSPEC MORTY_PLACEHOLDER_SPEC;')
+            with self.assertRaisesRegex(ValueError, 'set SPEC'):
+                namespace['read_spec_from_main_smv']('_a')
+
+    def test_evaluation_records_configuration_specific_goal(self):
+        module = ast.parse(Path(__file__).with_name('evaluate_mc_selection.py').read_text())
+        evaluate = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == 'evaluate_child')
+        function = next(node for node in evaluate.body if isinstance(node, ast.FunctionDef) and node.name == 'observe_query')
+        with TemporaryDirectory() as folder:
+            records = []
+            scope = {'namespace': {'global_counter': 1, 'ucd_config_prios_str': ['first', 'second'],
+                                   'mcinput': 'input', 'spec_res': {'first': 'goal 1', 'second': 'goal 2'},
+                                   'future_points_str': ['point']},
+                     'template': {}, 'folder': Path(folder), 'queries': records, 'json': json}
+            exec(compile(ast.Module(body=[function], type_ignores=[]), '<observe query>', 'exec'), scope)
+            scope['observe_query']({'priority': 1, 'shortcut': False})
+            scope['observe_query']({'priority': 0, 'shortcut': True, 'point_index': 0})
+            self.assertEqual(records[0]['target'], 'goal 2')
+            self.assertEqual(records[1]['target'], 'INVARSPEC !(TRUE point);')
+
     def test_detailed_archive_merged_template_is_standalone(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -1303,7 +1345,7 @@ class LiveModeTests(unittest.TestCase):
                     self.assertEqual(library.expandScript.call_args.args[0], b'prepare geometry first')
                     queries.append((config_name, targets[config_name]))
                     success = config_name == 'last' and (
-                        (winner == 'last_full' and targets[config_name] == 'original goal')
+                        (winner == 'last_full' and targets[config_name] == 'original goal last')
                         or (winner == 'last_shortcut' and targets[config_name] == 'INVARSPEC !(TRUE far point);'))
                     return b'fresh' if success or winner == 'stale' else b'empty'
 
@@ -1313,7 +1355,7 @@ class LiveModeTests(unittest.TestCase):
                 namespace = {'create_string_buffer': create_string_buffer, 'sizeof': sizeof,
                              'morty_script_context': lambda **kwargs: contextlib.nullcontext(library),
                              'config_selector': helper.MCConfigSelector(3), 'ucd_config_prios_str': configs,
-                             'spec_res': 'original goal', 'run_planning_script': query,
+                             'spec_res': {name: 'original goal ' + name for name in configs}, 'run_planning_script': query,
                              'write_spec_to_main_smv': lambda name, target: targets.__setitem__(name, target),
                              'postprocess_selected_config': select, 'perf_counter': lambda: 1.0,
                              'args': SimpleNamespace(shortcut_bmc_slack=None), 'persistent_pool': None}

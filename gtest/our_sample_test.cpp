@@ -5,6 +5,7 @@
 #include "testing/test_functions.h"
 #include "vfmacro/script.h"
 #include <gtest/gtest.h>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -226,6 +227,10 @@ TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
         auto config = central;
         const auto selector = central["#TEMPLATE"].contains("!UCD_TASK") ? "!UCD_TASK" : "UCD_TASK";
         config["#TEMPLATE"][selector] = "task_" + std::to_string(task) + ".tpl.json";
+        if (task == 1 || task == 3) {
+            config["#TEMPLATE"]["DISTANCESCALING"] = "#{2500}#";
+            config["#TEMPLATE"]["TIMESCALING"] = "#{1300}#";
+        }
         vfm::StaticHelper::writeTextToFile(config.dump(), folder / "envmodel_config.tpl.json");
         vfm::mc::McWorkflow workflow;
         const auto effective = workflow.getTemplateJSON((folder / "envmodel_config.tpl.json").string());
@@ -240,6 +245,57 @@ TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
             ASSERT_TRUE(expanded.contains(priority)) << task << ": " << priority;
             EXPECT_EQ(expanded[priority]["UCD_EXP_NUM"], task);
             EXPECT_EQ(expanded[priority]["NONEGOS"], effective["#TEMPLATE"]["NONEGOS"]);
+            {
+                ASSERT_TRUE(workflow.putJSONIntoDataPack(folder.string(), "envmodel_config.tpl.json"));
+                ASSERT_TRUE(workflow.putJSONIntoDataPack(folder.string(), "envmodel_config.tpl.json", priority));
+                const auto spec = vfm::macro::Script::processScript("@{@{SPEC}@.printHeap}@.id",
+                    vfm::macro::Script::DataPreparation::both, false, workflow.data_, workflow.parser_);
+                EXPECT_NE(spec.find("INVARSPEC"), std::string::npos) << task << ": " << spec;
+                EXPECT_EQ(spec.find("@{"), std::string::npos) << task << ": " << spec;
+                EXPECT_EQ(spec.find("PARSING_ERROR"), std::string::npos) << task << ": " << spec;
+                const int count = expanded[priority]["NONEGOS"].get<int>();
+                const double distance_scale = expanded[priority]["DISTANCESCALING"].get<double>() / 1000;
+                const double velocity_scale = expanded[priority]["DISTANCESCALING"].get<double>()
+                    / expanded[priority]["TIMESCALING"].get<double>();
+                const auto vehicle = [](int index) { return "env.veh___6" + std::to_string(index) + "9___"; };
+                std::string condition;
+                if (task == 0 || task == 1 || task == 2 || task == 9 || task == 10 || task == 11) {
+                    for (int index = task == 2 ? 1 : 0; index < count; ++index) {
+                        if (!condition.empty()) condition += " & ";
+                        const auto car = vehicle(index);
+                        if (task == 0) condition += car + ".v = 0";
+                        if (task == 1) condition += car + ".v = " + std::to_string(int(50 * velocity_scale));
+                        if (task == 2) condition += vehicle(0) + ".on_lane_max = " + car + ".on_lane_max";
+                        if (task == 9) condition += car + ".abs_pos > " + std::to_string(int(475 * distance_scale));
+                        if (task == 10) condition += car + ".is_on_sec_1 = 1 & " + car + ".abs_pos > " + std::to_string(int(40 * distance_scale));
+                        if (task == 11) condition += car + ".is_on_sec_" + std::to_string(1 + 2 * (index % 2)) + " = 1 & " + car + ".abs_pos > 5";
+                    }
+                } else if (task == 3) {
+                    for (int index = 0; index < 4; ++index) {
+                        if (!condition.empty()) condition += " & ";
+                        condition += vehicle(index) + ".abs_pos >= " + vehicle(index + 1) + ".abs_pos - " + std::to_string(int(20 * distance_scale));
+                    }
+                    for (int index = 0; index < 4; ++index) condition += " & " + vehicle(index) + ".abs_pos <= " + vehicle(index + 1) + ".abs_pos";
+                    for (int index = 0; index < 4; ++index) condition += " & " + vehicle(index) + ".v <= " + std::to_string(int(10 * velocity_scale));
+                    condition += " & " + vehicle(4) + ".v >= " + std::to_string(int(20 * velocity_scale));
+                } else if (task == 4) {
+                    condition = vehicle(0) + ".abs_pos - " + vehicle(count - 1) + ".abs_pos < " + std::to_string(int(50 * distance_scale));
+                    for (int index = 1; index < count; ++index) condition += " & " + vehicle(index - 1) + ".abs_pos > " + vehicle(index) + ".abs_pos";
+                } else if (task == 7) {
+                    condition = vehicle(0) + ".abs_pos >= " + vehicle(count - 1) + ".abs_pos & " + vehicle(1) + ".abs_pos <= " + vehicle(2) + ".abs_pos";
+                }
+                if (!condition.empty()) {
+                    const auto compact = [](std::string value) {
+                        value.erase(std::remove_if(value.begin(), value.end(), [](unsigned char ch) { return std::isspace(ch); }), value.end());
+                        return value;
+                    };
+                    EXPECT_EQ(compact(spec), compact("INVARSPEC !(" + condition + ");")) << task << ": " << spec;
+                } else if (task == 5 || task == 6) {
+                    EXPECT_NE(spec.find(task == 5 ? "TRUE" : "FALSE"), std::string::npos) << task << ": " << spec;
+                } else if (task == 8) {
+                    EXPECT_EQ(spec, "INVARSPEC !((env.veh___609___.lane_b0 & !(env.veh___609___.lane_b1)));");
+                }
+            }
             const auto seed_key = central["#TEMPLATE"].contains("!UCD_START_SEED") ? "!UCD_START_SEED" : "UCD_START_SEED";
             EXPECT_EQ(expanded[priority]["UCD_START_SEED"], central["#TEMPLATE"][seed_key]);
         }
@@ -1199,6 +1255,38 @@ TEST_F(MortyLiveTests, Task11MapsFirstObservationUsingTaskOverride) {
 }
 
 #if defined(__linux__)
+TEST_F(MortyLiveTests, RegenerationPreservesMortyGoalAndAddons) {
+    installFakeSolvers();
+    config["#TEMPLATE"]["LTL_MODE"] = false;
+    writeConfig();
+    fs::remove("generated_config_primary/script.cmd");
+    vfm::StaticHelper::writeTextToFile("quit\n", "script.tpl");
+    vfm::StaticHelper::writeTextToFile("--SPEC-STUFF\n-- GENERATED HEADER\n--ADDONS\n--EO-ADDONS\nINVARSPEC TRUE;\n--EO-SPEC-STUFF\n", "main.tpl");
+    vfm::StaticHelper::writeTextToFile(
+        "MODULE main\n--SPEC-STUFF\n--ADDONS\n-- UCD addons --\nINVAR x = 1;\n-- EO UCD addons --\n"
+        "--EO-ADDONS\nINVARSPEC !(x = 2);\n-- INIT CONSTRAINTS\nINIT x = 3;\n-- EO INIT CONSTRAINTS\n--EO-SPEC-STUFF\n",
+        "generated_config_primary/main.smv");
+    vfm::mc::McWorkflow workflow;
+    workflow.runMCJob("generated_config_primary", "_config_DUMMYVAR=0", ".", "./morty", "envmodel_config.tpl.json", false);
+    const auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(main.find("-- GENERATED HEADER"), std::string::npos);
+    EXPECT_NE(main.find("INVAR x = 1;"), std::string::npos);
+    EXPECT_NE(main.find("INVARSPEC !(x = 2);"), std::string::npos);
+    EXPECT_NE(main.find("INIT x = 3;"), std::string::npos);
+    EXPECT_EQ(main.find("INVARSPEC TRUE;"), std::string::npos);
+    EXPECT_TRUE(fs::exists("solver_calls.txt"));
+    vfm::test::setMortyLiveMode(false);
+    vfm::StaticHelper::writeTextToFile(vfm::StaticHelper::replaceAll(main, "INVARSPEC !(x = 2);", "INVARSPEC !(x = 4);"),
+                                       "generated_config_primary/main.smv");
+    workflow.runMCJob("generated_config_primary", "_config_DUMMYVAR=0", ".", "./morty", "envmodel_config.tpl.json", false);
+    const auto normal_main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(normal_main.find("-- GENERATED HEADER"), std::string::npos);
+    EXPECT_NE(normal_main.find("INVAR x = 1;"), std::string::npos);
+    EXPECT_NE(normal_main.find("INVARSPEC !(x = 4);"), std::string::npos);
+    EXPECT_NE(normal_main.find("INIT x = 3;"), std::string::npos);
+    EXPECT_EQ(normal_main.find("INVARSPEC TRUE;"), std::string::npos);
+}
+
 TEST_F(MortyLiveTests, ReusesTranslationAndRunsNoFalseSpec) {
     installFakeSolvers();
     solve();

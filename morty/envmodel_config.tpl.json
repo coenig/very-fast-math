@@ -117,7 +117,7 @@
       "!SEGMENTS": "#{segments}#",
       "!SEGMENTSMINLENGTH": 10,
       "!MODEL_INTERSECTION_GEOMETRY": 1,
-      "!SPEC": "#{ MORTY_PLACEHOLDER_SPEC }#",
+      "SPEC": "#{ MORTY_PLACEHOLDER_SPEC }#",
       "!SPEC1": "#{ (F(env.cnt == 1)) }#",
       "!SPEC2": "#{ (F(env.cnt == 2)) }#",
       "!SPEC3": "#{ (F(env.cnt == 3)) }#",

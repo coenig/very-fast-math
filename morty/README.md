@@ -43,11 +43,11 @@ empty string and put the experiment number there as well:
 
 These are fields inside `#TEMPLATE`, not a complete template. `UCD_EXP_NUM` must
 be a nonnegative integer and is still required by the Morty driver: it selects
-the existing task-specific Python and native behavior, including the goal and
-add-ons. Empty `UCD_TASK` disables task-file selection, not that behavior.
+the existing task-specific Python and native behavior, including success
+conditions and add-ons. Empty `UCD_TASK` disables task-file selection, not that behavior.
 
 Put every required road layout, vehicle setting, priority, and other task-specific
-value directly in the central `#TEMPLATE`. To migrate an existing task, copy the
+value, including `SPEC`, directly in the central `#TEMPLATE`. To migrate an existing task, copy the
 desired values from its ancestors and leaf, in that order, into the central file;
 the leaf's value wins when a field occurs more than once. Keep only one version of
 each normalized parameter name. Edit those central values thereafter; changes to
@@ -67,6 +67,21 @@ other non-filename values are errors. With `--detailed_archive`, the source snap
 contains only the central template. Flattened archives and isolated evaluation
 templates retain the empty selector, so they remain central-only even if task files
 are later placed next to them.
+
+#### Task Goals
+
+Each task leaf supplies `SPEC` as a nuXmv invariant formula using the normal
+`#{ ... }#` template syntax. The template's script macros expand vehicle counts,
+distance scaling, and velocity scaling separately for each generated configuration.
+For example, task 4's goal is defined in
+[master_templates/task_4.tpl.json](master_templates/task_4.tpl.json). A central-only
+configuration must provide its own `SPEC`; leaving the central placeholder in use
+is an error. Shortcut planning temporarily replaces the expanded invariant and
+restores the original goal for each configuration when needed.
+
+Python success conditions and task add-ons are still selected by `UCD_EXP_NUM`.
+Changing `SPEC` does not automatically change the success condition, so keep the
+two consistent when customizing a goal.
 
 For legacy configs without `UCD_TASK`, `UCD_EXP_NUM` still selects an exact task
 file or one matching inclusive range. Overlapping matching ranges and reversed

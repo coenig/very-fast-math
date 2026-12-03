@@ -166,11 +166,12 @@ def evaluate_child(args):
     started = time.perf_counter()
 
     def observe_query(event):
+        config_name = namespace['ucd_config_prios_str'][event['priority']]
         event.update(iteration=namespace['global_counter'],
-                     config=namespace['ucd_config_prios_str'][event['priority']],
+                     config=config_name,
                      model_input=namespace['mcinput'],
                      target=('INVARSPEC !(TRUE ' + namespace['future_points_str'][event['point_index']] + ');'
-                             if event['shortcut'] else namespace['spec_res']))
+                             if event['shortcut'] else namespace['spec_res'][config_name]))
         if template.get('UCD_EVALUATION_CAPTURE_SMV', False):
             event['main_smv'] = (folder / ('generated' + event['config']) / 'main.smv').read_text()
         queries.append(event)

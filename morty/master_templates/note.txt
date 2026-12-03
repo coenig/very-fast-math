@@ -8,7 +8,7 @@ partial templates.
 
 For a complete single-file config, set #TEMPLATE.!UCD_TASK to "" in the central
 config and define !UCD_EXP_NUM there. Copy any wanted task and ancestor values
-into that same #TEMPLATE; the selector disables all task-file loading and checks,
+including SPEC into that same #TEMPLATE; the selector disables all task-file loading and checks,
 but UCD_EXP_NUM still controls the existing task-specific behavior. Central UCD
 name normalization and validation remain active. Empty UCD_TASK is preserved in
 standalone archives and evaluation templates, and detailed source archives contain
@@ -57,6 +57,9 @@ values can still be edited directly in the central config; ! only blocks task ov
 
 Tasks 0-4 extend task_0-4.tpl.json (the former task-4 configuration). Each leaf
 sets its own UCD_EXP_NUM, so sharing config does not change the task's goal.
+Each leaf defines SPEC; the formula and its script macros are expanded per
+configuration. Python success conditions and add-ons remain tied to UCD_EXP_NUM,
+so changing SPEC does not update those conditions automatically.
 Generated envmodel_config.json and archived templates contain the effective
 configuration; standalone archived templates omit nonempty file selectors and
 retain the empty selector for central-only mode. Rebuild the native library after
