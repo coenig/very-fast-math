@@ -34,6 +34,25 @@ class LiveModeTests(unittest.TestCase):
                 helper.evaluate_success_condition('true', *values, 2, live=True)
 
     @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_success_condition_section_scalar_example(self):
+        frames = helper.fixed_section_frames({
+            'FIXED_SECTION_IDs': '@(0)@@(1)@@(7)@',
+            'FIXED_SECTION_SOURCE_Xs': '@(0)@@(130)@@(115)@',
+            'FIXED_SECTION_SOURCE_Ys': '@(0)@@(0)@@(-115)@',
+            'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(0)@',
+        })
+        values = ([10.0, 5.0], [1.0, 2.0], [3.0, 4.0])
+        scalars, vehicles = helper.success_condition_variables(*values, 2)
+        for section_id, (angle, source_x, source_y) in frames.items():
+            scalars[f'section_{section_id}.source.x'] = source_x
+            scalars[f'section_{section_id}.source.y'] = source_y
+            scalars[f'section_{section_id}.angle'] = angle
+        with patch.object(helper, 'success_condition_variables', return_value=(scalars, vehicles)):
+            self.assertTrue(helper.evaluate_success_condition(
+                'section_7.source.x == 115 && section_7.source.y == -115 && section_7.angle == 0',
+                *values, 2, live=True))
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
     def test_checked_success_condition_evaluates_and_reports_errors(self):
         values = ([10.0, 5.0], [1.0, 2.0], [1e-7, 3.0])
         self.assertTrue(helper.evaluate_success_condition('veh_0.v < veh_1.v && veh_v[0] > 0', *values, 2, live=True))

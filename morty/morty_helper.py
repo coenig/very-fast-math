@@ -783,6 +783,14 @@ def success_condition_variables(positions, laterals, velocities, nonegos):
     scalars = {
         'NONEGOS': nonegos,
     }
+    # Example, disabled: pass section_frames from morty.py through both
+    # success-condition functions first. It maps section IDs to
+    # (angle in radians, source_x in meters, source_y in meters). These are
+    # fixed-config frames, not dynamically generated section geometry.
+    # for section_id, (angle, source_x, source_y) in section_frames.items():
+    #     scalars[f'section_{section_id}.source.x'] = source_x
+    #     scalars[f'section_{section_id}.source.y'] = source_y
+    #     scalars[f'section_{section_id}.angle'] = angle
     vehicles = {
         'x': positions,
         'y': laterals,
