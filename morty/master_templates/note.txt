@@ -42,18 +42,18 @@ source files retain markers, and non-UCD configs are not normalized.
 All central fields untouched by current task templates are marked final. Their
 values can still be edited directly in the central config; ! only blocks task overrides.
 
-* Task 0  (Brake to 0)
-* Task 1  (Accelerate to 50)
-* Task 2  (<1 lane width apart)
-* Task 3  (Dynamic choreography)
-* Task 4  (Reversed order of cars) Updated September 25, 2026
+  Task 0  (Brake to 0)
+  Task 1  (Accelerate to 50)
+  Task 2  (<1 lane width apart)
+  Task 3  (Dynamic choreography)
+  Task 4  (Reversed order of cars)
   Task 5  (TRUE)
   Task 6  (FALSE)
-* Task 7  (Narrow road)            Updated November 19, 2026
+  Task 7  (Narrow road)
   Task 8  (DUMMY)
   Task 9  (DUMMY)
-* Task 10 (Reach next section)     Updated August 2, 2026
-* Task 11 (Junction)               Updated November 19, 2026
+  Task 10 (Reach next section)
+  Task 11 (Junction)
 
 Tasks 0-4 extend task_0-4.tpl.json (the former task-4 configuration). Each leaf
 sets its own UCD_EXP_NUM, so sharing config does not change the task's goal.
