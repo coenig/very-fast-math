@@ -7,8 +7,6 @@
       "#023": "range(@vehlen, 9, 9);",
       "#024": "range(@vehwidth, 7, 7);",
       "ANGLEGRANULARITY": "#{45}#",
-      "DISTANCESCALING": "#{1000}#",
-      "TIMESCALING": "#{1000}#",
       "MAXDISTCONNECTIONS": "#{50}#",
       "MINDISTCONNECTIONS": "#{50}#",
       "NONEGOS": 2,
