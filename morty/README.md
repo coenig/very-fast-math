@@ -118,10 +118,12 @@ example, becomes both `veh_heading[i]` and `veh_0.heading`. For a new observatio
 also add it to the arguments of `success_condition_variables` and
 `evaluate_success_condition`, forward it between them, and pass it from the
 success-condition call in [morty.py](morty.py). Values must be finite VFM floats.
-The mapping also contains a disabled example for exposing section source
-coordinates and angles as dotted scalars using `section_frames` from the driver.
-Those frames come from the fixed-section configuration and may be empty when no
-fixed sections are configured; they are not dynamically generated geometry.
+For each fixed section ID, `section_<id>.source.x` and `section_<id>.source.y`
+give its source coordinates in meters, and `section_<id>.angle` gives its angle
+in radians. For example, `section_2.source.x > 0` refers to section ID 2, not
+the third vehicle. These values come from the fixed-section configuration; they
+are absent when that section has no fixed frame and do not describe dynamically
+generated geometry.
 
 Expressions can use VFM operations, assignments, arrays, and loops. For example,
 all actual vehicles stopped can be written as

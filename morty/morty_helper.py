@@ -774,7 +774,7 @@ def morty_script_context(live=False):
         
         yield morty_lib
 
-def success_condition_variables(positions, laterals, velocities, nonegos):
+def success_condition_variables(positions, laterals, velocities, nonegos, section_frames=None):
     """Define VFM scalars and per-vehicle fields exposed to success conditions.
 
     Add inputs here and pass newly needed observations from the caller.
@@ -783,14 +783,10 @@ def success_condition_variables(positions, laterals, velocities, nonegos):
     scalars = {
         'NONEGOS': nonegos,
     }
-    # Example, disabled: pass section_frames from morty.py through both
-    # success-condition functions first. It maps section IDs to
-    # (angle in radians, source_x in meters, source_y in meters). These are
-    # fixed-config frames, not dynamically generated section geometry.
-    # for section_id, (angle, source_x, source_y) in section_frames.items():
-    #     scalars[f'section_{section_id}.source.x'] = source_x
-    #     scalars[f'section_{section_id}.source.y'] = source_y
-    #     scalars[f'section_{section_id}.angle'] = angle
+    for section_id, (angle, source_x, source_y) in (section_frames or {}).items():
+        scalars[f'section_{section_id}.source.x'] = source_x
+        scalars[f'section_{section_id}.source.y'] = source_y
+        scalars[f'section_{section_id}.angle'] = angle
     vehicles = {
         'x': positions,
         'y': laterals,
@@ -799,10 +795,10 @@ def success_condition_variables(positions, laterals, velocities, nonegos):
     return scalars, vehicles
 
 
-def evaluate_success_condition(condition, positions, laterals, velocities, nonegos, *, live=False):
+def evaluate_success_condition(condition, positions, laterals, velocities, nonegos, *, section_frames=None, live=False):
     if not isinstance(condition, str) or not condition.strip() or '@{' in condition or '}@' in condition:
         raise ValueError('UCD_SUCCESS_CONDITION must be a nonempty VFM expression without script tags')
-    scalars, vehicles = success_condition_variables(positions, laterals, velocities, nonegos)
+    scalars, vehicles = success_condition_variables(positions, laterals, velocities, nonegos, section_frames)
     if any(len(values) != nonegos for values in vehicles.values()):
         raise ValueError('Success-condition vehicle arrays must match NONEGOS')
     normalized_scalars = []

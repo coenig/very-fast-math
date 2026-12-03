@@ -34,23 +34,34 @@ class LiveModeTests(unittest.TestCase):
                 helper.evaluate_success_condition('true', *values, 2, live=True)
 
     @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
-    def test_success_condition_section_scalar_example(self):
+    def test_success_condition_exposes_fixed_section_frames(self):
         frames = helper.fixed_section_frames({
             'FIXED_SECTION_IDs': '@(0)@@(1)@@(7)@',
             'FIXED_SECTION_SOURCE_Xs': '@(0)@@(130)@@(115)@',
             'FIXED_SECTION_SOURCE_Ys': '@(0)@@(0)@@(-115)@',
-            'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(0)@',
+            'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(90)@',
         })
         values = ([10.0, 5.0], [1.0, 2.0], [3.0, 4.0])
-        scalars, vehicles = helper.success_condition_variables(*values, 2)
-        for section_id, (angle, source_x, source_y) in frames.items():
-            scalars[f'section_{section_id}.source.x'] = source_x
-            scalars[f'section_{section_id}.source.y'] = source_y
-            scalars[f'section_{section_id}.angle'] = angle
-        with patch.object(helper, 'success_condition_variables', return_value=(scalars, vehicles)):
-            self.assertTrue(helper.evaluate_success_condition(
-                'section_7.source.x == 115 && section_7.source.y == -115 && section_7.angle == 0',
-                *values, 2, live=True))
+        self.assertTrue(helper.evaluate_success_condition(
+            'section_7.source.x == 115 && section_7.source.y == -115 && section_7.angle > 1.5 && section_7.angle < 1.6',
+            *values, 2, section_frames=frames, live=True))
+        self.assertFalse(helper.evaluate_success_condition('section_1.source.x == 0',
+                                                           *values, 2, section_frames=frames, live=True))
+        with self.assertRaisesRegex(ValueError, 'section_7.source.x'):
+            helper.evaluate_success_condition('section_7.source.x == 115', *values, 2, live=True)
+
+    def test_driver_passes_section_frames_to_success_condition(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        assignment = next(node for node in ast.walk(module) if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == 'successed' for target in node.targets))
+        evaluate = Mock(return_value=True)
+        frames = {2: (1.5, 115, -115)}
+        scope = {'evaluate_success_condition': evaluate, 'success_condition': 'section_2.source.x > 0',
+                 'egos_x': [1], 'egos_y': [2], 'egos_v': [3], 'nonegos': 1,
+                 'section_frames': frames, 'args': SimpleNamespace(live=True)}
+        exec(compile(ast.Module(body=[assignment], type_ignores=[]), '<success condition>', 'exec'), scope)
+        evaluate.assert_called_once_with('section_2.source.x > 0', [1], [2], [3], 1, section_frames=frames, live=True)
+        self.assertTrue(scope['successed'])
 
     @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
     def test_checked_success_condition_evaluates_and_reports_errors(self):

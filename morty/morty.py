@@ -1187,7 +1187,8 @@ for run_id, seedo in scheduler:
         ### EO POSTPROCESS RESULT ###
         #### EO MODEL CHECKER CALL ####
 
-        successed = evaluate_success_condition(success_condition, egos_x, egos_y, egos_v, nonegos, live=args.live)
+        successed = evaluate_success_condition(success_condition, egos_x, egos_y, egos_v, nonegos,
+                               section_frames=section_frames, live=args.live)
         
         # We check both (1) the MC result and (2) the success condition to determine if we are done. Reason:
         # (1) alone is not sufficient because the MC cares only about the SPEC being satisfied in the last step.
