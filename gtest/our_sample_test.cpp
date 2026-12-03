@@ -1285,6 +1285,14 @@ TEST_F(MortyLiveTests, RegenerationPreservesMortyGoalAndAddons) {
     EXPECT_NE(normal_main.find("INVARSPEC !(x = 4);"), std::string::npos);
     EXPECT_NE(normal_main.find("INIT x = 3;"), std::string::npos);
     EXPECT_EQ(normal_main.find("INVARSPEC TRUE;"), std::string::npos);
+    vfm::StaticHelper::writeTextToFile(vfm::StaticHelper::replaceAll(normal_main, "INVARSPEC !(x = 4);", "LTLSPEC G !(x = 4);"),
+                                       "generated_config_primary/main.smv");
+    workflow.runMCJob("generated_config_primary", "_config_DUMMYVAR=0", ".", "./morty", "envmodel_config.tpl.json", false);
+    const auto ltl_main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(ltl_main.find("LTLSPEC G !(x = 4);"), std::string::npos);
+    EXPECT_NE(ltl_main.find("INVAR x = 1;"), std::string::npos);
+    EXPECT_NE(ltl_main.find("INIT x = 3;"), std::string::npos);
+    EXPECT_EQ(ltl_main.find("INVARSPEC TRUE;"), std::string::npos);
 }
 
 TEST_F(MortyLiveTests, ReusesTranslationAndRunsNoFalseSpec) {

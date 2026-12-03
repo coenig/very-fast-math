@@ -74,7 +74,7 @@ from .morty_helper import (
     VizState, PLANNED_POSITION_COLORS, install_vehicle_graphics_patches, install_world_surface_patches,
     RunScheduler, MCConfigSelector, load_morty_config, load_run_settings, load_visualization_settings,
     snapshot_mc_results_offsets, run_reached_threshold, discard_run,
-    clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound,
+    clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound, shortcut_spec,
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
     recycle_junction_vehicles, reset_world_surface_camera,
@@ -234,7 +234,7 @@ def run_planning_script(script, result, description, config_name=None):
 def write_bmc_bound(config_name, bound):
     path = Path(generated_path_prefix + config_name + '/script.cmd')
     text = path.read_text()
-    updated = re.sub(r'(msat_check_invar_bmc[^\n]*-k )\d+', lambda match: match.group(1) + str(bound), text)
+    updated = re.sub(r'(msat_check_(?:invar|ltlspec)_bmc[^\n]*-k )\d+', lambda match: match.group(1) + str(bound), text)
     if updated != text:
         path.write_text(updated)
 
@@ -270,7 +270,7 @@ def run_adaptive_planning(input_script, solver_script, future_points, empty_cex,
     for config_index, point_index in config_selector.queries(len(future_points), priority_floor, plan_priority):
         config_name = ucd_config_prios_str[config_index]
         shortcut = point_index is not None
-        target = "INVARSPEC !(TRUE " + future_points[point_index] + ");" if shortcut else spec_res[config_name]
+        target = shortcut_spec(spec_res[config_name], future_points[point_index]) if shortcut else spec_res[config_name]
         write_spec_to_main_smv(config_name, target)
         if args.shortcut_bmc_slack is not None:
             write_bmc_bound(config_name, shortcut_bmc_bound(point_index, args.shortcut_bmc_slack, bmc_cnt)
@@ -971,7 +971,7 @@ for run_id, seedo in scheduler:
             for shortcut_index, future_point in enumerate(future_points_str): # Try to dive into closest, then next, etc. future point.
                 show_sim_status(f"Cycle {global_counter + 1} | Preparing shortcut {shortcut_index + 1}")
                 for ucd_config_str in ucd_config_prios_str:
-                    write_spec_to_main_smv(ucd_config_str, "INVARSPEC !(TRUE " + future_point + ");")
+                    write_spec_to_main_smv(ucd_config_str, shortcut_spec(spec_res[ucd_config_str], future_point))
                     # write_addons_to_main_smv(ucd_config_str, "")
                 
                 res = run_planning_script(MC_SCRIPT, result, f"shortcut {shortcut_index + 1}")

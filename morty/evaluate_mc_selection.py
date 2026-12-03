@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from .morty_helper import MCConfigSelector, load_morty_config
+from .morty_helper import MCConfigSelector, load_morty_config, shortcut_spec
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -170,7 +170,7 @@ def evaluate_child(args):
         event.update(iteration=namespace['global_counter'],
                      config=config_name,
                      model_input=namespace['mcinput'],
-                     target=('INVARSPEC !(TRUE ' + namespace['future_points_str'][event['point_index']] + ');'
+                     target=(shortcut_spec(namespace['spec_res'][config_name], namespace['future_points_str'][event['point_index']])
                              if event['shortcut'] else namespace['spec_res'][config_name]))
         if template.get('UCD_EVALUATION_CAPTURE_SMV', False):
             event['main_smv'] = (folder / ('generated' + event['config']) / 'main.smv').read_text()

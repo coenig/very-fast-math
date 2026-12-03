@@ -16,6 +16,82 @@ from . import morty_helper as helper
 
 
 class LiveModeTests(unittest.TestCase):
+    def test_shortcut_spec_preserves_property_kind(self):
+        self.assertEqual(helper.shortcut_spec('INVARSPEC !(x = 1);', '& x = 2'),
+                         'INVARSPEC !(TRUE & x = 2);')
+        self.assertEqual(helper.shortcut_spec('LTLSPEC NAME goal := G !(x = 1);', '& x = 2'),
+                         'LTLSPEC G !(TRUE & x = 2);')
+        with self.assertRaisesRegex(ValueError, 'INVARSPEC or LTLSPEC'):
+            helper.shortcut_spec('SPEC x;', '& x = 2')
+
+    @unittest.skipUnless(Path('external/win32/nuXmv.exe' if os.name == 'nt' else 'external/linux64/nuXmv').exists(),
+                         'nuXmv not available')
+    def test_ltl_shortcut_matches_invariant_reachability(self):
+        from .persistent_solver import PersistentSolverPool
+
+        pool = PersistentSolverPool('external')
+        with TemporaryDirectory() as folder:
+            package = Path(folder)
+            model = ('MODULE main\nVAR x : 0..4;\n'
+                     'ASSIGN init(x) := 0; next(x) := case x < 3 : x + 1; TRUE : x; esac;\n')
+            for target in (2, 4):
+                for kind, command in (('INVARSPEC', 'msat_check_invar_bmc -i -a falsification -k 4'),
+                                      ('LTLSPEC', 'msat_check_ltlspec_bmc -k 4')):
+                    with self.subTest(target=target, kind=kind):
+                        spec = helper.shortcut_spec(kind + ' TRUE;', f'& x = {target}')
+                        (package / 'main.smv').write_text(model + spec + '\n')
+                        (package / 'script.cmd').write_text('go_msat\n' + command + '\nquit\n')
+                        result = subprocess.run(pool.command + ['-source', 'script.cmd', 'main.smv'], cwd=package,
+                                                env=pool.env, capture_output=True, text=True, timeout=30)
+                        output = result.stdout + result.stderr
+                        self.assertEqual(result.returncode, 0, output)
+                        self.assertEqual('is false' in output, target == 2, output)
+                        if target == 4:
+                            self.assertIn('no counterexample found', output)
+
+    def test_shortcut_bmc_bound_updates_ltl_and_invariant_commands(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                        and node.name == 'write_bmc_bound')
+        with TemporaryDirectory() as folder:
+            namespace = {'Path': Path, 're': re, 'generated_path_prefix': str(Path(folder) / 'exp')}
+            exec(compile(ast.Module(body=[function], type_ignores=[]), '<bmc bound>', 'exec'), namespace)
+            package = Path(namespace['generated_path_prefix'] + '_config')
+            package.mkdir()
+            path = package / 'script.cmd'
+            for command in ('msat_check_invar_bmc -i -a falsification -k 30',
+                            'msat_check_ltlspec_bmc -N 2 -k 30'):
+                path.write_text('go_msat\n' + command + '\nquit\n')
+                namespace['write_bmc_bound']('_config', 7)
+                self.assertIn(command.replace('-k 30', '-k 7'), path.read_text())
+            path.write_text('check_ltlspec_ic3 -i\n')
+            namespace['write_bmc_bound']('_config', 7)
+            self.assertEqual(path.read_text(), 'check_ltlspec_ic3 -i\n')
+
+    def test_persistent_ltl_query_falls_back_to_native_solver(self):
+        from ctypes import create_string_buffer
+
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                        and node.name == 'run_persistent_query')
+        with TemporaryDirectory() as folder:
+            prefix = str(Path(folder) / 'generated')
+            package = Path(prefix + '_config')
+            package.mkdir()
+            (package / 'script.cmd').write_text('msat_check_ltlspec_bmc -k 30\n')
+            (package / 'debug_trace_array.txt').write_text('stale')
+            pool = SimpleNamespace(check=Mock())
+            fallback = Mock(return_value=b'native result')
+            namespace = {'Path': Path, 'generated_path_prefix': prefix, 'ucd_config_prios_str': ['_config'],
+                         'show_sim_status': Mock(), 'viz_state': helper.VizState(), 'global_counter': 0,
+                         'persistent_pool': pool, 'run_planning_script': fallback}
+            exec(compile(ast.Module(body=[function], type_ignores=[]), '<persistent ltl>', 'exec'), namespace)
+            result = namespace['run_persistent_query']('solve', 'output', create_string_buffer(100), 'full', '_config')
+            self.assertEqual(result, b'native result')
+            pool.check.assert_not_called()
+            fallback.assert_called_once()
+            self.assertEqual((package / 'debug_trace_array.txt').read_text(), '')
+
     def test_goal_extraction_and_replacement_are_per_configuration(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
         functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
@@ -48,14 +124,15 @@ class LiveModeTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             records = []
             scope = {'namespace': {'global_counter': 1, 'ucd_config_prios_str': ['first', 'second'],
-                                   'mcinput': 'input', 'spec_res': {'first': 'goal 1', 'second': 'goal 2'},
+                                   'mcinput': 'input', 'spec_res': {'first': 'LTLSPEC G goal_1;', 'second': 'INVARSPEC goal_2;'},
                                    'future_points_str': ['point']},
-                     'template': {}, 'folder': Path(folder), 'queries': records, 'json': json}
+                     'template': {}, 'folder': Path(folder), 'queries': records, 'json': json,
+                     'shortcut_spec': helper.shortcut_spec}
             exec(compile(ast.Module(body=[function], type_ignores=[]), '<observe query>', 'exec'), scope)
             scope['observe_query']({'priority': 1, 'shortcut': False})
             scope['observe_query']({'priority': 0, 'shortcut': True, 'point_index': 0})
-            self.assertEqual(records[0]['target'], 'goal 2')
-            self.assertEqual(records[1]['target'], 'INVARSPEC !(TRUE point);')
+            self.assertEqual(records[0]['target'], 'INVARSPEC goal_2;')
+            self.assertEqual(records[1]['target'], 'LTLSPEC G !(TRUE point);')
 
     def test_detailed_archive_merged_template_is_standalone(self):
         with TemporaryDirectory() as folder:
@@ -1345,7 +1422,7 @@ class LiveModeTests(unittest.TestCase):
                     self.assertEqual(library.expandScript.call_args.args[0], b'prepare geometry first')
                     queries.append((config_name, targets[config_name]))
                     success = config_name == 'last' and (
-                        (winner == 'last_full' and targets[config_name] == 'original goal last')
+                        (winner == 'last_full' and targets[config_name] == 'INVARSPEC goal_last;')
                         or (winner == 'last_shortcut' and targets[config_name] == 'INVARSPEC !(TRUE far point);'))
                     return b'fresh' if success or winner == 'stale' else b'empty'
 
@@ -1355,7 +1432,8 @@ class LiveModeTests(unittest.TestCase):
                 namespace = {'create_string_buffer': create_string_buffer, 'sizeof': sizeof,
                              'morty_script_context': lambda **kwargs: contextlib.nullcontext(library),
                              'config_selector': helper.MCConfigSelector(3), 'ucd_config_prios_str': configs,
-                             'spec_res': {name: 'original goal ' + name for name in configs}, 'run_planning_script': query,
+                             'spec_res': {name: 'INVARSPEC goal_' + name + ';' for name in configs}, 'run_planning_script': query,
+                             'shortcut_spec': helper.shortcut_spec,
                              'write_spec_to_main_smv': lambda name, target: targets.__setitem__(name, target),
                              'postprocess_selected_config': select, 'perf_counter': lambda: 1.0,
                              'args': SimpleNamespace(shortcut_bmc_slack=None), 'persistent_pool': None}
@@ -1373,6 +1451,32 @@ class LiveModeTests(unittest.TestCase):
                 else:
                     self.assertEqual(result, ('|2', 2, 'fresh', 1 if winner == 'last_shortcut' else None))
                 self.assertEqual(len(queries), len(set(queries)))
+
+    def test_adaptive_ltl_uses_shortcut_then_restores_full_goal(self):
+        from ctypes import create_string_buffer, sizeof
+
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                        and node.name == 'run_adaptive_planning')
+        targets = []
+        bounds = []
+        library = SimpleNamespace(expandScript=Mock(return_value=b''))
+        namespace = {'create_string_buffer': create_string_buffer, 'sizeof': sizeof,
+                     'morty_script_context': lambda **kwargs: contextlib.nullcontext(library),
+                     'config_selector': helper.MCConfigSelector(1), 'ucd_config_prios_str': ['first'],
+                     'spec_res': {'first': 'LTLSPEC G goal;'}, 'shortcut_spec': helper.shortcut_spec,
+                     'write_spec_to_main_smv': lambda name, target: targets.append(target),
+                     'write_bmc_bound': lambda name, bound: bounds.append(bound),
+                     'shortcut_bmc_bound': helper.shortcut_bmc_bound, 'bmc_cnt': 10,
+                     'run_planning_script': Mock(return_value=b'empty'),
+                     'postprocess_selected_config': lambda *args, **kwargs: ('|X', None, 'empty'),
+                     'perf_counter': lambda: 1.0, 'args': SimpleNamespace(shortcut_bmc_slack=1),
+                     'persistent_pool': None}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), '<adaptive ltl>', 'exec'), namespace)
+        self.assertEqual(namespace['run_adaptive_planning']('input', 'solve', ['& x = 2'], 'empty', 0),
+                         ('|X', None, 'empty', None))
+        self.assertEqual(targets, ['LTLSPEC G !(TRUE & x = 2);', 'LTLSPEC G goal;'])
+        self.assertEqual(bounds, [2, 10])
 
     def test_shortcut_probes_follow_plan_waypoints_before_replanning(self):
         selector = helper.MCConfigSelector(16, policy='priority', shortcut_probe_points=3)

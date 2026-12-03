@@ -60,6 +60,10 @@ sets its own UCD_EXP_NUM, so sharing config does not change the task's goal.
 Each leaf defines SPEC; the formula and its script macros are expanded per
 configuration. Python success conditions and add-ons remain tied to UCD_EXP_NUM,
 so changing SPEC does not update those conditions automatically.
+To use LTLSPEC, set central !LTL_MODE to true and supply the intended temporal
+operators in SPEC. Existing invariant formulas are not automatically wrapped
+in G. LTL shortcut checks use G !(waypoint); the persistent invariant solver
+falls back to the native solver for LTL queries.
 Generated envmodel_config.json and archived templates contain the effective
 configuration; standalone archived templates omit nonempty file selectors and
 retain the empty selector for central-only mode. Rebuild the native library after

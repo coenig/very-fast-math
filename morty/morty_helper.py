@@ -204,6 +204,13 @@ def shortcut_bmc_bound(point_index, slack, full_bound):
     # Waypoint `point_index` of the previous plan lies point_index + 1 steps ahead.
     return min(full_bound, point_index + 1 + slack)
 
+def shortcut_spec(specification, future_point):
+    match = re.match(r'^\s*(INVARSPEC|LTLSPEC)\b', specification)
+    if match is None:
+        raise ValueError('Shortcut requires an INVARSPEC or LTLSPEC goal')
+    prefix = 'LTLSPEC G ' if match.group(1) == 'LTLSPEC' else 'INVARSPEC '
+    return prefix + '!(TRUE ' + future_point + ');'
+
 
 class MCConfigSelector:
     def __init__(self, config_count, policy='adaptive', shortcut_probe_points=0):

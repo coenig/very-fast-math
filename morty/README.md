@@ -79,6 +79,16 @@ configuration must provide its own `SPEC`; leaving the central placeholder in us
 is an error. Shortcut planning temporarily replaces the expanded invariant and
 restores the original goal for each configuration when needed.
 
+For temporal goals, set `!LTL_MODE` to `true` in the central template and write
+an LTL formula in `SPEC`, for example `#{ G(env.veh___609___.v >= 0) }#`.
+The generated property and solver command then use `LTLSPEC`. Existing task
+goals are invariant formulas: switching modes alone does not turn them into
+equivalent LTL safety properties, so add the appropriate temporal operators to
+`SPEC`. LTL shortcuts use `G !(waypoint)` and restore the original temporal goal.
+The persistent solver currently optimizes invariants only; LTL queries fall back
+to the native solver even when `UCD_PERSISTENT_SOLVER` is enabled. Bounded LTL
+shortcuts use the configured BMC bound and slack.
+
 Python success conditions and task add-ons are still selected by `UCD_EXP_NUM`.
 Changing `SPEC` does not automatically change the success condition, so keep the
 two consistent when customizing a goal.
