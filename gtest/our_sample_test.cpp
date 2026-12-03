@@ -1272,6 +1272,41 @@ TEST_F(MortyLiveTests, Task11MapsFirstObservationUsingTaskOverride) {
     EXPECT_NE(main.find("INIT env.veh___609___.v = 20;"), std::string::npos);
 }
 
+TEST_F(MortyLiveTests, CachedEnvModelGetsCurrentScriptAndSpec) {
+    vfm::StaticHelper::writeTextToFile("main.tpl\nscript.tpl\n", "EnvModel_IncludeFiles.txt");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--SPEC-STUFF\n-- Working in folder \"@{FULL_GEN_PATH}@.printHeap\".\n"
+                                       "@{SPEC}@.printHeap\n--EO-SPEC-STUFF\n", "main.tpl");
+    vfm::StaticHelper::writeTextToFile("check -k @{BMC_CNT}@.eval[0]\nquit\n", "script.tpl");
+    fs::create_directories("cache/cached_0");
+    for (const auto* file : {"EnvModel_IncludeFiles.txt", "main.tpl", "script.tpl"}) fs::copy_file(file, fs::path("cache") / file);
+    const std::string stale_main{ "MODULE main\nVAR env : EnvModel;\n--SPEC-STUFF\n-- Working in folder \"./old_target\".\n"
+                                  "INVARSPEC MORTY_PLACEHOLDER_SPEC;\n--EO-SPEC-STUFF\n" };
+    vfm::StaticHelper::writeTextToFile("MODULE EnvModel\n", "cache/cached_0/EnvModel.smv");
+    vfm::StaticHelper::writeTextToFile("", "cache/cached_0/planner.cpp_combined.k2");
+    vfm::StaticHelper::writeTextToFile("check -k 50\nquit\n", "cache/cached_0/script.cmd");
+    vfm::StaticHelper::writeTextToFile(stale_main, "cache/cached_0/main.smv");
+    const auto generate = [this](const bool live, const std::string& spec, const int bound) {
+        vfm::test::setMortyLiveMode(live);
+        config["_config_primary"]["SPEC"] = spec;
+        config["#TEMPLATE"]["BMC_CNT"] = bound;
+        writeConfig();
+        vfm::test::doParsingRun({"_config_primary", ""}, ".", "EnvModel.tpl", "unused", "generated", "./cache",
+                                "./morty/envmodel_config.tpl.json", ".", "test");
+        const auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+        EXPECT_NE(main.find("VAR env : EnvModel;"), std::string::npos) << main;
+        EXPECT_NE(main.find(spec), std::string::npos) << main;
+        EXPECT_NE(main.find("\"./generated_config_primary\""), std::string::npos) << main;
+        EXPECT_EQ(main.find("MORTY_PLACEHOLDER_SPEC"), std::string::npos) << main;
+        EXPECT_EQ(main.find("old_target"), std::string::npos) << main;
+        const auto script = vfm::StaticHelper::readFile("generated_config_primary/script.cmd");
+        EXPECT_NE(script.find("check -k " + std::to_string(bound) + "\n"), std::string::npos) << script;
+    };
+    generate(false, "INVARSPEC !(x = 5);", 7);
+    generate(true, "LTLSPEC G !(x = 6);", 9);
+    EXPECT_EQ(vfm::StaticHelper::readFile("cache/cached_0/main.smv"), stale_main);
+    EXPECT_EQ(vfm::StaticHelper::readFile("cache/cached_0/script.cmd"), "check -k 50\nquit\n");
+}
+
 #if defined(__linux__)
 TEST_F(MortyLiveTests, RegenerationPreservesMortyGoalAndAddons) {
     installFakeSolvers();

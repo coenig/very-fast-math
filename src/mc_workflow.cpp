@@ -228,27 +228,15 @@ void McWorkflow::runMCJob(
       std::string main_smv{ StaticHelper::readFile(path_generated_config_level / "main.smv") };
       auto main_smv_orig = main_smv;
       std::string script_template{ StaticHelper::readFile(path_template + "/script.tpl") };
-      std::string main_template{ StaticHelper::readFile(path_template + "/main.tpl") };
       std::string generated_script{ CppParser::generateScript(script_template, data_, parser_) };
       StaticHelper::writeTextToFile(generated_script, path_generated_config_level / "script.cmd");
 
       addNote("Created script.cmd with the following content:\n" + StaticHelper::readFile(path_generated_config_level / "script.cmd") + "<EOF>");
 
-      static const std::string SPEC_BEGIN{ "--SPEC-STUFF" };
-      static const std::string SPEC_END{ "--EO-SPEC-STUFF" };
       static const std::string ADDONS_BEGIN{ "--ADDONS" };
       static const std::string ADDONS_END{ "--EO-ADDONS" };
 
-      // Re-generate SPEC stuff.
-      main_smv = StaticHelper::removeMultiLineComments(main_smv, SPEC_BEGIN, SPEC_END);
-      main_smv += SPEC_BEGIN + "\n";
-
-      auto spec_part = StaticHelper::removePartsOutsideOf(main_template, SPEC_BEGIN, SPEC_END);
-      data_->addStringToDataPack(path_generated_config_level.string(), "FULL_GEN_PATH"); // TODO: Add this already during EnvModel generation.
-      spec_part = vfm::macro::Script::processScript(spec_part, macro::Script::DataPreparation::both, false, data_, parser_);
-
-      main_smv += spec_part + "\n";
-      main_smv += SPEC_END + "\n";
+      const auto spec_part{ regenerateSpecPart(main_smv, path_template, path_generated_config_level) };
 
       if (StaticHelper::stringContains(spec_part, "MORTY_PLACEHOLDER_SPEC")
          || StaticHelper::stringContains(main_smv_orig, "-- UCD addons --")) {
@@ -280,6 +268,44 @@ void McWorkflow::runMCJob(
    if (generate_preview) generatePreview(path_generated_config_level, 0);
 
    addNote("Model checker run finished for folder '" + path_generated_config_level.string() + "'.");
+}
+
+void McWorkflow::regenerateScriptAndSpec(
+   const std::filesystem::path& path_generated_config_level,
+   const std::string& config_name,
+   const std::string& path_template,
+   const std::string& path_json,
+   const std::string& json_tpl_filename)
+{
+   if (!putJSONIntoDataPack(path_json, json_tpl_filename)) return;
+   if (!putJSONIntoDataPack(path_json, json_tpl_filename, config_name)) return;
+
+   addNote("Regenerating script.cmd and SPEC part of main.smv in '" + path_generated_config_level.string() + "' (config: '" + config_name + "').");
+   data_->addStringToDataPack(path_template, macro::MY_PATH_VARNAME);
+   const std::string script_template{ StaticHelper::readFile(path_template + "/script.tpl") };
+   StaticHelper::writeTextToFile(CppParser::generateScript(script_template, data_, parser_), path_generated_config_level / "script.cmd");
+
+   std::string main_smv{ StaticHelper::readFile(path_generated_config_level / "main.smv") };
+   regenerateSpecPart(main_smv, path_template, path_generated_config_level);
+   StaticHelper::writeTextToFile(main_smv, path_generated_config_level / "main.smv");
+}
+
+std::string McWorkflow::regenerateSpecPart(
+   std::string& main_smv,
+   const std::string& path_template,
+   const std::filesystem::path& path_generated_config_level)
+{
+   static const std::string SPEC_BEGIN{ "--SPEC-STUFF" };
+   static const std::string SPEC_END{ "--EO-SPEC-STUFF" };
+
+   auto spec_part = StaticHelper::removePartsOutsideOf(StaticHelper::readFile(path_template + "/main.tpl"), SPEC_BEGIN, SPEC_END);
+   data_->addStringToDataPack(path_generated_config_level.string(), "FULL_GEN_PATH"); // TODO: Add this already during EnvModel generation.
+   spec_part = vfm::macro::Script::processScript(spec_part, macro::Script::DataPreparation::both, false, data_, parser_);
+
+   main_smv = StaticHelper::removeMultiLineComments(main_smv, SPEC_BEGIN, SPEC_END)
+      + SPEC_BEGIN + "\n" + spec_part + "\n" + SPEC_END + "\n";
+
+   return spec_part;
 }
 
 void McWorkflow::createTestCase(

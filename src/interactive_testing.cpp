@@ -535,6 +535,7 @@ std::string vfm::test::doParsingRun(
    std::string generated_dir{ cached_dir.empty() ? full_target_path : getFirstFreeCachedDirPath(cached_dir) };
    std::string generated_file{ generated_dir + "/planner.cpp"};
    std::string existing_path{ retrievePathOfCachedEnvModel(cached_dir, env_model_description) };
+   const bool uses_cached_envmodel{ !existing_path.empty() };
 
    if (existing_path.empty()) {
       StaticHelper::createDirectoriesSafe(generated_dir, false);
@@ -581,6 +582,16 @@ std::string vfm::test::doParsingRun(
       catch (const std::exception& e) {
          Failable::getSingleton()->addWarning("Could not copy from '" + dir_source + "' to '" + dir_target + "'.");
       }
+   }
+
+   if (uses_cached_envmodel && !path_to_template_json.empty()) {
+      const std::filesystem::path json_tpl_path{ path_to_template_json };
+      mc::McWorkflow{}.regenerateScriptAndSpec(
+         StaticHelper::removeLastFileExtension(full_target_path, "/"),
+         envmodel_definition.first,
+         template_dir.string(),
+         json_tpl_path.parent_path().string(),
+         json_tpl_path.filename().string());
    }
 
    return full_target_path;
