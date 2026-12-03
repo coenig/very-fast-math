@@ -18,23 +18,42 @@ from . import morty_helper as helper
 class LiveModeTests(unittest.TestCase):
     @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
     def test_checked_success_condition_evaluates_and_reports_errors(self):
-        values = ([10.0, 5.0, 0.0], [1.0, 2.0, 0.0], [1e-7, 3.0, 0.0])
+        values = ([10.0, 5.0], [1.0, 2.0], [1e-7, 3.0])
         self.assertTrue(helper.evaluate_success_condition('veh_0.v < veh_1.v && veh_v[0] > 0', *values, 2, live=True))
         self.assertFalse(helper.evaluate_success_condition('veh_0.x < veh_1.x', *values, 2, live=True))
         self.assertTrue(helper.evaluate_success_condition('@i = 0; @ok = 1; while(i < NONEGOS) { @ok = ok && veh_x[i] > 0; @i = i + 1 }; ok', *values, 2, live=True))
-        for expression in ('veh_0.v <', 'veh_9.v > 0', '0 / 0', '2', '@{1}@.eval'):
+        for expression in ('veh_0.v <', 'veh_2.x > 0', 'veh_9.v > 0', '0 / 0', '2', '@{1}@.eval'):
             with self.subTest(expression=expression), self.assertRaises(ValueError):
                 helper.evaluate_success_condition(expression, *values, 2, live=True)
         with self.assertRaisesRegex(ValueError, 'out-of-range'):
-            helper.evaluate_success_condition('true', [float('inf'), 5.0, 0.0], *values[1:], 2, live=True)
+            helper.evaluate_success_condition('true', [float('inf'), 5.0], *values[1:], 2, live=True)
+        with self.assertRaisesRegex(ValueError, 'match NONEGOS'):
+            helper.evaluate_success_condition('true', [10.0, 5.0, 0.0], *values[1:], 2, live=True)
 
     @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
-    def test_task_success_expressions_match_previous_conditions(self):
+    def test_corrected_task_success_boundaries(self):
         source = Path(__file__).parent
-        cases = [([50, 40, 30, 20, 10, 0], [1, 2, 3, 1, 2, 0], [0, 0, 0, 0, 0, 0]),
-                 ([480, 490, 500, 510, 520, 0], [0, 4, 0, 0, 0, 0], [50, 50, 50, 50, 50, 0]),
-                 ([100, 110, 120, 130, 140, 0], [1, 1, 1, 1, 1, 0], [10, 10, 10, 10, 20, 0]),
-                 ([-1, -2, -3, -4, -5, 0], [1, 1, 1, 1, 1, 0], [2, 3, 4, 5, 6, 0])]
+        conditions = {task: json.loads((source / 'master_templates' / f'task_{task}.tpl.json').read_text())
+                      ['#TEMPLATE']['UCD_SUCCESS_CONDITION'] for task in (1, 4, 9)}
+        cases = [(1, [1, 2, 3], [50, 50.5, 49.5], True),
+                 (1, [1, 2, 3], [50, 51, 50], False),
+                 (4, [-1, -2, -3], [0, 0, 0], True),
+                 (4, [-1, -3, -2], [0, 0, 0], False),
+                 (4, [-1], [0], True),
+                 (9, [476, 500, 600], [0, 0, 0], True),
+                 (9, [476, 475, 600], [0, 0, 0], False)]
+        for task, positions, velocities, expected in cases:
+            with self.subTest(task=task, positions=positions, velocities=velocities):
+                self.assertEqual(helper.evaluate_success_condition(
+                    conditions[task], positions, [0] * len(positions), velocities, len(positions), live=True), expected)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_task_success_expressions_use_actual_vehicles(self):
+        source = Path(__file__).parent
+        cases = [([50, 40, 30, 20, 10], [1, 2, 3, 1, 2], [0, 0, 0, 0, 0]),
+             ([480, 490, 500, 510, 520], [0, 4, 0, 0, 0], [50, 50, 50, 50, 50]),
+             ([100, 110, 120, 130, 140], [1, 1, 1, 1, 1], [10, 10, 10, 10, 20]),
+             ([-1, -2, -3, -4, -5], [1, 1, 1, 1, 1], [2, 3, 4, 5, 6])]
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'envmodel_config.tpl.json'
             shutil.copytree(source / 'master_templates', path.parent / 'master_templates')
@@ -46,7 +65,7 @@ class LiveModeTests(unittest.TestCase):
                 for positions, laterals, velocities in cases:
                     expected = [all(value < 1 for value in velocities),
                                 all(abs(value - 50) < 1 for value in velocities),
-                                helper.maxDifferenceArray(laterals[:-1]) < 4,
+                                helper.maxDifferenceArray(laterals) < 4,
                                 all(positions[index] >= positions[index + 1] - 20 for index in range(4))
                                 and all(velocities[index] <= 10 for index in range(4)) and velocities[4] >= 20,
                                 helper.inverseSortingArray(positions), True, True,
@@ -56,7 +75,7 @@ class LiveModeTests(unittest.TestCase):
                         self.assertEqual(helper.evaluate_success_condition(condition, positions, laterals, velocities, 5, live=True), expected)
 
     @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
-    def test_success_expression_preserves_variable_vehicle_counts(self):
+    def test_success_expression_handles_variable_vehicle_counts(self):
         source = Path(__file__).parent
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'envmodel_config.tpl.json'
@@ -67,14 +86,14 @@ class LiveModeTests(unittest.TestCase):
                 path.write_text(json.dumps(central))
                 condition = helper.load_morty_config(path)['#TEMPLATE']['UCD_SUCCESS_CONDITION']
                 for count in (0, 1, 2, 4, 6, 10):
-                    if (task == 3 and count < 4) or (task == 7 and count < 2):
+                    if (task == 3 and count < 5) or (task == 7 and count < 3):
                         continue
-                    positions = [float(100 - 10 * index) for index in range(count)] + [0.0]
-                    laterals = [float(index % 3) for index in range(count)] + [0.0]
-                    velocities = [float(index % 2) for index in range(count)] + [0.0]
+                    positions = [float(100 - 10 * index) for index in range(count)]
+                    laterals = [float(index % 3) for index in range(count)]
+                    velocities = [float(index % 2) for index in range(count)]
                     expected = [lambda: all(value < 1 for value in velocities),
                                 lambda: all(abs(value - 50) < 1 for value in velocities),
-                                lambda: helper.maxDifferenceArray(laterals[:-1]) < 4,
+                                lambda: helper.maxDifferenceArray(laterals) < 4,
                                 lambda: all(positions[index] >= positions[index + 1] - 20 for index in range(4))
                                 and all(velocities[index] <= 10 for index in range(4)) and velocities[4] >= 20,
                                 lambda: helper.inverseSortingArray(positions), lambda: True, lambda: True,

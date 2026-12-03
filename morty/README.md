@@ -107,11 +107,9 @@ are collected and must return `0` or `1`. For example:
 refer to the first vehicle's longitudinal position, lateral position, and signed
 velocity in its section frame, in meters and meters per second. Corresponding
 indexed arrays `veh_x`, `veh_y`, and `veh_v` allow loops; for example,
-`veh_x[0]` and `veh_0.x` have the same value. Arrays and dotted names include an
-extra trailing zero at index `NONEGOS` to preserve the original Python conditions.
-The provided task 1 and task 9 conditions therefore remain false, and task 4's
-ordering condition also compares the final vehicle against zero. This compatibility
-behavior can be removed in a separate change to the task formulas.
+`veh_x[0]` and `veh_0.x` have the same value. Arrays contain exactly `NONEGOS`
+values, with valid vehicle indices from `0` through `NONEGOS - 1`; there is no
+extra trailing value.
 
 Expressions can use VFM operations, assignments, arrays, and loops. For example,
 all actual vehicles stopped can be written as

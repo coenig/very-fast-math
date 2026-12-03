@@ -777,8 +777,8 @@ def morty_script_context(live=False):
 def evaluate_success_condition(condition, positions, laterals, velocities, nonegos, *, live=False):
     if not isinstance(condition, str) or not condition.strip() or '@{' in condition or '}@' in condition:
         raise ValueError('UCD_SUCCESS_CONDITION must be a nonempty VFM expression without script tags')
-    if any(len(values) != nonegos + 1 for values in (positions, laterals, velocities)):
-        raise ValueError('Success-condition vehicle arrays must include the trailing zero')
+    if any(len(values) != nonegos for values in (positions, laterals, velocities)):
+        raise ValueError('Success-condition vehicle arrays must match NONEGOS')
     normalized = []
     for field, values in (('x', positions), ('y', laterals), ('v', velocities)):
         numbers = []

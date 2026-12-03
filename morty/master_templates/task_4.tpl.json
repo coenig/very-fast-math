@@ -2,7 +2,7 @@
    "EXTENDS": "task_0-4.tpl.json",
    "#TEMPLATE": {
       "!UCD_EXP_NUM": 4,
-      "UCD_SUCCESS_CONDITION": "@i = 0; @ok = 1; while(i < NONEGOS) { @ok = ok && veh_x[i + 1] < veh_x[i]; @i = i + 1 }; ok",
+      "UCD_SUCCESS_CONDITION": "@i = 0; @ok = 1; while(i + 1 < NONEGOS) { @ok = ok && veh_x[i + 1] < veh_x[i]; @i = i + 1 }; ok",
       "SPEC": "#{ !(env.veh___609___.abs_pos - env.veh___6@{NONEGOS - 1}@.eval[0]9___.abs_pos < @{trunc(50 * DISTANCESCALING / 1000)}@.eval[0] @{& env.veh___6@{[i] - 1}@.eval[0]9___.abs_pos > env.veh___6[i]9___.abs_pos}@*.for[[i], 1, @{NONEGOS - 1}@.eval[0]]) }#"
    }
 }

@@ -61,8 +61,9 @@ Each leaf defines SPEC and UCD_SUCCESS_CONDITION. SPEC and its script macros are
 expanded per configuration; the success condition is a plain VFM expression
 evaluated using current real-world observations. Add-ons remain tied to
 UCD_EXP_NUM, and changing SPEC does not update the success condition automatically.
-The success-condition arrays include a trailing zero for compatibility with the
-old Python conditions. See the Morty README for variables, examples and errors.
+The success-condition arrays contain only actual vehicles, without the trailing
+zero used by the old Python conditions. See the Morty README for variables,
+examples and errors.
 To use LTLSPEC, set central !LTL_MODE to true and supply the intended temporal
 operators in SPEC. Existing invariant formulas are not automatically wrapped
 in G. LTL shortcut checks use G !(waypoint); the persistent invariant solver

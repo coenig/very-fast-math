@@ -701,9 +701,9 @@ for run_id, seedo in scheduler:
         raise e
 
     action = ([0, 0],) * nonegos
-    egos_x =        [0] * (nonegos + 1) # Long pos of cars in m.
-    egos_y =        [0] * (nonegos + 1) # Lat pos of cars in m.
-    egos_v =        [0] * (nonegos + 1) # Absuolute (!) long vel of cars in m/s. Multiply with egos_backward to get the signed velocity as seen by the MC.
+    egos_x =        [0] * nonegos # Long pos of cars in m.
+    egos_y =        [0] * nonegos # Lat pos of cars in m.
+    egos_v =        [0] * nonegos # Absuolute (!) long vel of cars in m/s. Multiply with egos_backward to get the signed velocity as seen by the MC.
     egos_headings = [0] * (nonegos + 1) # Angle rel. to long axis in rad.
     egos_backward = [1] * (nonegos + 1) # If the respective car is a forward (1) or backward (-1) driving car.
     egos_frames = [IDENTITY_FRAME] * nonegos # Per-car control frame (long/lat along the car's start section).
