@@ -111,6 +111,14 @@ indexed arrays `veh_x`, `veh_y`, and `veh_v` allow loops; for example,
 values, with valid vehicle indices from `0` through `NONEGOS - 1`; there is no
 extra trailing value.
 
+To expose more Python values, edit `success_condition_variables` in
+[morty_helper.py](morty_helper.py): add a numeric scalar to `scalars`, or add a
+sequence of one value per vehicle to `vehicles`. A field named `heading`, for
+example, becomes both `veh_heading[i]` and `veh_0.heading`. For a new observation,
+also add it to the arguments of `success_condition_variables` and
+`evaluate_success_condition`, forward it between them, and pass it from the
+success-condition call in [morty.py](morty.py). Values must be finite VFM floats.
+
 Expressions can use VFM operations, assignments, arrays, and loops. For example,
 all actual vehicles stopped can be written as
 `@i = 0; @ok = 1; while(i < NONEGOS) { @ok = ok && veh_v[i] < 1; @i = i + 1 }; ok`.

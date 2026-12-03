@@ -774,13 +774,37 @@ def morty_script_context(live=False):
         
         yield morty_lib
 
+def success_condition_variables(positions, laterals, velocities, nonegos):
+    """Define VFM scalars and per-vehicle fields exposed to success conditions.
+
+    Add inputs here and pass newly needed observations from the caller.
+    Vehicle fields become both veh_<field>[i] and veh_<i>.<field>.
+    """
+    scalars = {
+        'NONEGOS': nonegos,
+    }
+    vehicles = {
+        'x': positions,
+        'y': laterals,
+        'v': velocities,
+    }
+    return scalars, vehicles
+
+
 def evaluate_success_condition(condition, positions, laterals, velocities, nonegos, *, live=False):
     if not isinstance(condition, str) or not condition.strip() or '@{' in condition or '}@' in condition:
         raise ValueError('UCD_SUCCESS_CONDITION must be a nonempty VFM expression without script tags')
-    if any(len(values) != nonegos for values in (positions, laterals, velocities)):
+    scalars, vehicles = success_condition_variables(positions, laterals, velocities, nonegos)
+    if any(len(values) != nonegos for values in vehicles.values()):
         raise ValueError('Success-condition vehicle arrays must match NONEGOS')
+    normalized_scalars = []
+    for name, value in scalars.items():
+        value = float(value)
+        if not math.isfinite(value) or not math.isfinite(ctypes.c_float(value).value):
+            raise ValueError(f'Non-finite or out-of-range {name} in success condition')
+        normalized_scalars.append((name, value))
     normalized = []
-    for field, values in (('x', positions), ('y', laterals), ('v', velocities)):
+    for field, values in vehicles.items():
         numbers = []
         for index, value in enumerate(values):
             value = float(value)
@@ -790,7 +814,7 @@ def evaluate_success_condition(condition, positions, laterals, velocities, noneg
         normalized.append((field, numbers))
     if condition.strip() in ('true', 'false', '1', '0'):
         return condition.strip() in ('true', '1')
-    assignments = [f'@NONEGOS = {nonegos}']
+    assignments = [f'@{name} = {format(Decimal(repr(value)), "f")}' for name, value in normalized_scalars]
     for field, values in normalized:
         assignments.append(f'@veh_{field} = array({len(values)})')
         for index, value in enumerate(values):

@@ -17,6 +17,23 @@ from . import morty_helper as helper
 
 class LiveModeTests(unittest.TestCase):
     @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_success_condition_variable_mapping_is_extensible(self):
+        values = ([10.0, 5.0], [1.0, 2.0], [3.0, 4.0])
+        scalars = {'NONEGOS': 2, 'elapsed': 1e-7}
+        vehicles = {'x': values[0], 'y': values[1], 'v': values[2], 'heading': [0.0, 1.5]}
+        with patch.object(helper, 'success_condition_variables', return_value=(scalars, vehicles)):
+            self.assertTrue(helper.evaluate_success_condition(
+                'elapsed > 0 && veh_1.heading == 1.5 && veh_heading[1] == 1.5', *values, 2, live=True))
+            self.assertFalse(helper.evaluate_success_condition(
+                'veh_0.heading > veh_heading[1]', *values, 2, live=True))
+        with patch.object(helper, 'success_condition_variables', return_value=({'NONEGOS': 2, 'elapsed': float('nan')}, vehicles)):
+            with self.assertRaisesRegex(ValueError, 'out-of-range elapsed'):
+                helper.evaluate_success_condition('true', *values, 2, live=True)
+        with patch.object(helper, 'success_condition_variables', return_value=(scalars, dict(vehicles, heading=[0.0]))):
+            with self.assertRaisesRegex(ValueError, 'match NONEGOS'):
+                helper.evaluate_success_condition('true', *values, 2, live=True)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
     def test_checked_success_condition_evaluates_and_reports_errors(self):
         values = ([10.0, 5.0], [1.0, 2.0], [1e-7, 3.0])
         self.assertTrue(helper.evaluate_success_condition('veh_0.v < veh_1.v && veh_v[0] > 0', *values, 2, live=True))
