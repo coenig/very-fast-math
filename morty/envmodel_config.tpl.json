@@ -1,5 +1,6 @@
 {
    "#TEMPLATE": {
+      "!UCD_TASK": "task_11.tpl.json",
       "!#001": "@f(nan) { 0/0 }",
       "!#003": "@f(single, x, y) { x = array(2); get(x) = y; get(x) + 1 = nan() }",
       "!#004": "@f(range, x, a, b) { x = array(b - a + 2); @i = get(x); while(i - get(x) < b - a + 1) { i = a + i - get(x); @i = i + 1 }; i = nan() }",
@@ -95,7 +96,6 @@
       "UCD_USE_SHORTCUT": false,
       "UCD_SUCCESS_CONDITION": "MORTY_PLACEHOLDER_SUCCESS_CONDITION",
       "!UCD": true,
-      "!UCD_TASK": "task_11.tpl.json",
       "!UCD_START_SEED": 0,
       "!UCD_STEPS_PER_RUN": 550,
       "!UCD_HEADING_ADAPTATION": -0.5,
