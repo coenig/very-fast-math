@@ -784,9 +784,9 @@ def success_condition_variables(positions, laterals, velocities, nonegos, sectio
         'NONEGOS': nonegos,
     }
     for section_id, (angle, source_x, source_y) in (section_frames or {}).items():
-        scalars[f'section_{section_id}.source.x'] = source_x
-        scalars[f'section_{section_id}.source.y'] = source_y
-        scalars[f'section_{section_id}.angle'] = angle
+        scalars[f'fixed_section_{section_id}.source.x'] = source_x
+        scalars[f'fixed_section_{section_id}.source.y'] = source_y
+        scalars[f'fixed_section_{section_id}.angle'] = angle
     vehicles = {
         'x': positions,
         'y': laterals,

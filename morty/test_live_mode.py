@@ -43,12 +43,14 @@ class LiveModeTests(unittest.TestCase):
         })
         values = ([10.0, 5.0], [1.0, 2.0], [3.0, 4.0])
         self.assertTrue(helper.evaluate_success_condition(
-            'section_7.source.x == 115 && section_7.source.y == -115 && section_7.angle > 1.5 && section_7.angle < 1.6',
+            'fixed_section_7.source.x == 115 && fixed_section_7.source.y == -115 && fixed_section_7.angle > 1.5 && fixed_section_7.angle < 1.6',
             *values, 2, section_frames=frames, live=True))
-        self.assertFalse(helper.evaluate_success_condition('section_1.source.x == 0',
+        self.assertFalse(helper.evaluate_success_condition('fixed_section_1.source.x == 0',
                                                            *values, 2, section_frames=frames, live=True))
+        with self.assertRaisesRegex(ValueError, 'fixed_section_7.source.x'):
+            helper.evaluate_success_condition('fixed_section_7.source.x == 115', *values, 2, live=True)
         with self.assertRaisesRegex(ValueError, 'section_7.source.x'):
-            helper.evaluate_success_condition('section_7.source.x == 115', *values, 2, live=True)
+            helper.evaluate_success_condition('section_7.source.x == 115', *values, 2, section_frames=frames, live=True)
 
     def test_driver_passes_section_frames_to_success_condition(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
@@ -56,11 +58,11 @@ class LiveModeTests(unittest.TestCase):
                           and any(isinstance(target, ast.Name) and target.id == 'successed' for target in node.targets))
         evaluate = Mock(return_value=True)
         frames = {2: (1.5, 115, -115)}
-        scope = {'evaluate_success_condition': evaluate, 'success_condition': 'section_2.source.x > 0',
+        scope = {'evaluate_success_condition': evaluate, 'success_condition': 'fixed_section_2.source.x > 0',
                  'egos_x': [1], 'egos_y': [2], 'egos_v': [3], 'nonegos': 1,
                  'section_frames': frames, 'args': SimpleNamespace(live=True)}
         exec(compile(ast.Module(body=[assignment], type_ignores=[]), '<success condition>', 'exec'), scope)
-        evaluate.assert_called_once_with('section_2.source.x > 0', [1], [2], [3], 1, section_frames=frames, live=True)
+        evaluate.assert_called_once_with('fixed_section_2.source.x > 0', [1], [2], [3], 1, section_frames=frames, live=True)
         self.assertTrue(scope['successed'])
 
     @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
