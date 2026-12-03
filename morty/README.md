@@ -31,6 +31,43 @@ Tasks 0-4 extend [master_templates/task_0-4.tpl.json](master_templates/task_0-4.
 and each leaf supplies its own `UCD_EXP_NUM` for existing task-specific behavior.
 Source files are never rewritten. Rebuild the native library after updating the loader.
 
+#### Single Central Template
+
+To keep the complete configuration in the central file, set the selector to an
+empty string and put the experiment number there as well:
+
+```json
+"!UCD_TASK": "",
+"!UCD_EXP_NUM": 11
+```
+
+These are fields inside `#TEMPLATE`, not a complete template. `UCD_EXP_NUM` must
+be a nonnegative integer and is still required by the Morty driver: it selects
+the existing task-specific Python and native behavior, including the goal and
+add-ons. Empty `UCD_TASK` disables task-file selection, not that behavior.
+
+Put every required road layout, vehicle setting, priority, and other task-specific
+value directly in the central `#TEMPLATE`. To migrate an existing task, copy the
+desired values from its ancestors and leaf, in that order, into the central file;
+the leaf's value wins when a field occurs more than once. Keep only one version of
+each normalized parameter name. Edit those central values thereafter; changes to
+task files will have no effect. Switching to a filename re-enables inheritance and
+may override unmarked central fields.
+
+In this mode neither loader opens, selects, or validates files in
+`master_templates`, even when matching, malformed, or conflicting files exist.
+Central validation still applies: for UCD configs leading `!` markers are stripped,
+duplicate normalized names and invalid `UCD_EXP_NUM` values are errors, and final
+fields may be edited directly in the central file. Use `"UCD_TASK": ""` without
+the marker for non-UCD configs. Source files are not changed by loading.
+
+Do not omit `UCD_TASK` to request this mode: an absent selector enables the legacy
+numeric lookup described below. An empty string is the only explicit opt-out;
+other non-filename values are errors. With `--detailed_archive`, the source snapshot
+contains only the central template. Flattened archives and isolated evaluation
+templates retain the empty selector, so they remain central-only even if task files
+are later placed next to them.
+
 For legacy configs without `UCD_TASK`, `UCD_EXP_NUM` still selects an exact task
 file or one matching inclusive range. Overlapping matching ranges and reversed
 ranges are errors; without a match only central settings are used.
@@ -53,10 +90,15 @@ was preserved during the split, including its 900-by-900 window. Tasks 4 and 10
 also inherit these shared run settings instead of using older implicit defaults.
 Evaluation tools resolve overlays before creating isolated trial configs, and
 generated configs and archived templates capture the effective configuration.
-Standalone archived templates omit `UCD_TASK` so they do not depend on task files.
+Standalone archived templates omit nonempty `UCD_TASK` selectors; explicit empty
+selectors are retained to preserve central-only mode.
 With `--detailed_archive`, each run also stores the original central template and
 the selected task inheritance chain under `source_config/` in its archive. These
 files retain their original contents and can be loaded together independently.
+The archive root also contains `merged_config.tpl.json`: the effective template
+before macro expansion, with `UCD_TASK` set to `""`. It includes inherited fields
+and can be used without the task files, even if other task files are present.
+As with any template, referenced model files and other external paths are still needed.
 
 #### Final UCD Parameters
 
@@ -68,7 +110,7 @@ When the central `#TEMPLATE` has `"UCD": true`, prefix a parameter name with
 ```
 
 Python and the native workflow remove the leading marker before using the
-configuration. No exact or range task template in `master_templates/` may
+configuration. Except in central-only mode, no exact or range task template in `master_templates/` may
 redeclare that parameter, whether it is selected or not, even with the same value
 or a `!` prefix; an error names the parameter and source files and stops the run.
 Unmarked central parameters remain overridable.
@@ -76,7 +118,8 @@ Central parameters that no current task template redeclares are marked final,
 including shared macros, run settings, paths, and the task selector. You can still
 change their values directly in the central file; `!` only prohibits task overrides.
 
-Normalization and this check run even without a matching task template or task selector.
+Normalization and the task-file check run even without a matching task template or
+task selector, except that an explicitly empty `UCD_TASK` skips the task-file check.
 `"!UCD": true` also enables this UCD-only preprocessing. Markers in task parameter
 names are stripped too; a final task parameter cannot be changed by descendants.
 Defining both `PARAMETER` and `!PARAMETER`, empty names, or repeated `!!` markers

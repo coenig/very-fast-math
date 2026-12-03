@@ -100,6 +100,11 @@ def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=Non
     if is_ucd:
         template, final_fields = normalize_ucd_parameters(template, path)
         config['#TEMPLATE'] = template
+    task = template.get('UCD_EXP_NUM')
+    if 'UCD_EXP_NUM' in template and (type(task) is not int or task < 0):
+        raise ValueError('UCD_EXP_NUM must be a nonnegative integer')
+    if template.get('UCD_TASK') == '':
+        return config
     task_dir = path.parent / 'master_templates'
     if final_fields:
         # Check every task file, not only the selected one.
@@ -110,9 +115,6 @@ def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=Non
             if protected:
                 raise ValueError(f'{candidate} cannot override final parameter(s) '
                                  f'{", ".join(sorted(protected))} declared in {path}')
-    task = template.get('UCD_EXP_NUM')
-    if 'UCD_EXP_NUM' in template and (type(task) is not int or task < 0):
-        raise ValueError('UCD_EXP_NUM must be a nonnegative integer')
     explicit = 'UCD_TASK' in template
     if explicit:
         task_name = template['UCD_TASK']
@@ -491,6 +493,13 @@ def _save_source_configs_to_archive(run_id, generated_path_prefix, source_files)
         destination = archive_path / relative_path
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(content)
+
+def _save_merged_config_to_archive(run_id, generated_path_prefix, config):
+    archive_path = Path(f'{generated_path_prefix}/detailed_archive/run_{run_id}/merged_config.tpl.json')
+    merged = dict(config)
+    merged['#TEMPLATE'] = dict(config['#TEMPLATE'], UCD_TASK='')
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    archive_path.write_text(json.dumps(merged, indent=3) + '\n', encoding='utf-8')
 
 def _save_configs_to_archive(seedo: int, subfolder: str, generated_path_prefix: str, ucd_config_prios_str: List[str], restrict_to: Optional[Dict[str, List[str]]] = None):
     """Copy config files into the detailed archive under the given subfolder.

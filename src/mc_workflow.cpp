@@ -472,6 +472,12 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
       return normalized;
    };
    if (is_ucd) central = normalize_parameters(central, path, final_fields);
+   if (central.contains("UCD_EXP_NUM") && (!central["UCD_EXP_NUM"].is_number_integer()
+      || central["UCD_EXP_NUM"].get<int>() < 0)) {
+      addFatalError("UCD_EXP_NUM must be a nonnegative integer in '" + path + "'.");
+      return {};
+   }
+   if (central.contains("UCD_TASK") && central["UCD_TASK"] == "") return config;
    const auto load_task_values = [&](const std::filesystem::path& task_path, std::set<std::string>& task_finals,
                                      std::string& parent) -> nlohmann::json {
       if (!std::filesystem::is_regular_file(task_path)) {
@@ -523,11 +529,6 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
             }
          }
       }
-   }
-   if (central.contains("UCD_EXP_NUM") && (!central["UCD_EXP_NUM"].is_number_integer()
-      || central["UCD_EXP_NUM"].get<int>() < 0)) {
-      addFatalError("UCD_EXP_NUM must be a nonnegative integer in '" + path + "'.");
-      return {};
    }
    const bool explicit_task = central.contains("UCD_TASK");
    if (!explicit_task && !central.contains("UCD_EXP_NUM")) return config;

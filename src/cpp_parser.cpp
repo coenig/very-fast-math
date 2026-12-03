@@ -4672,7 +4672,9 @@ std::string vfm::CppParser::generateEnvModel(
       if (StaticHelper::existsFileSafe(path_to_template_json)) {
          addNote("Copying tpl.json '" + source_path.string() + "' to generated location ('" + dest_path.string() + "').");
          auto config = mc::McWorkflow{}.getTemplateJSON(source_path.string());
-         config[JSON_TEMPLATE_DENOTER].erase("UCD_TASK");
+         if (config[JSON_TEMPLATE_DENOTER].contains("UCD_TASK") && config[JSON_TEMPLATE_DENOTER]["UCD_TASK"] != "") {
+            config[JSON_TEMPLATE_DENOTER].erase("UCD_TASK");
+         }
          StaticHelper::writeTextToFile(config.dump(3), dest_path);
       } else {
          addFatalError("tpl.json not found in expected location '" + path_to_template_json + "'. Nothing copied.");

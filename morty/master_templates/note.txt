@@ -6,6 +6,14 @@ means it extends the central config. Missing files, cycles, and paths instead of
 filenames are errors. Do not copy task files over the central config: they are
 partial templates.
 
+For a complete single-file config, set #TEMPLATE.!UCD_TASK to "" in the central
+config and define !UCD_EXP_NUM there. Copy any wanted task and ancestor values
+into that same #TEMPLATE; the selector disables all task-file loading and checks,
+but UCD_EXP_NUM still controls the existing task-specific behavior. Central UCD
+name normalization and validation remain active. Empty UCD_TASK is preserved in
+standalone archives and evaluation templates, and detailed source archives contain
+only the central file. To re-enable inheritance, set UCD_TASK to a task filename.
+
 For older configs without UCD_TASK, UCD_EXP_NUM still selects an exact task
 file or, if absent, one inclusive range file. Overlapping or reversed ranges
 are errors, and a missing match leaves central defaults. Explicit EXTENDS works
@@ -22,9 +30,9 @@ and cannot change UCD_TASK. Each leaf supplies UCD_EXP_NUM for task-specific
 Python and native behavior. Source files are never rewritten during loading.
 
 For UCD configs (central UCD or !UCD is true), prefix central parameter names
-with ! to make them final, for example "!UCD_START_SEED": 115. No task file in
-this folder may redeclare a final parameter, whether it is selected or not, even
-with the same value or a ! prefix.
+with ! to make them final, for example "!UCD_START_SEED": 115. Unless UCD_TASK
+is explicitly empty, no task file in this folder may redeclare a final parameter,
+whether it is selected or not, even with the same value or a ! prefix.
 Python and native loading stop with an error on such overrides, then otherwise
 strip markers from effective parameter names before using the config. This also
 runs without a matching task file. Final declarations in task files protect
@@ -50,5 +58,6 @@ values can still be edited directly in the central config; ! only blocks task ov
 Tasks 0-4 extend task_0-4.tpl.json (the former task-4 configuration). Each leaf
 sets its own UCD_EXP_NUM, so sharing config does not change the task's goal.
 Generated envmodel_config.json and archived templates contain the effective
-configuration; standalone archived templates omit the file selector. Rebuild
-the native library after updating the loader.
+configuration; standalone archived templates omit nonempty file selectors and
+retain the empty selector for central-only mode. Rebuild the native library after
+updating the loader.

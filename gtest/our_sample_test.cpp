@@ -67,6 +67,36 @@ TEST(MortyConfigTests, TaskOverlayIsUsedByTemplateConsumers) {
     fs::remove_all(folder);
 }
 
+TEST(MortyConfigTests, EmptyTaskSelectorUsesOnlyCentralConfig) {
+    const auto folder = fs::temp_directory_path() / ("vfm-central-only-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const std::string source = R"({"#TEMPLATE":{"!UCD":true,"!UCD_TASK":"","!UCD_EXP_NUM":4,"!BMC_CNT":30,"NUMLANES":2,"LTL_MODE":false}})";
+    vfm::StaticHelper::writeTextToFile(source, path);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD_EXP_NUM":4,"BMC_CNT":50,"NUMLANES":8}})",
+                                       folder / "master_templates/task_4.tpl.json");
+    vfm::StaticHelper::writeTextToFile("{invalid", folder / "master_templates/task_0-4.tpl.json");
+    vfm::mc::McWorkflow workflow;
+    const auto config = workflow.getTemplateJSON(path.string());
+    EXPECT_EQ(config["#TEMPLATE"], nlohmann::json::parse(R"({"UCD":true,"UCD_TASK":"","UCD_EXP_NUM":4,"BMC_CNT":30,"NUMLANES":2,"LTL_MODE":false})"));
+    EXPECT_TRUE(workflow.putJSONIntoDataPack(folder.string(), path.filename().string()));
+    workflow.preprocessAndRewriteJSONTemplate(folder.string(), path.filename().string(), nullptr);
+    const auto expanded = workflow.getJSON((folder / "envmodel_config.json").string());
+    ASSERT_FALSE(expanded.empty());
+    for (const auto& [name, values] : expanded.items()) {
+        EXPECT_EQ(values["UCD_EXP_NUM"], 4);
+        EXPECT_EQ(values["BMC_CNT"], 30);
+        EXPECT_EQ(values["NUMLANES"], 2);
+    }
+    EXPECT_EQ(vfm::StaticHelper::readFile(path), source);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"","UCD_EXP_NUM":-1}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "UCD_EXP_NUM");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD_TASK":"","UCD_EXP_NUM":4,"NUMLANES":2}})", path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["NUMLANES"], 2);
+    fs::remove_all(folder);
+}
+
 TEST(MortyConfigTests, ExplicitTaskInheritanceProtectsFinalFields) {
     const auto folder = fs::temp_directory_path() / ("vfm-task-inheritance-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));

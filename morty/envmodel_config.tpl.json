@@ -94,7 +94,7 @@
       "UCD_MIN_VELOCITY_TO_ALLOW_LC": 1,
       "UCD_USE_SHORTCUT": false,
       "!UCD": true,
-      "!UCD_TASK": "task_4.tpl.json",
+      "!UCD_TASK": "task_11.tpl.json",
       "!UCD_START_SEED": 0,
       "!UCD_STEPS_PER_RUN": 550,
       "!UCD_HEADING_ADAPTATION": -0.5,

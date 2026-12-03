@@ -69,7 +69,8 @@ from time import perf_counter
 from .morty_helper import (
     ensure_empty_file, min_max_curr, dpoint_following_angle,
     maxDifferenceArray, inverseSortingArray, _latest_nuxmv_runtime_seconds,
-    _hash_file, _snapshot_configs, _save_configs_to_archive, _save_source_configs_to_archive, archive, morty_script_context,
+    _hash_file, _snapshot_configs, _save_configs_to_archive, _save_source_configs_to_archive,
+    _save_merged_config_to_archive, archive, morty_script_context,
     VizState, PLANNED_POSITION_COLORS, install_vehicle_graphics_patches, install_world_surface_patches,
     RunScheduler, MCConfigSelector, load_morty_config, load_run_settings, load_visualization_settings,
     snapshot_mc_results_offsets, run_reached_threshold, discard_run,
@@ -133,6 +134,7 @@ if args.planned_position_marker_size <= 0:
 try:
     config_sources = {} if args.detailed_archive else None
     d = load_morty_config(source_files=config_sources)
+    archive_config = d if args.detailed_archive else None
     vars(args).update(load_run_settings(d['#TEMPLATE']))
     vars(args).update(load_visualization_settings(d['#TEMPLATE']))
 except (OSError, ValueError, KeyError, TypeError) as error:
@@ -872,6 +874,7 @@ for run_id, seedo in scheduler:
 
     if args.detailed_archive:
         _save_source_configs_to_archive(run_id, generated_path_prefix, config_sources)
+        _save_merged_config_to_archive(run_id, generated_path_prefix, archive_config)
         _save_configs_to_archive(run_id, '0_pristine', generated_path_prefix, ucd_config_prios_str)
 
     # Prepare dry run
