@@ -378,9 +378,12 @@ including the starting seed. The number of runs is instead controlled by `--num_
 | `UCD_ROUND_INPUTS` | `true` | `false` (truncate observed positions) |
 | `UCD_SHIFT_TO_PLAN_LONG_POS` / `_LAT_POS` / `_VEL` | `0.0` | `0.0` (no shift) |
 
-The three keys before `UCD_ROUND_INPUTS` require `priority` or `adaptive` selection. `UCD_SHORTCUT_BMC_SLACK` bounds a
-shortcut to waypoint `p` (which lies `p + 1` steps ahead) to `p + 1 + slack` BMC steps instead of
-`BMC_CNT`, so a missed shortcut fails in ~one step instead of a full-depth search.
+The central template sets `!UCD_SHORTCUT_BMC_SLACK` to `2` for all tasks; each task still chooses
+whether to use shortcuts. A probe for waypoint `p` (zero-based) searches at most
+`min(BMC_CNT, p + 1 + slack)` steps. This saves work on misses but can skip a waypoint that
+needs a longer detour. Full-goal queries still use `BMC_CNT`. For `UCD_MC_SELECTION: "all"`,
+omit the slack setting from the central template, set `UCD_SHORTCUT_PROBE_POINTS` to `0` and
+disable `UCD_PERSISTENT_SOLVER`; these options are for `priority` or `adaptive` selection.
 `UCD_SHORTCUT_PROBE_POINTS` first probes the next waypoints of the current plan (best eligible
 and current plan configuration) before any full replanning. `UCD_PERSISTENT_SOLVER` keeps one
 interactive nuXmv process per configuration within a run (model parsed and encoded once); sessions
@@ -413,6 +416,17 @@ For task 11, input mapping assumes the existing straight-through routes (0 to 1 
 2 to 3); it does not support turning through the junction. If an observed vehicle
 is already above the connector speed limit, the model requires it to slow down
 while remaining on that connector; entering above the limit is still forbidden.
+Cars on the same straight route are also collision-checked when they are on
+different seclets (for example, one at a section's end and one on the following
+connector), using their stations along the route.
+
+Task 11 enables shortcuts and inherits the shared depth bound.
+Positions are relative to a car's section or connector, so for models with more
+than one section each stored waypoint also fixes every car's `on_straight_section`,
+`traversion_from` and `traversion_to`. After a shortcut, the rest of the stored plan
+is placed with the fixed section geometry, including connector arcs, as the native
+trace extractor does. Single-section waypoint files are unchanged. The cycle after
+junction recycling always replans in full. Rebuild the native library after updating.
 
 Use `--num_runs 100` for a longer campaign. The count must be a nonnegative integer;
 zero requests no runs. `UCD_NUM_RUNS` is no longer read from the template.
@@ -556,6 +570,32 @@ model completion condition, not the continuous Python goal. Median cycles were
 0.36-0.50 s: this does not meet the 100 ms target or certify rare-event safety.
 Build/run instructions, supported settings, measurements, and reproduction commands
 are in [morty/SMV_ENCODING_EVALUATION.md](morty/SMV_ENCODING_EVALUATION.md).
+
+#### Task 11 Shortcut Measurements
+Measured on Windows (MSVC Release build, bundled nuXmv 2.1.0) with the task-11 overlay:
+four cars, three lanes, `priority` selection, persistent solver, bound 40, three probe
+points, live mode without viewer. Seeds 110-114 ran for at most 60 planning cycles each.
+MC time sums the wall time of all queries, including failed probes and fallbacks.
+
+| Setup | MC time per cycle | Failures |
+|---|---:|---|
+| Without shortcuts, previous model | 1.80 s | none |
+| Shortcuts, previous model | 1.63 s | crash at cycle 8 (seed 110) |
+| Without shortcuts, cross-seclet check | 2.23 s | no plan at cycle 8 (seed 110) |
+| Shortcuts, cross-seclet check (current) | 1.62 s | none |
+
+The seed-110 crash followed a full plan in which two cars on the same route swapped
+lanes about 5 m apart while one was still on the section and the other already on the
+connector, a pair the same-seclet check did not cover. The state without a plan is also
+infeasible for the previous model (smallest box, bound 40), so a different trajectory, not
+the new check itself, reached it. On 60 identical captured full-goal queries (largest box),
+the check increased solver time from 104.1 s to 119.1 s (+14%), with the same feasibility
+and witness depths.
+
+With the current setup, 133 of the 215 cycles that could use a shortcut followed the
+stored plan, and 85 of 300 cycles replanned in full after junction recycling. Successful
+full plans took 75% of MC time and failed shortcut probes 16%. Closed-loop trajectories
+diverge between setups, so per-seed differences are noisy; this is not a safety certification.
 
 #### Safety and Configuration-Pool Evaluation
 The subsequent 40-trial study found blind initial states even with all 16 configurations,

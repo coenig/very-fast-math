@@ -1861,7 +1861,7 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
          if (!traces.empty() && !traces[0].empty()) {
             MCTrace trace{ traces[0] };
             trace.setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid); // Quiet; we use errors as "not present".
-            constexpr int NEXT_MC_STEP{ 2 }; // Dummy state trap: trace index 2k is MC step k (see postprocessTrace).
+            static constexpr int NEXT_MC_STEP{ 2 }; // Dummy state trap: trace index 2k is MC step k (see postprocessTrace).
 
             for (int c = 0; c < (int)cars.size(); ++c) {
                const std::string prefix{ "env.veh___6" + std::to_string(c) + "9___." };
@@ -2364,12 +2364,21 @@ std::string vfm::test::prepareOutputForMortyUCD(
 
       // Store future trajectories
       if (store_future_points && !trace.empty()) {
+         // abs_pos is relative to the current section or connector, so with several sections a waypoint is only unambiguous with that seclet.
+         const nlohmann::json configs{ workflow.getJSON("./morty//envmodel_config.json") };
+         const bool store_seclets{ configs.contains(config_name) && configs[config_name].contains("SECTIONS")
+            && configs[config_name]["SECTIONS"].is_number() && configs[config_name]["SECTIONS"].get<int>() > 1 };
          std::set<std::string> variables_fut{};
          for (int i = 0; i < num_cars; i++) { // Add all the other variables_fut needed for traj. points.
             // variables_fut.insert("veh___6" + std::to_string(i) + "9___.a");
             variables_fut.insert("veh___6" + std::to_string(i) + "9___.abs_pos");
             variables_fut.insert("veh___6" + std::to_string(i) + "9___.v");
             variables_fut.insert("veh___6" + std::to_string(i) + "9___.on_normalized_lane");
+            if (store_seclets) {
+               variables_fut.insert("veh___6" + std::to_string(i) + "9___.on_straight_section");
+               variables_fut.insert("veh___6" + std::to_string(i) + "9___.traversion_from");
+               variables_fut.insert("veh___6" + std::to_string(i) + "9___.traversion_to");
+            }
          }
 
          std::string last_point{ oneSingleBlop(trace, variables_fut, trace.size() - 1) };

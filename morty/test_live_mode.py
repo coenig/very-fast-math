@@ -160,6 +160,46 @@ class LiveModeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'INVARSPEC or LTLSPEC'):
             helper.shortcut_spec('SPEC x;', '& x = 2')
 
+    @staticmethod
+    def junction_waypoint(*cars):
+        lines = []
+        for car, (abs_pos, lane, section, origin, target) in enumerate(cars):
+            prefix = f'env.veh___6{car}9___.'
+            lines += [f'& {prefix}abs_pos={abs_pos}', f'& {prefix}on_normalized_lane={lane}',
+                      f'& {prefix}on_straight_section={section}', f'& {prefix}traversion_from={origin}',
+                      f'& {prefix}traversion_to={target}', f'& abs({prefix}v - (40)) <= 4']
+        return '\n'.join(lines) + '\n'
+
+    def test_shortcut_waypoints_are_placed_on_their_sections_and_connectors(self):
+        frames = helper.fixed_section_frames({
+            'FIXED_SECTION_IDs': '@(0)@@(1)@@(2)@@(3)@', 'FIXED_SECTION_SOURCE_Xs': '@(0)@@(130)@@(115)@@(115)@',
+            'FIXED_SECTION_SOURCE_Ys': '@(0)@@(0)@@(-115)@@(15)@', 'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(90)@@(90)@'})
+        lengths = {section: 100.0 for section in frames}
+        # Distance scale 4, three lanes: normalized lane 2 is the road center, lane 0 lies 4 m to its left.
+        waypoint = self.junction_waypoint((60, 2, -1, 0, 1), (200, 2, 2, -1, -1), (40, 0, -1, 2, 3), (20, 4, 0, -1, -1))
+        coords = helper.future_point_world_coords(waypoint, 4, 4.0, 3, 3, 4.0,
+                                                  section_frames=frames, section_lengths=lengths)
+        expected = [[115.0, 4.0], [115.0, -61.0], [111.0, -1.0], [5.0, 0.0]]
+        for car, (actual, wanted) in enumerate(zip(coords, expected)):
+            with self.subTest(car=car):
+                self.assertAlmostEqual(actual[0], wanted[0], places=3)
+                self.assertAlmostEqual(actual[1], wanted[1], places=3)
+        self.assertIsNone(helper.future_point_world_coords(waypoint, 4, 4.0, 3, 3, 4.0, section_frames={0: frames[0]},
+                                                           section_lengths={0: 100.0}))
+
+    def test_shortcut_waypoints_without_sections_keep_the_straight_road_mapping(self):
+        waypoint = '& env.veh___609___.abs_pos=10\n& env.veh___609___.on_normalized_lane=1\n& abs(env.veh___609___.v - (8)) <= 0\n'
+        self.assertEqual(helper.future_point_world_coords(waypoint, 1, 4.0, 2, 2, 4.0), [[2.5, 2.0]])
+        self.assertIsNone(helper.future_point_world_coords(waypoint, 2, 4.0, 2, 2, 4.0))
+
+    def test_shortcut_tail_continues_after_last_occurrence_of_reached_waypoint(self):
+        reached = self.junction_waypoint((60, 2, -1, 0, 1))
+        replayed = reached.replace('(40)) <= 4', '(38)) <= 3')
+        on_other_seclet = self.junction_waypoint((60, 2, 1, -1, -1))
+        later = self.junction_waypoint((70, 2, -1, 0, 1))
+        self.assertEqual(helper.last_matching_future_point([reached, later, replayed, later], 0), 2)
+        self.assertEqual(helper.last_matching_future_point([reached, later, on_other_seclet, later], 0), 0)
+
     @unittest.skipUnless(Path('external/win32/nuXmv.exe' if os.name == 'nt' else 'external/linux64/nuXmv').exists(),
                          'nuXmv not available')
     def test_ltl_shortcut_matches_invariant_reachability(self):

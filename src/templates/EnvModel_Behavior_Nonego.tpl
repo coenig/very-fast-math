@@ -364,6 +364,7 @@ INVAR -- Non-Ego cars may not "jump" over each other.
 -- Collision checks for cars on different straight connectors whose lanes cross (e.g., two roads crossing in a junction).
 -- Only fixed sections with fixed straight connectors (collinear, same angle) are considered; other connectors (turns) are ignored.
 -- The station of a car along a straight route a->b runs continuously over section a, the connector, and section b (0 = connector start).
+-- Cars on the same straight route but different seclets (e.g., section end and connector start) are checked via their stations.
 
 @{
 @{
@@ -376,6 +377,13 @@ DEFINE
       veh___6[i]9___.is_on_sec_[b] = 1 : veh___6[i]9___.abs_pos + arclength_from_sec_[a]_to_sec_[b]_on_lane_0;
       TRUE : veh___6[i]9___.abs_pos;
    esac;
+}@*.for[[i], 0, @{NONEGOS - 1}@.eval]
+@{
+@{
+INVAR cnt = 0 | !(veh___6[i]9___.on_straight_route_[a]_to_[b] & veh___6[j]9___.on_straight_route_[a]_to_[b] & !veh_[i]_and_veh_[j]_on_same_seclet
+   & veh___6[i]9___.laterally_overlapping_with_veh_[j]
+   & abs(veh___6[i]9___.station_on_straight_route_[a]_to_[b] - veh___6[j]9___.station_on_straight_route_[a]_to_[b]) <= veh_length);
+}@.for[[j], 0, @{[i]}@.sub[1]]
 }@*.for[[i], 0, @{NONEGOS - 1}@.eval]
 }@**.if[@{
    @jx_p = (@{fixed_section_angle_[a]}@.scriptVar[0]) / 180 * 3.14159265358979;

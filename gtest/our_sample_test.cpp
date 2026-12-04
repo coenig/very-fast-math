@@ -663,6 +663,17 @@ TEST(SmvTemplateTests, PerpendicularCrossingUsesVehicleBoxExtents) {
     EXPECT_EQ(model.find("Swept OBB check"), std::string::npos);
 }
 
+TEST(SmvTemplateTests, StraightRouteChecksCarsOnDifferentSeclets) {
+    const auto model = expandCrossingTemplate();
+    ASSERT_EQ(model.find("@{"), std::string::npos);
+    for (const std::string route : { "0_to_1", "2_to_3" }) {
+        EXPECT_NE(model.find("INVAR cnt = 0 | !(veh___619___.on_straight_route_" + route + " & veh___609___.on_straight_route_" + route
+            + " & !veh_1_and_veh_0_on_same_seclet\n   & veh___619___.laterally_overlapping_with_veh_0\n"
+            "   & abs(veh___619___.station_on_straight_route_" + route + " - veh___609___.station_on_straight_route_" + route
+            + ") <= veh_length);"), std::string::npos) << route;
+    }
+}
+
 TEST(SmvTemplateTests, FactoredCrossingPreservesPairsAndLegacySwitch) {
     const std::string settings = "@{@NONEGOS=8; @NUMLANES=3; @LATERAL_LC_GRANULARITY=0;}@***********.eval.nil";
     const auto legacy = expandCrossingTemplate(settings);
@@ -1139,6 +1150,25 @@ TEST_F(MortyLiveTests, PreservesShortcutFilesWhenEnabled) {
     EXPECT_TRUE(fs::exists("generated_config_primary/future_point_0.txt"));
     EXPECT_TRUE(fs::exists("generated_config_primary/future_point_3.txt"));
     EXPECT_FALSE(fs::exists("generated_config_primary/morty_mc_results.txt"));
+}
+
+TEST_F(MortyLiveTests, StoresShortcutSecletsOnlyWithSeveralSections) {
+    config["#TEMPLATE"]["UCD_USE_SHORTCUT"] = true;
+    writeConfig();
+    vfm::StaticHelper::writeTextToFile(trace(4), "generated_config_primary/debug_trace_array.txt");
+    vfm::test::prepareOutputForMortyUCD(0, 0, 0, false);
+    EXPECT_FALSE(vfm::StaticHelper::stringContains(
+        vfm::StaticHelper::readFile("generated_config_primary/future_point_1.txt"), "on_straight_section"));
+
+    config["_config_primary"]["SECTIONS"] = 4;
+    writeConfig();
+    vfm::StaticHelper::writeTextToFile(trace(4), "generated_config_primary/debug_trace_array.txt");
+    vfm::test::prepareOutputForMortyUCD(0, 0, 0, false);
+    const std::string waypoint{ vfm::StaticHelper::readFile("generated_config_primary/future_point_1.txt") };
+    EXPECT_TRUE(vfm::StaticHelper::stringContains(waypoint, "& env.veh___609___.abs_pos=4\n"));
+    EXPECT_TRUE(vfm::StaticHelper::stringContains(waypoint, "& env.veh___609___.on_straight_section=0\n"));
+    EXPECT_TRUE(vfm::StaticHelper::stringContains(waypoint, "& env.veh___609___.traversion_from=-1\n"));
+    EXPECT_TRUE(vfm::StaticHelper::stringContains(waypoint, "& env.veh___609___.traversion_to=-1\n"));
 }
 
 TEST_F(MortyLiveTests, KeepsTheSameDrivingPoints) {

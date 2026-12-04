@@ -5,6 +5,7 @@ import json
 import math
 import hashlib
 import shutil
+from functools import lru_cache
 from pathlib import Path
 from typing import List, Dict, Optional
 import numpy as np
@@ -318,6 +319,74 @@ def world_to_frame(frame, x, y, lat_center):
     dx = x - sx - lat_center * sa
     dy = y - sy - lat_center * (1.0 - ca)
     return dx * ca + dy * sa, -dx * sa + dy * ca
+
+def same_future_point(first, second):
+    """Whether two stored waypoints agree in everything but their velocity tolerance lines."""
+    def fixed_lines(point):
+        return [line.strip() for line in point.strip().splitlines() if '.v ' not in line]
+    return fixed_lines(first) == fixed_lines(second)
+
+def last_matching_future_point(future_points, index):
+    """Index of the last stored waypoint equal to future_points[index].
+
+    A connector stitch can make the stored plan replay its prefix, so a reached waypoint
+    can occur again further along; the genuine continuation follows its last occurrence."""
+    return max(i for i, point in enumerate(future_points) if same_future_point(point, future_points[index]))
+
+@lru_cache(maxsize=256)
+def _connector_curve(origin, origin_from, target, target_from, samples=1000):
+    # Same arc as extractVehPosFromNusmvFile: cubic Bezier whose inner control points lie a third of the
+    # endpoint distance along the two section directions, sampled for arc-length lookup.
+    origin, origin_from, target, target_from = (np.array(point, dtype=float)
+                                                for point in (origin, origin_from, target, target_from))
+    third = np.linalg.norm(target - origin) / 3.0
+
+    def towards(direction):
+        length = np.linalg.norm(direction)
+        return direction * (third / length) if length > 0 else direction
+
+    first_control, second_control = origin + towards(origin - origin_from), target + towards(target - target_from)
+    t = np.linspace(0.0, 1.0, samples + 1)[:, None]
+    points = ((1 - t) ** 3 * origin + 3 * (1 - t) ** 2 * t * first_control
+              + 3 * (1 - t) * t ** 2 * second_control + t ** 3 * target)
+    lengths = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(points, axis=0).T))))
+    return points, lengths
+
+def future_point_world_coords(future_point, nonegos, dist_scale, num_actual_lanes, num_technical_lanes, lane_width,
+                              section_frames=None, section_lengths=None):
+    """Global [x, y] per car for a stored waypoint (a `future_point_*.txt` body), as extractVehPosFromNusmvFile
+    places trace states. Positions are relative to the car's section or connector; waypoints without section
+    identity (single-section models) lie on section 0. Returns None if a value or connector geometry is missing."""
+    section_frames = section_frames or {}
+    section_lengths = section_lengths or {}
+    y_max_tech = lane_width * (num_actual_lanes * (1.0 - 1.0 / (2.0 * num_technical_lanes)) - 0.5)
+    lat_center = lane_width * (num_actual_lanes - 1) / 2.0
+    coords = []
+    for car in range(nonegos):
+        values = {}
+        for name in ('abs_pos', 'on_normalized_lane', 'on_straight_section', 'traversion_from', 'traversion_to'):
+            match = re.search(re.escape(f'env.veh___6{car}9___.{name}') + r'\s*=\s*(-?\d+)', future_point)
+            if match is not None:
+                values[name] = int(match.group(1))
+        if 'abs_pos' not in values or 'on_normalized_lane' not in values:
+            return None
+        long_pos = values['abs_pos'] / dist_scale
+        lat_pos = y_max_tech - values['on_normalized_lane'] * 2.0 * num_actual_lanes / num_technical_lanes
+        section = values.get('on_straight_section', 0)
+        if section >= 0:
+            coords.append(list(frame_to_world(section_frames.get(section, IDENTITY_FRAME), long_pos, lat_pos, lat_center)))
+            continue
+        origin, target = values.get('traversion_from', -1), values.get('traversion_to', -1)
+        if any(section_id not in section_frames or section_id not in section_lengths for section_id in (origin, target)):
+            return None
+        points, lengths = _connector_curve(
+            frame_to_world(section_frames[origin], section_lengths[origin], lat_pos, lat_center),
+            frame_to_world(section_frames[origin], 0.0, lat_pos, lat_center),
+            frame_to_world(section_frames[target], 0.0, lat_pos, lat_center),
+            frame_to_world(section_frames[target], section_lengths[target], lat_pos, lat_center))
+        along = min(max(long_pos, 0.0), lengths[-1])
+        coords.append([float(np.interp(along, lengths, points[:, 0])), float(np.interp(along, lengths, points[:, 1]))])
+    return coords
 
 def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_center, dist_scale,
                               threshold=10, collision_vehicles=None, brake_decel=3.0, reaction_time=1.0,

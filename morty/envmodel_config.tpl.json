@@ -1,6 +1,6 @@
 {
    "#TEMPLATE": {
-      "!UCD_TASK": "task_7.tpl.json",
+      "!UCD_TASK": "task_11.tpl.json",
       "!#001": "@f(nan) { 0/0 }",
       "!#003": "@f(single, x, y) { x = array(2); get(x) = y; get(x) + 1 = nan() }",
       "!#004": "@f(range, x, a, b) { x = array(b - a + 2); @i = get(x); while(i - get(x) < b - a + 1) { i = a + i - get(x); @i = i + 1 }; i = nan() }",
@@ -95,6 +95,7 @@
       "UCD_MIN_VELOCITY_TO_ALLOW_LC": 1,
       "UCD_SUCCESS_CONDITION": "MORTY_PLACEHOLDER_SUCCESS_CONDITION",
       "UCD_USE_SHORTCUT": false,
+      "!UCD_SHORTCUT_BMC_SLACK": 2,
       "!UCD_SHORTCUT_PROBE_POINTS": 3,
       "!UCD": true,
       "!UCD_START_SEED": 110,
@@ -110,9 +111,9 @@
       "!UCD_MC_SELECTION": "priority",
       "!UCD_PERSISTENT_SOLVER": true,
       "!UCD_ROUND_INPUTS": true,
-      "!UCD_SHIFT_TO_PLAN_LONG_POS": 0,
-      "!UCD_SHIFT_TO_PLAN_LAT_POS": 0,
-      "UCD_SHIFT_TO_PLAN_VEL": 0,
+      "!UCD_SHIFT_TO_PLAN_LONG_POS": 1,
+      "!UCD_SHIFT_TO_PLAN_LAT_POS": 1,
+      "UCD_SHIFT_TO_PLAN_VEL": 1,
       "UCD_VISU_ZOOM_TO_ROADS": -1.0,
       "UCD_VISU_SCREEN_WIDTH": 1500,
       "UCD_VISU_SCREEN_HEIGHT": 200,

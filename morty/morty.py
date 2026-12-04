@@ -77,6 +77,7 @@ from .morty_helper import (
     clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound, shortcut_spec, evaluate_success_condition,
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
+    future_point_world_coords, last_matching_future_point,
     recycle_junction_vehicles, reset_world_surface_camera,
     install_window_close_handler, install_x11_io_error_hook,
 )
@@ -381,8 +382,8 @@ with open('morty/envmodel_config.json') as f:
     # distance_formula_pp = d[ucd_config_prios_str[0]]["UCD_FORMULA_PP_DISTANCE"]             # HERE we DO make a difference, see below!
     vel_scale = dist_scale / time_scale  # velocity = distance / time
     section_frames = fixed_section_frames(d[ucd_config_prios_str[0]])
+    section_lengths = fixed_section_lengths(d[ucd_config_prios_str[0]])
     if exp_num == 11:
-        section_lengths = fixed_section_lengths(d[ucd_config_prios_str[0]])
         # MC braking capability in m/s^2 (MC accel is in MC velocity units per MC step).
         recycle_brake_decel = -d[ucd_config_prios_str[0]]["MINACCELNONEGO"] / vel_scale * time_scale
 
@@ -568,32 +569,6 @@ def clean_and_convert_to_float(data):
 
     cleaned_list = [clean_and_convert_to_float(item) for item in data]
     return [item for item in cleaned_list if item is not None and item != []]
-
-def reconstruct_future_point_coords(future_point_str, nonegos, dist_scale, num_actual_lanes, num_technical_lanes, lane_width_he):
-    """
-    Reconstruct per-car global (x, y) for one stored future point (a `future_point_*.txt`
-    body) so it matches the coordinates that `extractVehPosFromNusmvFile` produces.
-
-    This mirrors the straight-section branch of that C++ extractor (`on_straight_section >= 0`
-    with the default 0/0/0 section geometry), where `to_global` reduces to the identity, i.e.
-    `point = (long_pos, lat_pos)`. Shortcuts are only ever taken on straight roads, so this
-    reproduces the extractor exactly for every case in which it is used. Returns a list of
-    `[x, y]` per non-ego car, or None if the point could not be parsed.
-    """
-    y_max_tech = lane_width_he * (num_actual_lanes * (1.0 - 1.0 / (2.0 * num_technical_lanes)) - 0.5)
-    coords = []
-    for i in range(nonegos):
-        prefix = re.escape(f"env.veh___6{i}9___.")
-        m_pos = re.search(prefix + r"abs_pos\s*=\s*(-?\d+)", future_point_str)
-        m_lane = re.search(prefix + r"on_normalized_lane\s*=\s*(-?\d+)", future_point_str)
-        if m_pos is None or m_lane is None:
-            return None
-        abs_pos = float(m_pos.group(1))
-        lane = float(m_lane.group(1))
-        long_pos = abs_pos / dist_scale
-        lat_pos = y_max_tech - lane * 2.0 * num_actual_lanes / num_technical_lanes
-        coords.append([long_pos, lat_pos])
-    return coords
 
 def postprocess_selected_config(res_str, ucd_config_prios_str, empty_cex, verbose=True):
     all_results_dict = {}
@@ -1127,39 +1102,25 @@ for run_id, seedo in scheduler:
             # `all_coords_for_pp`, which could drift from the files) guarantees the reached point is always
             # accounted for. The `future_point_*.txt` files store each MC point once, but the extractor
             # (extractVehPosFromNusmvFile) doubles every point when reading the trace, so `positions` is
-            # doubled. To match that density we emit each reconstructed tail point twice.
+            # doubled. To match that density we emit each reconstructed tail point twice. Waypoint positions
+            # are relative to each car's section or connector (stored with the waypoint when the model has
+            # several sections) and are placed with the fixed section geometry, like the extractor does.
             #
-            # The reached point (positions[-1]) equals the reconstruction of some future point,
-            # nominally future_points_str[shortcut_index]. However, the plan stored in the
-            # `future_point_*.txt` files can REPLAY ITS PREFIX after a connector stitch
-            # (prepareOutputForMortyUCD writes the fresh trace over the low indices and shifts the
+            # The plan stored in the `future_point_*.txt` files can REPLAY ITS PREFIX after a connector
+            # stitch (prepareOutputForMortyUCD writes the fresh trace over the low indices and shifts the
             # old plan up): past the connector the numbering effectively restarts at the plan's
             # beginning, so the same reached point appears a SECOND time further along. Blindly
             # appending everything after `shortcut_index` would splice that replayed prefix (a
             # backward-jumping segment) onto the trajectory, sending the pure-pursuit lookahead
             # behind the car and producing a bogus path once the fresh segment gets short. Anchor
-            # instead to the LAST future point matching the reached point and append only what
-            # follows it, discarding any replayed prefix and keeping the genuine forward
-            # continuation (the file-based equivalent of the former in-memory overlap search).
-            reached = positions[-1] if positions else None
-            anchor = shortcut_index
-            if reached is not None:
-                for idx in range(len(future_points_str)):
-                    cand = reconstruct_future_point_coords(
-                        future_points_str[idx], nonegos, dist_scale, num_actual_lanes, num_technical_lanes, LANE_WIDTH_HE
-                    )
-                    if cand is None:
-                        continue
-                    worst = max(
-                        (abs(a - b) for car_r, car_c in zip(reached, cand) for a, b in zip(car_r, car_c)),
-                        default=float("inf"),
-                    )
-                    if worst <= 1e-3:
-                        anchor = idx  # keep the last match -> skips any replayed prefix.
-
+            # instead to the LAST stored waypoint equal to the reached one (positions, lanes and
+            # sections match exactly; only velocities have a tolerance) and append only what
+            # follows it, discarding any replayed prefix and keeping the genuine forward continuation.
+            anchor = last_matching_future_point(future_points_str, shortcut_index)
             for future_point in future_points_str[anchor + 1:]:
-                tail_coords = reconstruct_future_point_coords(
-                    future_point, nonegos, dist_scale, num_actual_lanes, num_technical_lanes, LANE_WIDTH_HE
+                tail_coords = future_point_world_coords(
+                    future_point, nonegos, dist_scale, num_actual_lanes, num_technical_lanes, LANE_WIDTH_HE,
+                    section_frames=section_frames, section_lengths=section_lengths
                 )
                 if tail_coords is None:
                     print("Warning: could not reconstruct a future-point tail coordinate; stopping tail extension early.")
