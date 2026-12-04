@@ -1215,6 +1215,39 @@ TEST_F(MortyLiveTests, RoundsObservedPositionsOnlyWhenEnabled) {
     EXPECT_NE(main.find("INIT env.veh___609___.v = 6;"), std::string::npos);
 }
 
+TEST_F(MortyLiveTests, ShiftsObservationTowardsPlannedNextStateBeforeSnapping) {
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    const std::string plan =
+        "Trace Description: test\nTrace Type: Counterexample\n -> State: 1.1 <-\n"
+        " env.veh___609___.abs_pos = 0\n env.veh___609___.v = 0\n env.veh___609___.is_on_sec_0 = TRUE\n"
+        " env.veh___609___.lane_b0 = TRUE\n env.veh___609___.lane_b1 = FALSE\n env.veh___609___.lane_b2 = FALSE\n"
+        " -> State: 1.2 <-\n env.veh___609___.abs_pos = 50\n env.veh___609___.v = 10\n"
+        " env.veh___609___.lane_b0 = FALSE\n env.veh___609___.lane_b2 = TRUE\n";
+    vfm::StaticHelper::writeTextToFile(plan, "generated_config_primary/debug_trace_array.txt");
+
+    // Unshifted: abs_pos 10.2 * 4 = 40.8 -> 40, v 3.3 * 2 = 6.6 -> 6, y = 4.6 -> technical lane 0.05 -> 0.
+    vfm::test::prepareInputForMortyUCD("0,10.2,4.6,3.3,0;", 0.0f, 2, 3, "AUTO");
+    auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(main.find("INIT env.veh___609___.abs_pos = 40;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.v = 6;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.lane_b0;"), std::string::npos);
+
+    config["#TEMPLATE"]["UCD_SHIFT_TO_PLAN_LONG_POS"] = 0.5;
+    config["#TEMPLATE"]["UCD_SHIFT_TO_PLAN_VEL"] = 1.0;
+    config["#TEMPLATE"]["UCD_SHIFT_TO_PLAN_LAT_POS"] = 0.6;
+    writeConfig();
+    vfm::test::prepareInputForMortyUCD("0,10.2,4.6,3.3,0;", 0.0f, 2, 3, "AUTO");
+    main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(main.find("INIT env.veh___609___.abs_pos = 45;"), std::string::npos);  // 40.8 + 0.5 * 9.2
+    EXPECT_NE(main.find("INIT env.veh___609___.v = 10;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.lane_b1;"), std::string::npos);       // 0.05 + 0.6 * 3.95 = 2.42 -> 2 (lane_b1).
+
+    config["#TEMPLATE"]["UCD_SHIFT_TO_PLAN_VEL"] = 1.25; // Differs in size from 1.0: the JSON cache keys on mtime and size.
+    writeConfig();
+    EXPECT_EXIT(vfm::test::prepareInputForMortyUCD("0,10.2,0,3.3,0;", 0.0f, 2, 3, "AUTO"),
+        ::testing::ExitedWithCode(EXIT_FAILURE), "UCD_SHIFT_TO_PLAN_VEL");
+}
+
 TEST_F(MortyLiveTests, Task11MapsApproachAndStraightConnectorWithoutTakingTurn) {
     config["#TEMPLATE"]["UCD_EXP_NUM"] = 11;
     writeConfig();

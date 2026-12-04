@@ -370,6 +370,7 @@ including the starting seed. The number of runs is instead controlled by `--num_
 | `UCD_SHORTCUT_PROBE_POINTS` | `3` | `0` (legacy cost-gated probe) |
 | `UCD_PERSISTENT_SOLVER` | `true` | `false` |
 | `UCD_ROUND_INPUTS` | `true` | `false` (truncate observed positions) |
+| `UCD_SHIFT_TO_PLAN_LONG_POS` / `_LAT_POS` / `_VEL` | `0.0` | `0.0` (no shift) |
 
 The three keys before `UCD_ROUND_INPUTS` require `priority` or `adaptive` selection. `UCD_SHORTCUT_BMC_SLACK` bounds a
 shortcut to waypoint `p` (which lies `p + 1` steps ahead) to `p + 1 + slack` BMC steps instead of
@@ -383,6 +384,11 @@ observations are passed as frozen-variable constraints inside the checked proper
 per-query process. `UCD_ROUND_INPUTS` rounds the observed longitudinal positions to model units
 instead of truncating them; velocities stay truncated (rounding would turn small residual speeds
 of parked cars into 1 and contradict their `v = 0` invariant).
+`UCD_SHIFT_TO_PLAN_*` (each in `[0, 1]`) move the observed longitudinal position, lateral position
+(technical lane) and velocity by that fraction towards the state the last plan expects for the
+current step (MC step 1 of its trace) before snapping to the MC grid (`convertHEToMC`), which makes
+shortcuts succeed more often. No shift is applied when the car is not on the planned section/arc,
+on the first cycle or after recycling.
 
 Keep `UCD_USE_SHORTCUT: true` and the full 16-entry `UCD_CONFIG_PRIOS` list. The failure
 limits stop at the first blind or crashed step; `UCD_MIN_ITERATIONS: 0` retains early

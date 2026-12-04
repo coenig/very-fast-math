@@ -15,6 +15,7 @@
 
 #include <vector>
 #include <string>
+#include <optional>
 #include <thread>
 #include <atomic>
 
@@ -115,6 +116,35 @@ std::shared_ptr<RoadGraph> paintExampleRoadGraphStrangeJunction(const bool write
 std::shared_ptr<RoadGraph> paintExampleRoadGraphRoundabout(const bool write_to_files = true, const std::shared_ptr<RoadGraph> ego_section = nullptr);
 
 bool isCacheUpToDateWithTemplates(const std::filesystem::path& cached_path, const std::filesystem::path& template_path, const std::string& gui_name);
+
+// Observed vehicle state, local to its resolved section/arc, in highway-env units (m, m/s).
+struct HEObservation {
+   float long_pos{};
+   float long_vel{};
+   float lat_pos{};
+   float lat_vel{};
+};
+
+// Vehicle state on the MC grid (on_lane is the technical lane index 0..2*(T-1)).
+struct MCVehicleState {
+   int abs_pos{};
+   int v{};
+   int on_lane{};
+};
+
+struct HEToMCConversion {
+   float dist_scale{ 1.0f };
+   float vel_scale{ 1.0f };
+   float head_const{};
+   int num_lanes{};
+   int num_technical_lanes{};
+   bool round_inputs{};
+   float long_pos_shift_to_plan{}; // Fractions in [0, 1] by which the observation moves towards the planned state.
+   float lat_pos_shift_to_plan{};
+   float vel_shift_to_plan{};
+};
+
+MCVehicleState convertHEToMC(const HEObservation& observed, const std::optional<MCVehicleState>& planned, const HEToMCConversion& conversion);
 
 void prepareInputForMortyUCD(const std::string& input_str, const float head_const, const int num_lanes, const int num_technical_lanes, const std::string& trace_path = "");
 std::string prepareOutputForMortyUCD(const long long seed, const int iteration, const long long runtime, const bool crash);

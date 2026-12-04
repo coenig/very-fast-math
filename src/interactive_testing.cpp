@@ -1745,6 +1745,35 @@ std::shared_ptr<RoadGraph> vfm::test::paintExampleRoadGraphRoundabout(const bool
 
 // --- EO remaining comments from main.cpp ---
 
+vfm::test::MCVehicleState vfm::test::convertHEToMC(const HEObservation& observed, const std::optional<MCVehicleState>& planned, const HEToMCConversion& conversion)
+{
+   static constexpr float LANE_WIDTH{ 4.0f };
+   const int technical_lanes{ conversion.num_technical_lanes };
+   const float road_width{ conversion.num_lanes * LANE_WIDTH };
+
+   // Technical lane p = (2*T - 1) - 2*T*(y_adj + W/2) / (A*W) with T technical lanes, A lanes, lane width W.
+   const float y_adj{ observed.lat_pos - observed.lat_vel * conversion.head_const };
+   float abs_pos{ observed.long_pos * conversion.dist_scale };
+   float v{ observed.long_vel * conversion.vel_scale };
+   float on_lane{ (2.0f * technical_lanes - 1.0f) - 2.0f * technical_lanes * (y_adj + LANE_WIDTH / 2.0f) / road_width };
+
+   // Shift before snapping: snapped values would hide sub-grid deviations and need rounding twice.
+   if (planned) {
+      const auto shift = [](const float value, const float target, const float fraction) { return (1.0f - fraction) * value + fraction * target; };
+      abs_pos = shift(abs_pos, (float)planned->abs_pos, conversion.long_pos_shift_to_plan);
+      v = shift(v, (float)planned->v, conversion.vel_shift_to_plan);
+      on_lane = shift(on_lane, (float)planned->on_lane, conversion.lat_pos_shift_to_plan);
+   }
+
+   // Truncation biases positions toward zero, so forward cars lag their plan by one unit. Velocities stay
+   // truncated: rounding turns residual speeds of parked cars into 1 and contradicts their INVAR v = 0.
+   const int max_on_lane{ 2 * (technical_lanes - 1) };
+   return {
+      conversion.round_inputs ? static_cast<int>(std::lround(abs_pos)) : static_cast<int>(abs_pos),
+      static_cast<int>(v),
+      (std::max)(0, (std::min)(max_on_lane, (int)std::round(on_lane))) };
+}
+
 void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const float head_const, const int num_lanes, const int num_technical_lanes, const std::string& trace_path)
 {
    std::optional<mc::McWorkflow> local_workflow{};
@@ -1757,9 +1786,18 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
       && template_root["#TEMPLATE"]["UCD_EXP_NUM"] == 11 };
    const bool round_inputs{ template_root.contains("#TEMPLATE") && template_root["#TEMPLATE"].contains("UCD_ROUND_INPUTS")
       && template_root["#TEMPLATE"]["UCD_ROUND_INPUTS"].is_boolean() && template_root["#TEMPLATE"]["UCD_ROUND_INPUTS"].get<bool>() };
-   // Truncation biases positions toward zero, so forward cars lag their plan by one unit. Velocities stay
-   // truncated: rounding turns residual speeds of parked cars into 1 and contradicts their INVAR v = 0.
-   const auto to_model_int = [round_inputs](const float value) { return round_inputs ? static_cast<int>(std::lround(value)) : static_cast<int>(value); };
+   const auto shift_to_plan = [&template_root, &workflow](const std::string& key) {
+      if (!template_root.contains("#TEMPLATE") || !template_root["#TEMPLATE"].contains(key)) return 0.0f;
+      const auto& value{ template_root["#TEMPLATE"][key] };
+      if (!value.is_number() || value.get<float>() < 0.0f || value.get<float>() > 1.0f) {
+         workflow.addFatalError(key + " must be a number between 0 and 1.");
+         return 0.0f;
+      }
+      return value.get<float>();
+   };
+   const float long_pos_shift_to_plan{ shift_to_plan("UCD_SHIFT_TO_PLAN_LONG_POS") };
+   const float lat_pos_shift_to_plan{ shift_to_plan("UCD_SHIFT_TO_PLAN_LAT_POS") };
+   const float vel_shift_to_plan{ shift_to_plan("UCD_SHIFT_TO_PLAN_VEL") };
 
    auto cars = StaticHelper::split(input_str, ";");
    int null_pos{};
@@ -1796,6 +1834,8 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
    static constexpr float LANE_WIDTH = 4.0f;
    const float road_width = num_lanes * LANE_WIDTH;
    const float lat_center = LANE_WIDTH * (num_lanes - 1) / 2.0f; // Lateral center of the road (rotation center).
+   const HEToMCConversion conversion{ dist_scale, vel_scale, head_const, num_lanes, num_technical_lanes, round_inputs,
+      long_pos_shift_to_plan, lat_pos_shift_to_plan, vel_shift_to_plan };
 
    // Load the (static) section/arc geometry from a debug trace, exactly as extractVehPosFromNusmvFile
    // does for the reverse (painting) direction. Any trace of this scenario contains the geometry.
@@ -1803,14 +1843,16 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
    std::vector<SectionGeom> sections{};
    std::vector<std::pair<int, int>> connectors{}; // (from_section_id, to_section_id)
    std::map<int, std::tuple<int, int, int>> planned_seclets{}; // car -> (on_straight_section, traversion_from, traversion_to) at step 1 of the last plan
+   std::map<int, std::pair<std::tuple<int, int, int>, MCVehicleState>> planned_next_states{}; // car -> (seclet, state) the last plan expects now
 
    {
       std::string resolved_trace_path{ (trace_path == "AUTO") ? std::string{} : trace_path };
-      if (resolved_trace_path.empty()) { // Fall back to the first available config's trace.
+      if (resolved_trace_path.empty()) { // Fall back to the first config with a counterexample (the selected one in "all" mode).
          for (const auto& cn : ucd_config_prios_vec) {
             if (cn.empty()) continue;
             const std::string p{ OUTPUT_BASE_PATH + cn + "/debug_trace_array.txt" };
-            if (std::filesystem::exists(p)) { resolved_trace_path = p; break; }
+            if (std::filesystem::exists(p) && !StaticHelper::extractMCTracesFromNusmvFile(
+               p, StaticHelper::TraceExtractionMode::quick_only_detect_if_empty).empty()) { resolved_trace_path = p; break; }
          }
       }
 
@@ -1828,6 +1870,15 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
                const auto to_str = trace.getLastValueOfVariableAtStep(prefix + "traversion_to", 1);
                if (!trace.hasErrorOccurred()) {
                   planned_seclets[c] = { (int)std::stof(sec_str), (int)std::stof(from_str), (int)std::stof(to_str) };
+               }
+
+               if (trace.size() > 2) { // Index 2 is MC step 1 (odd indices are dummy planner states).
+                  const std::string var{ "veh___6" + std::to_string(c) + "9___." };
+                  const auto next = [&trace, &var](const std::string& name) { return (int)std::stof(trace.getLastValueOfVariableAtStep(var + name, 2)); };
+                  trace.resetAllErrors();
+                  const std::tuple<int, int, int> seclet{ next("on_straight_section"), next("traversion_from"), next("traversion_to") };
+                  const MCVehicleState state{ next("abs_pos"), next("v"), next("on_lane") };
+                  if (!trace.hasErrorOccurred()) planned_next_states[c] = { seclet, state };
                }
             }
 
@@ -2082,9 +2133,17 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
          }
       }
 
-      const int abs_pos{ to_model_int(best_long_pos * dist_scale) };
+      std::optional<MCVehicleState> planned{};
+      const auto planned_next{ planned_next_states.find(i) };
+      if (planned_next != planned_next_states.end() // abs_pos is seclet-relative, so only compare on the same seclet.
+         && planned_next->second.first == std::make_tuple(best_on_section, best_from, best_to)) {
+         planned = planned_next->second.second;
+      }
+      const MCVehicleState mc_state{ convertHEToMC({ best_long_pos, best_long_vel, best_lat, best_lat_vel }, planned, conversion) };
+
+      const int abs_pos{ mc_state.abs_pos };
       main_file_additions += "INIT env.veh___6" + std::to_string(i) + "9___.abs_pos = " + std::to_string(abs_pos) + ";\n";
-      main_file_additions += "INIT env.veh___6" + std::to_string(i) + "9___.v = " + std::to_string((int)(best_long_vel * vel_scale)) + ";\n";
+      main_file_additions += "INIT env.veh___6" + std::to_string(i) + "9___.v = " + std::to_string(mc_state.v) + ";\n";
 
       if (found_seclet) { // Place the car onto the resolved section/arc.
          main_file_additions += "INIT env.veh___6" + std::to_string(i) + "9___.on_straight_section = " + std::to_string(best_on_section) + ";\n";
@@ -2098,15 +2157,7 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
 
       if (i == 0) null_pos = abs_pos;
 
-      // Map the (section-local) lateral position to MC on_lane using technical lanes.
-      // on_lane formula: p = (2*T - 1) - 2*T*(y_adj + W/2) / (A*W)
-      // where T = num_technical_lanes, A = num_lanes, W = LANE_WIDTH.
-      const float heading_factor{ best_lat_vel * head_const };
-      const float y_adj = best_lat - heading_factor;
-      const float continuous_on_lane = (2.0f * num_technical_lanes - 1.0f)
-         - 2.0f * num_technical_lanes * (y_adj + LANE_WIDTH / 2.0f) / road_width;
-      const int max_on_lane = 2 * (num_technical_lanes - 1);
-      int on_lane = (std::max)(0, (std::min)(max_on_lane, (int)std::round(continuous_on_lane)));
+      const int on_lane{ mc_state.on_lane };
 
       std::set<int> lanes{};
       if (on_lane % 2 == 0) {
