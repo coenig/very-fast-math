@@ -8,7 +8,7 @@
       "FIXED_SECTION_SOURCE_Ys": "@(0)@",
       "FIXED_SECTION_ANGLEs": "@(0)@",
       "FIXED_SECTION_LENGTHs": "@(10000)@",
-      "NONEGOS": 10,
+      "NONEGOS": 5,
       "!SPEC": "#{ !(env.veh___609___.abs_pos >= env.veh___6@{NONEGOS - 1}@.eval[0]9___.abs_pos & env.veh___619___.abs_pos <= env.veh___629___.abs_pos) }#",
       "LATERAL_LC_GRANULARITY": 10,
       "MAX_JUMP_OVER_TECHNICAL_LANES": 7,

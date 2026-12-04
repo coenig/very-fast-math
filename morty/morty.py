@@ -97,7 +97,9 @@ parser.add_argument('--show_prio_numbers', action='store_true',
 parser.add_argument('--hide_pure_pursuit', action='store_true',
                     help='Hide live pure-pursuit target dot and line for each vehicle. Default: False')
 parser.add_argument('--hide_planned_positions', action='store_true',
-                    help='Hide live planned positions for each vehicle. Default: False')
+                    help='Hide planned-position circles for each vehicle. Default: False')
+parser.add_argument('--hide_planned_boxes', '--hide-planned-boxes', action='store_true',
+                    help='Hide model-sized planned-position boxes for each vehicle. Default: False')
 parser.add_argument('--vehicle_label_size', '--vehicle-label-size', type=int, default=18,
                     help='Vehicle ID font size in pixels (positive integer). Default: 18')
 parser.add_argument('--planned_position_marker_size', '--planned-position-marker-size', type=int, default=3,
@@ -165,6 +167,7 @@ if args.live:
     args.hide_trajectories = True
     args.hide_pure_pursuit = True
     args.hide_planned_positions = True
+    args.hide_planned_boxes = True
 else:
     args.force_head = False  # Regular mode already has a recordable window unless --headless.
 
@@ -1170,8 +1173,11 @@ for run_id, seedo in scheduler:
                 latpos = car_step[1]
                     
                 coord = (abspos, latpos)
-                if not args.hide_planned_positions:
-                    viz_state.pos_to_draw.append([coord, PLANNED_POSITION_COLORS[j % len(PLANNED_POSITION_COLORS)]])
+                if not args.hide_planned_positions or not args.hide_planned_boxes:
+                    viz_state.pos_to_draw.append((
+                        coord, PLANNED_POSITION_COLORS[j % len(PLANNED_POSITION_COLORS)],
+                        float(d[selected_config]['VEHICLE_LENGTH']),
+                        float(d[selected_config]['VEHICLE_WIDTH']) / 100.0, egos_frames[j][0]))
                 
                 if i <= 5: # second-next point (index 5) used as the pure-pursuit lookahead target for steering.
                     frame_x, frame_y = world_to_frame(egos_frames[j], coord[0], coord[1], lat_center)

@@ -1901,29 +1901,135 @@ class LiveModeTests(unittest.TestCase):
 
         pygame.font.init()
         try:
-            for label_size, marker_size in ((18, 3), (30, 7)):
+            for label_size, marker_size, heading in ((18, 3, 0), (30, 7, helper.math.pi / 2)):
                 args = self.parse_driver_options(
                     '--legacy_car_boxes', '--hide_trajectories', '--hide_pure_pursuit',
                     '--vehicle_label_size', str(label_size),
                     '--planned_position_marker_size', str(marker_size))
                 state = helper.VizState()
-                state.pos_to_draw = [([12, 8], (200, 0, 0))]
+                state.pos_to_draw = [((12, 8), (200, 0, 0), 9, 3.76, heading)] * 2
                 vehicle = SimpleNamespace(position=[12, 8], speed=0)
                 vehicle.road = SimpleNamespace(vehicles=[vehicle])
                 surface = Mock()
                 surface.is_visible.return_value = True
                 surface.pos2pix.return_value = (100, 80)
+                surface.pix.side_effect = lambda value: round(value * 10)
                 with patch.object(VehicleGraphics, 'display', classmethod(Mock())), \
                      patch.object(VehicleGraphics, 'get_color'), \
+                     patch.object(VehicleGraphics, 'blit_rotate') as blit_rotate, \
                      patch.object(pygame.draw, 'circle') as circle, \
                      patch.object(pygame.font, 'Font', wraps=pygame.font.Font) as font:
                     helper.install_vehicle_graphics_patches(args, state)
                     VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    blit_rotate.assert_called_once()
+                    box = blit_rotate.call_args.args[1]
+                    self.assertEqual(box.get_size(), (90, 38))
+                    self.assertEqual(tuple(box.get_at((45, 19))), (200, 0, 0, 20))
+                    self.assertEqual(tuple(box.get_at((1, 1))), (200, 0, 0, 20))
+                    for edge in ((0, 19), (89, 19), (45, 0), (45, 37)):
+                        self.assertEqual(tuple(box.get_at(edge)), (200, 0, 0, 255))
+                    self.assertEqual(blit_rotate.call_args.args[2:], ((100, 80), -heading * 180 / helper.math.pi))
                     circle.assert_called_once_with(surface, (200, 0, 0), (100, 80), marker_size)
                     font.assert_called_once_with(None, label_size)
                     self.assertEqual(surface.blit.call_args.args[1].midbottom, (100, 77))
+                    other = SimpleNamespace(position=[12, 8], speed=0, road=vehicle.road)
+                    vehicle.road.vehicles.append(other)
+                    VehicleGraphics.display(other, surface, offscreen=True)
+                    blit_rotate.assert_called_once()
+                    circle.assert_called_once()
         finally:
             pygame.font.quit()
+
+    def test_planned_points_and_boxes_have_independent_visibility(self):
+        import pygame
+        from highway_env.vehicle.graphics import VehicleGraphics
+
+        defaults = self.parse_driver_options()
+        self.assertFalse(defaults.hide_planned_positions)
+        self.assertFalse(defaults.hide_planned_boxes)
+        live = self.parse_driver_options('--live')
+        self.assertTrue(live.hide_planned_positions)
+        self.assertTrue(live.hide_planned_boxes)
+        self.assertTrue(self.parse_driver_options('--hide-planned-boxes').hide_planned_boxes)
+        for hide_points, hide_boxes in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(hide_points=hide_points, hide_boxes=hide_boxes):
+                options = ['--legacy_car_boxes', '--hide_trajectories', '--hide_pure_pursuit']
+                if hide_points:
+                    options.append('--hide_planned_positions')
+                if hide_boxes:
+                    options.append('--hide_planned_boxes')
+                args = self.parse_driver_options(*options)
+                state = helper.VizState()
+                state.pos_to_draw = [((12, 8), (200, 0, 0), 9, 3.76, 0)] * 2
+                vehicle = SimpleNamespace(position=[12, 8], speed=0)
+                vehicle.road = SimpleNamespace(vehicles=[vehicle])
+                surface = Mock()
+                surface.is_visible.return_value = False
+                surface.pos2pix.return_value = (100, 80)
+                surface.pix.side_effect = lambda value: round(value * 10)
+                with patch.object(VehicleGraphics, 'display', classmethod(Mock())), \
+                     patch.object(VehicleGraphics, 'get_color'), \
+                     patch.object(VehicleGraphics, 'blit_rotate') as blit_rotate, \
+                     patch.object(pygame.draw, 'circle') as circle:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    self.assertEqual(blit_rotate.call_count, int(not hide_boxes))
+                    self.assertEqual(circle.call_count, int(not hide_points))
+
+    def test_status_shows_priority_alongside_last_cycle_time(self):
+        import pygame
+
+        pygame.font.init()
+        try:
+            for priority, last_mc_ms, expected in (
+                (0, 123.4, 'Prio 0 | Last cycle MC time: 123.4 ms'),
+                (5, 123.4, 'Prio 5 | Last cycle MC time: 123.4 ms'),
+                (5, None, 'Prio 5'),
+                (None, 123.4, 'Last cycle MC time: 123.4 ms'),
+            ):
+                with self.subTest(priority=priority, last_mc_ms=last_mc_ms):
+                    state = helper.VizState()
+                    state.selected_cnt = priority
+                    state.last_mc_ms = last_mc_ms
+                    viewer = SimpleNamespace(screen=pygame.Surface((800, 180)))
+                    state._status_viewer = viewer
+                    state._status_font = Mock(wraps=pygame.font.Font(None, 22))
+                    snapshot = pygame.Surface((800, 180))
+                    for surface in (viewer.screen, snapshot):
+                        state._status_font.reset_mock()
+                        state._draw_status(viewer, refresh=False, surface=surface)
+                        state._status_font.render.assert_any_call(expected, True, (25, 30, 35))
+                        text = pygame.font.Font(None, 22).render(expected, True, (25, 30, 35))
+                        expected_pixels = pygame.Surface(text.get_size())
+                        expected_pixels.fill((229, 235, 239))
+                        expected_pixels.blit(text, (0, 0))
+                        area = text.get_rect(topright=(surface.get_width() - 8, (30 - text.get_height()) // 2))
+                        self.assertEqual(pygame.image.tobytes(surface.subsurface(area), 'RGB'),
+                                         pygame.image.tobytes(expected_pixels, 'RGB'))
+        finally:
+            pygame.font.quit()
+
+    def test_planned_boxes_use_selected_solution_dimensions(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        collect = next(node for node in ast.walk(module) if isinstance(node, ast.If)
+                       and ast.unparse(node.test) == 'not args.hide_planned_positions or not args.hide_planned_boxes')
+        state = helper.VizState()
+        scope = {'viz_state': state, 'coord': (12, 8), 'j': 0,
+                 'args': SimpleNamespace(hide_planned_positions=False, hide_planned_boxes=False),
+                 'PLANNED_POSITION_COLORS': helper.PLANNED_POSITION_COLORS,
+                 'egos_frames': [(helper.math.pi / 2, 0, 0)],
+                 'd': {'small': {'VEHICLE_LENGTH': 6, 'VEHICLE_WIDTH': 244},
+                       'large': {'VEHICLE_LENGTH': 15, 'VEHICLE_WIDTH': 376}}}
+        for config, dimensions in [('small', (6, 2.44)), ('large', (15, 3.76))]:
+            scope['selected_config'] = config
+            exec(compile(ast.Module(body=[collect], type_ignores=[]), '<planned box>', 'exec'), scope)
+            self.assertEqual(state.pos_to_draw[-1],
+                             ((12, 8), helper.PLANNED_POSITION_COLORS[0], *dimensions, helper.math.pi / 2))
+        for hide_points, hide_boxes in ((False, False), (True, False), (False, True), (True, True)):
+            state.pos_to_draw.clear()
+            scope['args'] = SimpleNamespace(hide_planned_positions=hide_points, hide_planned_boxes=hide_boxes)
+            exec(compile(ast.Module(body=[collect], type_ignores=[]), '<planned box>', 'exec'), scope)
+            self.assertEqual(len(state.pos_to_draw), int(not hide_points or not hide_boxes))
 
     def test_car_images_are_default_and_have_no_box(self):
         import numpy as np

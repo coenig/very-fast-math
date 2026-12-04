@@ -273,15 +273,23 @@ python3 -m morty.morty --live --force_head
 
 Vehicles use the parking car image by default. Add `--legacy_car_boxes` (alias
 `--legacy-car-boxes`) to use the original box rendering instead.
-Cars use the same repeating color palette as their planned-position points. Vehicle planning
+Cars use the same repeating color palette as their planned-position boxes. Vehicle planning
 and crash status colors are not shown in image mode. The choice also applies to recorded video
 and snapshots. The former `--car_images` option has been removed.
 
-Use `--vehicle_label_size 24` to set the vehicle ID font size (default: `18`),
-and `--planned_position_marker_size 5` to set the planned-position marker radius
-(default: `3`). Both accept positive integer pixel sizes and also have hyphenated
-aliases (`--vehicle-label-size`, `--planned-position-marker-size`). They affect
-windows, videos, and snapshots only; hidden overlays remain hidden.
+Planned positions show both circles and translucent bounding boxes by default.
+Use `--hide_planned_positions` to hide only the circles, or `--hide_planned_boxes`
+(alias `--hide-planned-boxes`) to hide only the boxes. Combine both to hide both overlays.
+The boxes are aligned with each vehicle's model section. Their dimensions come
+from the selected solution's resolved `VEHICLE_LENGTH`
+(meters) and `VEHICLE_WIDTH` (centimeters), not the simulated car image dimensions.
+This applies to windows, videos, and snapshots; hidden overlays remain hidden.
+Use `--planned_position_marker_size 5` (alias `--planned-position-marker-size`)
+to set the circle radius in pixels (positive integer, default: `3`); box sizes
+remain determined by the model.
+
+Use `--vehicle_label_size 24` (alias `--vehicle-label-size`) to set the vehicle ID
+font size in pixels (positive integer, default: `18`).
 
 `--force_head` cannot be combined with `--headless`. Plain `--live` remains fully headless. The
 live viewer shows the road, vehicles, and vehicle IDs, updating once per control cycle without a

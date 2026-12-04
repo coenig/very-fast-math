@@ -1035,7 +1035,7 @@ class VizState:
         self.pp_targets = {}      # vehicle id -> [x, y] pure-pursuit target
         self.car_colors = {}      # vehicle id -> planned-position color
         self.selected_cnt = None  # currently active CEX priority (for coloring)
-        self.pos_to_draw = []     # list of [coord, color] planned MC positions
+        self.pos_to_draw = []     # (coord, color, length_m, width_m, heading) planned MC boxes
         self.status = ""
         self.run_id = None
         self.seed = None
@@ -1091,7 +1091,7 @@ class VizState:
         self._draw_status(viewer)
 
     def _draw_status(self, viewer, refresh=True, surface=None):
-        if not self.status and self.last_mc_ms is None and self.run_id is None:
+        if not self.status and self.last_mc_ms is None and self.run_id is None and self.selected_cnt is None:
             return
         import pygame
 
@@ -1110,8 +1110,13 @@ class VizState:
         if self.run_id is not None:
             text = f"Run {self.run_id} | Seed {self.seed}" + (f" | {text}" if text else "")
         available_width = max(0, strip.width - 16)
+        summary = []
+        if self.selected_cnt is not None:
+            summary.append(f"Prio {self.selected_cnt}")
         if self.last_mc_ms is not None:
-            timing = self._status_font.render(f"Last cycle MC time: {self.last_mc_ms:.1f} ms", True, (25, 30, 35))
+            summary.append(f"Last cycle MC time: {self.last_mc_ms:.1f} ms")
+        if summary:
+            timing = self._status_font.render(" | ".join(summary), True, (25, 30, 35))
             surface.blit(timing, (strip.width - timing.get_width() - 8,
                                  (strip.height - timing.get_height()) // 2))
             available_width = max(0, available_width - timing.get_width() - 16)
@@ -1541,9 +1546,17 @@ def install_vehicle_graphics_patches(args, viz_state):
         try:
             import pygame
 
-            for pos in viz_state.pos_to_draw:
-                pixx = surface.pos2pix(pos[0][0], pos[0][1])
-                pygame.draw.circle(surface, pos[1], pixx, args.planned_position_marker_size)
+            if viz_state.pos_to_draw and vehicle is vehicle.road.vehicles[0]:
+                for coord, color, length, width, heading in dict.fromkeys(viz_state.pos_to_draw):
+                    if not args.hide_planned_boxes:
+                        box = pygame.Surface((max(1, surface.pix(length)), max(1, surface.pix(width))),
+                                             pygame.SRCALPHA)
+                        box.fill((*color, 20))
+                        pygame.draw.rect(box, (*color, 255), box.get_rect(), width=1)
+                        cls.blit_rotate(surface, box, surface.pos2pix(*coord), np.rad2deg(-heading))
+                if not args.hide_planned_positions:
+                    for coord, color in dict.fromkeys((pos[0], pos[1]) for pos in viz_state.pos_to_draw):
+                        pygame.draw.circle(surface, color, surface.pos2pix(*coord), args.planned_position_marker_size)
 
         except Exception as e:
             raise RuntimeError(f"Error drawing global positions: {e}")
