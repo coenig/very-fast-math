@@ -181,13 +181,14 @@ def load_run_settings(template):
         'shortcut_bmc_slack': ('UCD_SHORTCUT_BMC_SLACK', None),
         'shortcut_probe_points': ('UCD_SHORTCUT_PROBE_POINTS', 0),
         'persistent_solver': ('UCD_PERSISTENT_SOLVER', False),
+        'junction_batch_recycling': ('UCD_JUNCTION_BATCH_RECYCLING', False),
     }
     settings = {}
     for name, (key, default) in defaults.items():
         value = template.get(key, default)
         if value is None and default is None:
             pass
-        elif name == 'persistent_solver':
+        elif name in ('persistent_solver', 'junction_batch_recycling'):
             if type(value) is not bool:
                 raise ValueError(f'{key} must be true or false')
         elif name == 'mc_selection':
@@ -388,6 +389,31 @@ def future_point_world_coords(future_point, nonegos, dist_scale, num_actual_lane
         coords.append([float(np.interp(along, lengths, points[:, 0])), float(np.interp(along, lengths, points[:, 1]))])
     return coords
 
+def junction_route(index):
+    """Straight route (source section, exit section) of junction vehicle `index`: even IDs 0 -> 1, odd IDs 2 -> 3."""
+    return (0, 1) if index % 2 == 0 else (2, 3)
+
+def junction_recycling_due(vehicles, section_frames, section_lengths, lat_center, dist_scale, plan_continues=False,
+                           threshold=10, brake_decel=3.0, step_seconds=0.5, margin=5.0):
+    """Whether vehicles that crossed the junction should be recycled after this step.
+
+    Recycling discards the stored plan. While it can still be followed (`plan_continues`), crossed vehicles
+    stay on their exit roads and are recycled together once every vehicle is on its exit road (a query from
+    a goal state would end the run) or once a crossed vehicle could otherwise not stop before the end of its
+    exit road, which the model does not let it pass."""
+    if not plan_continues:
+        return True
+    exits = []
+    for index, vehicle in enumerate(vehicles):
+        exit_id = junction_route(index)[1]
+        exit_long, _ = world_to_frame(section_frames[exit_id], *vehicle.position, lat_center)
+        exits.append((exit_id, exit_long, max(float(vehicle.speed), 0.0)))
+    if all(exit_long > 0 for _, exit_long, _ in exits):
+        return True
+    return any(exit_long * dist_scale > threshold
+               and section_lengths[exit_id] - exit_long <= speed * step_seconds + speed ** 2 / (2.0 * brake_decel) + margin
+               for exit_id, exit_long, speed in exits)
+
 def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_center, dist_scale,
                               threshold=10, collision_vehicles=None, brake_decel=3.0, reaction_time=1.0,
                               lane_corridor=4.0, junction_margin=5.0, speed_range=None, rng=None):
@@ -400,9 +426,9 @@ def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_cen
     recycled = []
     collision_vehicles = vehicles if collision_vehicles is None else collision_vehicles
     for index, vehicle in enumerate(vehicles):
-        source_id = 0 if index % 2 == 0 else 2
+        source_id, exit_id = junction_route(index)
         source = section_frames[source_id]
-        target = section_frames[1 if index % 2 == 0 else 3]
+        target = section_frames[exit_id]
         target_long, target_lat = world_to_frame(target, *vehicle.position, lat_center)
         if target_long * dist_scale <= threshold:
             continue

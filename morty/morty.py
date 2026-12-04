@@ -78,7 +78,7 @@ from .morty_helper import (
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
     future_point_world_coords, last_matching_future_point,
-    recycle_junction_vehicles, reset_world_surface_camera,
+    junction_recycling_due, recycle_junction_vehicles, reset_world_surface_camera,
     install_window_close_handler, install_x11_io_error_hook,
 )
 from .persistent_solver import PersistentSolverPool
@@ -1335,10 +1335,19 @@ for run_id, seedo in scheduler:
         obs, reward, done, truncated, info = env.step(action)
         recycled_last_step = False
         if exp_num == 11 and all(not vehicle.crashed for vehicle in env.unwrapped.road.vehicles):
-            recycled = recycle_junction_vehicles(
-                env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
-                collision_vehicles=env.unwrapped.road.vehicles, brake_decel=recycle_brake_decel,
-                speed_range=(min_start_speed, max_speed), rng=np.random)
+            # Same condition as the waypoint lookup at the start of the next cycle.
+            plan_continues = (args.junction_batch_recycling and use_shortcut and selected_config is not None
+                              and os.path.isfile(generated_path_prefix + selected_config + "/future_point_2.txt"))
+            # Model units past the start of the exit road; a batch takes every vehicle that has reached it.
+            recycle_threshold = 0 if args.junction_batch_recycling else 10
+            recycled = []
+            if junction_recycling_due(env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center,
+                                      dist_scale, plan_continues=plan_continues, threshold=recycle_threshold,
+                                      brake_decel=recycle_brake_decel, step_seconds=1.0 / POLICY_FREQUENCY):
+                recycled = recycle_junction_vehicles(
+                    env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
+                    threshold=recycle_threshold, collision_vehicles=env.unwrapped.road.vehicles,
+                    brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_speed), rng=np.random)
             if recycled:
                 recycled_last_step = True
                 selected_config = None

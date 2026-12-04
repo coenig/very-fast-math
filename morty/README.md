@@ -428,6 +428,21 @@ is placed with the fixed section geometry, including connector arcs, as the nati
 trace extractor does. Single-section waypoint files are unchanged. The cycle after
 junction recycling always replans in full. Rebuild the native library after updating.
 
+`UCD_JUNCTION_BATCH_RECYCLING` (task 11, default `false`) recycles vehicles that crossed
+the junction together instead of one at a time, so several of them share that full replan.
+Crossed vehicles stay on their exit roads until one of these holds after a step:
+
+- the stored plan has no waypoint left, so the next cycle replans anyway;
+- every vehicle is on its exit road, since a full query from a goal state would end the run;
+- a crossed vehicle could otherwise not stop before the end of its exit road, which the model
+  forbids passing: its remaining distance is at most one step of travel, its braking distance
+  at the model's deceleration, and a 5 m margin.
+
+A batch then recycles every vehicle that has reached its exit road; per-vehicle recycling
+waits until a vehicle is 2.5 m (10 model units) past the start of its exit road. Without
+shortcuts there is no stored plan, so recycling stays immediate. Waiting vehicles remain part
+of the model and are planned like other traffic on their exit roads.
+
 Use `--num_runs 100` for a longer campaign. The count must be a nonnegative integer;
 zero requests no runs. `UCD_NUM_RUNS` is no longer read from the template.
 Missing template keys preserve historical defaults. CLI options for the other
@@ -572,7 +587,7 @@ Build/run instructions, supported settings, measurements, and reproduction comma
 are in [morty/SMV_ENCODING_EVALUATION.md](morty/SMV_ENCODING_EVALUATION.md).
 
 #### Task 11 Shortcut Measurements
-Measured on Windows (MSVC Release build, bundled nuXmv 2.1.0) with the task-11 overlay:
+Measured on Windows (MSVC Release build, bundled nuXmv 2.1.0) with the task-11 overlay at
 four cars, three lanes, `priority` selection, persistent solver, bound 40, three probe
 points, live mode without viewer. Seeds 110-114 ran for at most 60 planning cycles each.
 MC time sums the wall time of all queries, including failed probes and fallbacks.
@@ -582,7 +597,7 @@ MC time sums the wall time of all queries, including failed probes and fallbacks
 | Without shortcuts, previous model | 1.80 s | none |
 | Shortcuts, previous model | 1.63 s | crash at cycle 8 (seed 110) |
 | Without shortcuts, cross-seclet check | 2.23 s | no plan at cycle 8 (seed 110) |
-| Shortcuts, cross-seclet check (current) | 1.62 s | none |
+| Shortcuts, cross-seclet check | 1.62 s | none |
 
 The seed-110 crash followed a full plan in which two cars on the same route swapped
 lanes about 5 m apart while one was still on the section and the other already on the
@@ -592,10 +607,24 @@ the new check itself, reached it. On 60 identical captured full-goal queries (la
 the check increased solver time from 104.1 s to 119.1 s (+14%), with the same feasibility
 and witness depths.
 
-With the current setup, 133 of the 215 cycles that could use a shortcut followed the
+With these settings, 133 of the 215 cycles that could use a shortcut followed the
 stored plan, and 85 of 300 cycles replanned in full after junction recycling. Successful
 full plans took 75% of MC time and failed shortcut probes 16%. Closed-loop trajectories
 diverge between setups, so per-seed differences are noisy; this is not a safety certification.
+
+With all `UCD_SHIFT_TO_PLAN_*` fractions at `1`, every shortcut probe hit while a stored
+plan was left, and all full plans except the first followed junction recycling. Batched
+recycling (same seeds and cycle limit) then compares as follows:
+
+| Recycling | MC time per cycle | Full plans | Vehicles recycled | Cycles over 1 s | Slowest cycle |
+|---|---:|---:|---:|---:|---:|
+| Per vehicle | 1.01 s | 100, 2.7 s each | 103 | 100 | 8.8 s |
+| Batched (current) | 0.69 s | 32, 5.2 s each | 90 | 32 | 13.4 s |
+
+A batched full plan covers a whole wave of vehicles from their approach roads, so it costs
+about twice as much, and vehicles waiting on exit roads re-enter later. Per recycled vehicle,
+MC time still fell from 2.95 s to 2.30 s. No run crashed or went blind. Ten vehicles were not
+measured: their first full plan exceeded the 300 s solver timeout.
 
 #### Safety and Configuration-Pool Evaluation
 The subsequent 40-trial study found blind initial states even with all 16 configurations,

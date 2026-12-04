@@ -934,17 +934,70 @@ class LiveModeTests(unittest.TestCase):
         env.render.side_effect = lambda: self.assertEqual(vehicle.position[0], 0)
         recycle_mock = Mock(side_effect=recycle)
         rng = Mock()
-        namespace = {'exp_num': 11, 'env': env, 'args': SimpleNamespace(force_head=True),
+        namespace = {'exp_num': 11, 'env': env, 'args': SimpleNamespace(force_head=True, junction_batch_recycling=False),
+                     'junction_recycling_due': helper.junction_recycling_due, 'POLICY_FREQUENCY': 2,
                      'recycle_junction_vehicles': recycle_mock, 'section_frames': {}, 'section_lengths': {}, 'lat_center': 0,
                      'dist_scale': 4, 'recycle_brake_decel': 3.0, 'min_start_speed': 10, 'max_speed': 70,
                      'np': SimpleNamespace(random=rng),
                      'viz_state': SimpleNamespace(trajectories={}), 'print': Mock()}
         exec(code, namespace)
         self.assertEqual(recycle_mock.call_args.kwargs['speed_range'], (10, 70))
+        self.assertEqual(recycle_mock.call_args.kwargs['threshold'], 10)
         self.assertIs(recycle_mock.call_args.kwargs['rng'], rng)
         env.render.assert_called_once_with()
         self.assertEqual(namespace['obs'], 'observed')
         self.assertTrue(namespace['recycled_last_step'])
+
+    def test_junction_batch_recycling_waits_for_replan_goal_or_exit_end(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = helper.fixed_section_frames({
+            'FIXED_SECTION_IDs': '@(0)@@(1)@@(2)@@(3)@', 'FIXED_SECTION_SOURCE_Xs': '@(0)@@(130)@@(115)@@(115)@',
+            'FIXED_SECTION_SOURCE_Ys': '@(0)@@(0)@@(-115)@@(15)@', 'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(90)@@(90)@'})
+        lengths = {section: 100.0 for section in frames}
+
+        def car(section, long_pos, speed=15):
+            return Vehicle(None, helper.frame_to_world(frames[section], long_pos, 4, 4), frames[section][0], speed)
+
+        def due(*vehicles, plan_continues=True):
+            return helper.junction_recycling_due(list(vehicles), frames, lengths, 4, 4, plan_continues=plan_continues)
+
+        approaching = car(2, 50)
+        self.assertTrue(due(car(1, 20), approaching, plan_continues=False))
+        self.assertFalse(due(car(1, 20), approaching))
+        # 15 m/s: 7.5 m during the next step + 37.5 m braking distance + 5 m margin before the 100 m exit end.
+        self.assertFalse(due(car(1, 49), approaching))
+        self.assertTrue(due(car(1, 51), approaching))
+        self.assertTrue(due(car(1, 20), car(3, 1)))
+
+    def test_junction_recycling_waits_while_stored_plan_continues(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        block = next(node for node in ast.walk(module) if isinstance(node, ast.If)
+                     and ast.unparse(node.test).startswith('exp_num == 11 and all('))
+        code = compile(ast.fix_missing_locations(ast.Module(body=[block], type_ignores=[])),
+                       '<junction recycling>', 'exec')
+        vehicle = SimpleNamespace(crashed=False, position=[100, 0])
+        env = SimpleNamespace(unwrapped=SimpleNamespace(road=SimpleNamespace(vehicles=[vehicle]),
+                                                        controlled_vehicles=[vehicle]))
+        with TemporaryDirectory() as folder:
+            prefix = str(Path(folder) / 'exp')
+            Path(prefix + '_config').mkdir()
+            (Path(prefix + '_config') / 'future_point_2.txt').write_text('waypoint')
+            for batching, waypoint, expected in ((True, True, True), (True, False, False), (False, True, False)):
+                with self.subTest(batching=batching, waypoint=waypoint):
+                    due, recycle = Mock(return_value=False), Mock()
+                    namespace = {'exp_num': 11, 'env': env, 'args': SimpleNamespace(junction_batch_recycling=batching),
+                                 'use_shortcut': True, 'selected_config': '_config' if waypoint else '_other',
+                                 'generated_path_prefix': prefix, 'os': os, 'POLICY_FREQUENCY': 2,
+                                 'junction_recycling_due': due, 'recycle_junction_vehicles': recycle,
+                                 'section_frames': {}, 'section_lengths': {}, 'lat_center': 0, 'dist_scale': 4,
+                                 'recycle_brake_decel': 3.0, 'recycled_last_step': False}
+                    exec(code, namespace)
+                    self.assertIs(due.call_args.kwargs['plan_continues'], expected)
+                    self.assertEqual(due.call_args.kwargs['step_seconds'], 0.5)
+                    self.assertEqual(due.call_args.kwargs['threshold'], 0 if batching else 10)
+                    recycle.assert_not_called()
+                    self.assertFalse(namespace['recycled_last_step'])
 
     def test_camera_framing_hysteresis_delays_vehicle_appearances_and_disappearances(self):
         framing = helper.CameraFramingState(
@@ -1060,7 +1113,7 @@ class LiveModeTests(unittest.TestCase):
             'start_seed': 0, 'steps_per_run': 300, 'heading_adaptation': -0.5,
             'allow_blind_steps': 1, 'allow_crashed_steps': 1, 'min_iterations': 2,
             'mc_selection': 'all', 'shortcut_bmc_slack': None, 'shortcut_probe_points': 0,
-            'persistent_solver': False,
+            'persistent_solver': False, 'junction_batch_recycling': False,
         })
         settings = helper.load_run_settings({'UCD_MC_SELECTION': 'priority', 'UCD_START_SEED': 7,
                                              'UCD_ALLOW_BLIND_STEPS': 0, 'UCD_MIN_ITERATIONS': 0})
@@ -1077,7 +1130,8 @@ class LiveModeTests(unittest.TestCase):
                            ('UCD_ALLOW_BLIND_STEPS', 1.5), ('UCD_MIN_ITERATIONS', '0'),
                            ('UCD_HEADING_ADAPTATION', float('nan')),
                            ('UCD_HEADING_ADAPTATION', float('inf')),
-                           ('UCD_HEADING_ADAPTATION', False)]:
+                           ('UCD_HEADING_ADAPTATION', False),
+                           ('UCD_JUNCTION_BATCH_RECYCLING', 1)]:
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
                 helper.load_run_settings({key: value})
 
