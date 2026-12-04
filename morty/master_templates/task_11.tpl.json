@@ -8,6 +8,8 @@
       "UCD_COMPACT_ENCODING": true,
       "UCD_USE_SHORTCUT": true,
       "UCD_JUNCTION_BATCH_RECYCLING": true,
+      "UCD_JUNCTION_RECYCLE_REACTION_TIME": 0.5,
+      "UCD_JUNCTION_RECYCLE_CLEARANCE": 1.0,
       "FIXED_SECTION_IDs": "@(0)@@(1)@@(2)@@(3)@",
       "FIXED_SECTION_SOURCE_Xs": "@(0)@@(130)@@(115)@@(115)@",
       "FIXED_SECTION_SOURCE_Ys": "@(0)@@(0)@@(-115)@@(15)@",

@@ -842,6 +842,55 @@ class LiveModeTests(unittest.TestCase):
                                                           collision_vehicles=[car, other]), [0])
         np.testing.assert_allclose(car.position, [70, 0], atol=1e-8)
 
+    def test_junction_runs_start_as_one_recycled_wave(self):
+        import numpy as np
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = helper.fixed_section_frames({
+            'FIXED_SECTION_IDs': '@(0)@@(1)@@(2)@@(3)@', 'FIXED_SECTION_SOURCE_Xs': '@(0)@@(130)@@(115)@@(115)@',
+            'FIXED_SECTION_SOURCE_Ys': '@(0)@@(0)@@(-115)@@(15)@', 'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(90)@@(90)@'})
+        lengths = {section: 100.0 for section in frames}
+        lanes = [0, 4, 4, 8, 0, 4]
+        vehicles = [Vehicle(None, [0.0, 0.0]) for _ in lanes]
+        spawn = {'speed_range': (10, 15), 'rng': np.random.default_rng(0), 'reaction_time': 0.5, 'clearance': 1.0}
+        self.assertTrue(helper.place_junction_wave(vehicles, frames, lengths, 4, 4, lanes, **spawn))
+        for index, (vehicle, lane) in enumerate(zip(vehicles, lanes)):
+            source = frames[helper.junction_route(index)[0]]
+            long_pos, lat_pos = helper.world_to_frame(source, *vehicle.position, 4)
+            latest_stop = 95 - vehicle.speed ** 2 / 6
+            self.assertAlmostEqual(lat_pos, lane)
+            self.assertEqual(vehicle.heading, source[0])
+            self.assertTrue(10 <= vehicle.speed <= 15)
+            self.assertTrue(0 <= long_pos <= latest_stop + 1e-9)
+            if index < 2:  # The first vehicle of each route is as close to the junction as possible.
+                self.assertAlmostEqual(long_pos, min(80, latest_stop))
+
+        placed = [vehicle.position.copy() for vehicle in vehicles]
+        self.assertFalse(helper.place_junction_wave(vehicles, frames, {**lengths, 0: 10.0, 2: 10.0}, 4, 4, lanes,
+                                                    **spawn))
+        for vehicle, position in zip(vehicles, placed):
+            np.testing.assert_array_equal(vehicle.position, position)
+
+    def test_junction_recycling_spawn_margins_are_configurable(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+
+        def spawn(other, **margins):
+            car = Vehicle(None, [112, 0], speed=10)
+            self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                                                              collision_vehicles=[car, other], **margins), [0])
+            return car.position[0]
+
+        # Spawning starts at 78.33 m, where a 10 m/s car can still stop 5 m before the junction.
+        # Neighboring lane: boxes enlarged by 5 m need 12.2 m between centers, by 1 m 6.7 m.
+        self.assertAlmostEqual(spawn(Vehicle(None, [80, 4])), 100 / 3 + 35)
+        self.assertAlmostEqual(spawn(Vehicle(None, [80, 4]), clearance=1), 100 / 3 + 41)
+        # Same lane, equal speed: bumper gap of 10 m/s times the reaction time.
+        self.assertAlmostEqual(spawn(Vehicle(None, [85, 0], speed=10), clearance=1), 100 / 3 + 36)
+        self.assertAlmostEqual(spawn(Vehicle(None, [85, 0], speed=10), clearance=1, reaction_time=0.5),
+                               100 / 3 + 41)
+
     def test_junction_recycling_leaves_braking_gap_to_slower_car_ahead(self):
         import numpy as np
         from highway_env.vehicle.kinematics import Vehicle
@@ -934,15 +983,19 @@ class LiveModeTests(unittest.TestCase):
         env.render.side_effect = lambda: self.assertEqual(vehicle.position[0], 0)
         recycle_mock = Mock(side_effect=recycle)
         rng = Mock()
-        namespace = {'exp_num': 11, 'env': env, 'args': SimpleNamespace(force_head=True, junction_batch_recycling=False),
+        namespace = {'exp_num': 11, 'env': env,
+                     'args': SimpleNamespace(force_head=True, junction_batch_recycling=False,
+                                             junction_recycle_reaction_time=0.5, junction_recycle_clearance=1.0),
                      'junction_recycling_due': helper.junction_recycling_due, 'POLICY_FREQUENCY': 2,
                      'recycle_junction_vehicles': recycle_mock, 'section_frames': {}, 'section_lengths': {}, 'lat_center': 0,
-                     'dist_scale': 4, 'recycle_brake_decel': 3.0, 'min_start_speed': 10, 'max_speed': 70,
-                     'np': SimpleNamespace(random=rng),
+                     'dist_scale': 4, 'recycle_brake_decel': 3.0, 'min_start_speed': 10, 'max_start_speed': 15,
+                     'max_speed': 70, 'np': SimpleNamespace(random=rng),
                      'viz_state': SimpleNamespace(trajectories={}), 'print': Mock()}
         exec(code, namespace)
-        self.assertEqual(recycle_mock.call_args.kwargs['speed_range'], (10, 70))
+        self.assertEqual(recycle_mock.call_args.kwargs['speed_range'], (10, 15))
         self.assertEqual(recycle_mock.call_args.kwargs['threshold'], 10)
+        self.assertEqual(recycle_mock.call_args.kwargs['reaction_time'], 0.5)
+        self.assertEqual(recycle_mock.call_args.kwargs['clearance'], 1.0)
         self.assertIs(recycle_mock.call_args.kwargs['rng'], rng)
         env.render.assert_called_once_with()
         self.assertEqual(namespace['obs'], 'observed')
@@ -1114,6 +1167,7 @@ class LiveModeTests(unittest.TestCase):
             'allow_blind_steps': 1, 'allow_crashed_steps': 1, 'min_iterations': 2,
             'mc_selection': 'all', 'shortcut_bmc_slack': None, 'shortcut_probe_points': 0,
             'persistent_solver': False, 'junction_batch_recycling': False,
+            'junction_recycle_reaction_time': 1.0, 'junction_recycle_clearance': 5.0,
         })
         settings = helper.load_run_settings({'UCD_MC_SELECTION': 'priority', 'UCD_START_SEED': 7,
                                              'UCD_ALLOW_BLIND_STEPS': 0, 'UCD_MIN_ITERATIONS': 0})
@@ -1131,7 +1185,10 @@ class LiveModeTests(unittest.TestCase):
                            ('UCD_HEADING_ADAPTATION', float('nan')),
                            ('UCD_HEADING_ADAPTATION', float('inf')),
                            ('UCD_HEADING_ADAPTATION', False),
-                           ('UCD_JUNCTION_BATCH_RECYCLING', 1)]:
+                           ('UCD_JUNCTION_BATCH_RECYCLING', 1),
+                           ('UCD_JUNCTION_RECYCLE_REACTION_TIME', -0.5),
+                           ('UCD_JUNCTION_RECYCLE_CLEARANCE', float('nan')),
+                           ('UCD_JUNCTION_RECYCLE_CLEARANCE', True)]:
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
                 helper.load_run_settings({key: value})
 

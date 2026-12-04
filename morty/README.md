@@ -443,6 +443,28 @@ waits until a vehicle is 2.5 m (10 model units) past the start of its exit road.
 shortcuts there is no stored plan, so recycling stays immediate. Waiting vehicles remain part
 of the model and are planned like other traffic on their exit roads.
 
+A recycled vehicle gets a random speed from the start range (`MINSTARTSPEEDNONEGO_UCD` to
+`MAXSTARTSPEEDNONEGO_UCD`, capped by `MAXSPEEDNONEGO`). It is placed 20 m before the end of
+its approach road or, if it could not stop 5 m before the junction from there at the model's
+deceleration, further back. Moving further back, the first spot is taken that keeps two spawn
+margins:
+
+- `UCD_JUNCTION_RECYCLE_CLEARANCE` (default `5` m) enlarges the length and width of both
+  vehicle boxes for a center-distance check against every vehicle;
+- `UCD_JUNCTION_RECYCLE_REACTION_TIME` (default `1` s) sets the reaction part of the bumper
+  gap to vehicles ahead and behind in the same lane; the braking-distance difference is added.
+
+Smaller margins and start speeds make the traffic at the junction denser. They only affect
+where vehicles reappear; the model's collision checks are unchanged, so a spawn closer than a
+configuration's vehicle box only leaves smaller-box configurations for that plan. Task 11 sets
+both margins lower for denser traffic (`0.5` s and `1` m).
+
+A task-11 run starts like one recycled wave: each vehicle keeps its initial lane and is placed
+by the rules above, in vehicle order, as close to the junction as its speed and the vehicles
+placed before it allow. Compared with vehicles spread along the whole approach, this shortens
+the first plan. If not all vehicles fit, each route's vehicles start 35 m apart, or closer so
+that all start between 15 m and 85 m along their approach road, with random offsets.
+
 Use `--num_runs 100` for a longer campaign. The count must be a nonnegative integer;
 zero requests no runs. `UCD_NUM_RUNS` is no longer read from the template.
 Missing template keys preserve historical defaults. CLI options for the other
@@ -625,6 +647,24 @@ A batched full plan covers a whole wave of vehicles from their approach roads, s
 about twice as much, and vehicles waiting on exit roads re-enter later. Per recycled vehicle,
 MC time still fell from 2.95 s to 2.30 s. No run crashed or went blind. Ten vehicles were not
 measured: their first full plan exceeded the 300 s solver timeout.
+
+Denser spawning (recycled vehicles at start speeds, 0.5 s reaction time, 1 m clearance) on
+the same seeds raised the mean number of the four vehicles within 40 m of the crossing point
+from 2.6 to 3.2, and the share of cycles with at least three of them there from 58% to 74%.
+Crossings rose from 90 to 93, MC time stayed at 0.70 s per cycle, the largest box was used in
+99% of cycles, and no run crashed or went blind. With eight vehicles (seed 110, 40 cycles),
+6.2 were within 40 m on average, without crashes or blind steps. The largest box was used in
+85% of cycles. The first full plan took 251 s (170 s for seed 111) of the 300 s solver
+timeout; later replans for new waves took 33-103 s, shortcuts 0.3-0.4 s.
+
+Starting as one recycled wave shortened the first eight-vehicle plan for seeds 110-112 from
+251, 170 and 135 s to 200, 110 and 82 s, and its depth from 14 to 11-13 steps. Twice the
+largest box was infeasible from the dense start (rejected in about 5 s), and the next box was
+planned. Two variants did not help: spreading each route's vehicles over all lanes (445 s
+instead of 393 s in total), and requiring longer plans via `env.cnt >= m` in the goal (one
+captured query: 313 s for 13 steps and 649 s for 15 instead of 279 s). In that query, proving
+shorter plans infeasible took 135 s and finding the 13-step plan 144 s. With six vehicles,
+the first plan took 25-27 s (10-11 steps) on the same seeds.
 
 #### Safety and Configuration-Pool Evaluation
 The subsequent 40-trial study found blind initial states even with all 16 configurations,

@@ -78,7 +78,7 @@ from .morty_helper import (
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
     future_point_world_coords, last_matching_future_point,
-    junction_recycling_due, recycle_junction_vehicles, reset_world_surface_camera,
+    junction_recycling_due, place_junction_wave, recycle_junction_vehicles, reset_world_surface_camera,
     install_window_close_handler, install_x11_io_error_hook,
 )
 from .persistent_solver import PersistentSolverPool
@@ -738,7 +738,8 @@ for run_id, seedo in scheduler:
                 vehicle.position[1] = 0 # start at rightmost lane center (y=4m)
         if exp_num == 11: # junction: even IDs start on section 0 (west), odd ones on section 2 (north)
             egos_frames[cnt] = section_frames[0 if cnt % 2 == 0 else 2]
-            vehicle.position[0] = 15 + 35 * (cnt // 2)
+            # 35 m apart, closer if needed so that each route's vehicles start between 15 m and 85 m.
+            vehicle.position[0] = 15 + min(35.0, 70.0 / max(1, (nonegos + 1) // 2 - 1)) * (cnt // 2)
 
         vehicle.heading += egos_frames[cnt][0]
 
@@ -748,10 +749,16 @@ for run_id, seedo in scheduler:
 
         cnt = cnt + 1
 
-    # Jitter the cars around their deterministic base positions until they no longer collide
-    # (see randomize_until_collision_free for details); positions are mutated in place.
-    randomize_until_collision_free(env, base_positions, rng, y_min_tech, y_max_tech,
-                                   frames=egos_frames, lat_center=lat_center)
+    # Junction runs start like one recycled wave, densely and close to the junction, which shortens the
+    # first plan. Otherwise, or if the wave does not fit, jitter the cars around their deterministic base
+    # positions until they no longer collide (see randomize_until_collision_free); positions are mutated in place.
+    if not (exp_num == 11 and place_junction_wave(
+            env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
+            [base[1] for base in base_positions], collision_vehicles=env.unwrapped.road.vehicles,
+            brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=rng,
+            reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance)):
+        randomize_until_collision_free(env, base_positions, rng, y_min_tech, y_max_tech,
+                                       frames=egos_frames, lat_center=lat_center)
     reset_world_surface_camera(env)
 
     viz_state.last_mc_ms = None
@@ -1347,7 +1354,8 @@ for run_id, seedo in scheduler:
                 recycled = recycle_junction_vehicles(
                     env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
                     threshold=recycle_threshold, collision_vehicles=env.unwrapped.road.vehicles,
-                    brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_speed), rng=np.random)
+                    brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=np.random,
+                    reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance)
             if recycled:
                 recycled_last_step = True
                 selected_config = None

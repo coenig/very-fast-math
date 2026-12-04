@@ -182,6 +182,8 @@ def load_run_settings(template):
         'shortcut_probe_points': ('UCD_SHORTCUT_PROBE_POINTS', 0),
         'persistent_solver': ('UCD_PERSISTENT_SOLVER', False),
         'junction_batch_recycling': ('UCD_JUNCTION_BATCH_RECYCLING', False),
+        'junction_recycle_reaction_time': ('UCD_JUNCTION_RECYCLE_REACTION_TIME', 1.0),
+        'junction_recycle_clearance': ('UCD_JUNCTION_RECYCLE_CLEARANCE', 5.0),
     }
     settings = {}
     for name, (key, default) in defaults.items():
@@ -191,6 +193,9 @@ def load_run_settings(template):
         elif name in ('persistent_solver', 'junction_batch_recycling'):
             if type(value) is not bool:
                 raise ValueError(f'{key} must be true or false')
+        elif name in ('junction_recycle_reaction_time', 'junction_recycle_clearance'):
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError(f'{key} must be a finite nonnegative number')
         elif name == 'mc_selection':
             if value not in ('all', 'priority', 'adaptive'):
                 raise ValueError(f'{key} must be all, priority, or adaptive')
@@ -416,13 +421,14 @@ def junction_recycling_due(vehicles, section_frames, section_lengths, lat_center
 
 def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_center, dist_scale,
                               threshold=10, collision_vehicles=None, brake_decel=3.0, reaction_time=1.0,
-                              lane_corridor=4.0, junction_margin=5.0, speed_range=None, rng=None):
+                              lane_corridor=4.0, junction_margin=5.0, speed_range=None, rng=None, clearance=5.0):
     """Teleport vehicles that crossed the junction back onto their source section.
 
-    Besides the static clearance, a spawn spot must leave a speed-dependent following gap (reaction
-    distance + braking-distance difference at `brake_decel`) to same-direction vehicles within
-    `lane_corridor` laterally, ahead and behind. The recycled speed is capped so the vehicle can
-    still stop `junction_margin` before the junction from the section start."""
+    A spawn spot keeps a static clearance (vehicle boxes enlarged by `clearance` meters in length and
+    width) to all vehicles and a speed-dependent following gap (reaction distance + braking-distance
+    difference at `brake_decel`) to same-direction vehicles within `lane_corridor` laterally, ahead
+    and behind. The recycled speed is capped so the vehicle can still stop `junction_margin` before
+    the junction from the section start."""
     recycled = []
     collision_vehicles = vehicles if collision_vehicles is None else collision_vehicles
     for index, vehicle in enumerate(vehicles):
@@ -438,7 +444,7 @@ def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_cen
         if speed_range is not None and safe_speed < speed_range[0]:
             continue
         speed = min(rng.uniform(*speed_range) if speed_range is not None else abs(vehicle.speed), safe_speed)
-        vehicle_length, vehicle_width = vehicle.LENGTH + 5, vehicle.WIDTH + 5
+        vehicle_length, vehicle_width = vehicle.LENGTH + clearance, vehicle.WIDTH + clearance
         radius = math.hypot(vehicle_length, vehicle_width) / 2
         others = []
         for other in collision_vehicles:
@@ -478,6 +484,23 @@ def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_cen
             recycled.append(index)
             break
     return recycled
+
+def place_junction_wave(vehicles, section_frames, section_lengths, lat_center, dist_scale, laterals, **spawn):
+    """Place all junction vehicles on their approach roads like one recycled wave (`spawn` as in
+    recycle_junction_vehicles), keeping the given lateral positions. Returns False and leaves the
+    vehicles unchanged if not all of them fit."""
+    saved = [(vehicle.position.copy(), vehicle.heading, vehicle.speed) for vehicle in vehicles]
+    for index, (vehicle, lateral) in enumerate(zip(vehicles, laterals)):
+        exit_id = junction_route(index)[1]
+        # Far apart beyond the junction, so that only vehicles placed before constrain a spawn spot.
+        vehicle.position[:] = frame_to_world(section_frames[exit_id], 1000.0 + 100.0 * index, lateral, lat_center)
+    if len(recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_center, dist_scale,
+                                     threshold=0, **spawn)) == len(vehicles):
+        return True
+    for vehicle, (position, heading, speed) in zip(vehicles, saved):
+        vehicle.position[:] = position
+        vehicle.heading, vehicle.speed = heading, speed
+    return False
 
 def randomize_until_collision_free(env, base_positions, rng, y_min_tech, y_max_tech,
                                    pos_scale=10.0, lat_scale=10.0,
