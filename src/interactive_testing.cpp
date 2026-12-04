@@ -1861,20 +1861,21 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
          if (!traces.empty() && !traces[0].empty()) {
             MCTrace trace{ traces[0] };
             trace.setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid); // Quiet; we use errors as "not present".
+            constexpr int NEXT_MC_STEP{ 2 }; // Dummy state trap: trace index 2k is MC step k (see postprocessTrace).
 
             for (int c = 0; c < (int)cars.size(); ++c) {
                const std::string prefix{ "env.veh___6" + std::to_string(c) + "9___." };
                trace.resetAllErrors();
-               const auto sec_str = trace.getLastValueOfVariableAtStep(prefix + "on_straight_section", 1);
-               const auto from_str = trace.getLastValueOfVariableAtStep(prefix + "traversion_from", 1);
-               const auto to_str = trace.getLastValueOfVariableAtStep(prefix + "traversion_to", 1);
+               const auto sec_str = trace.getLastValueOfVariableAtStep(prefix + "on_straight_section", NEXT_MC_STEP);
+               const auto from_str = trace.getLastValueOfVariableAtStep(prefix + "traversion_from", NEXT_MC_STEP);
+               const auto to_str = trace.getLastValueOfVariableAtStep(prefix + "traversion_to", NEXT_MC_STEP);
                if (!trace.hasErrorOccurred()) {
                   planned_seclets[c] = { (int)std::stof(sec_str), (int)std::stof(from_str), (int)std::stof(to_str) };
                }
 
-               if (trace.size() > 2) { // Index 2 is MC step 1 (odd indices are dummy planner states).
+               if (trace.size() > NEXT_MC_STEP) {
                   const std::string var{ "veh___6" + std::to_string(c) + "9___." };
-                  const auto next = [&trace, &var](const std::string& name) { return (int)std::stof(trace.getLastValueOfVariableAtStep(var + name, 2)); };
+                  const auto next = [&trace, &var](const std::string& name) { return (int)std::stof(trace.getLastValueOfVariableAtStep(var + name, NEXT_MC_STEP)); };
                   trace.resetAllErrors();
                   const std::tuple<int, int, int> seclet{ next("on_straight_section"), next("traversion_from"), next("traversion_to") };
                   const MCVehicleState state{ next("abs_pos"), next("v"), next("on_lane") };

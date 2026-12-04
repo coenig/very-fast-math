@@ -1035,6 +1035,7 @@ class VizState:
         self.pp_targets = {}      # vehicle id -> [x, y] pure-pursuit target
         self.car_colors = {}      # vehicle id -> planned-position color
         self.selected_cnt = None  # currently active CEX priority (for coloring)
+        self.shortcut_level = None
         self.pos_to_draw = []     # (coord, color, length_m, width_m, heading) planned MC boxes
         self.status = ""
         self.run_id = None
@@ -1043,13 +1044,15 @@ class VizState:
         self._status_font = None
         self._status_viewer = None
         self.mc_cycle_seconds = 0.0
+        self.mc_config_seconds = {}
         self.last_mc_ms = None
 
     def begin_mc_cycle(self):
         self.mc_cycle_seconds = 0.0
+        self.mc_config_seconds.clear()
 
     @contextmanager
-    def measure_mc_query(self, enabled=True):
+    def measure_mc_query(self, enabled=True, config_name=None):
         if not enabled:
             yield
             return
@@ -1057,7 +1060,10 @@ class VizState:
         try:
             yield
         finally:
-            self.mc_cycle_seconds += perf_counter() - started
+            elapsed = perf_counter() - started
+            self.mc_cycle_seconds += elapsed
+            if config_name is not None:
+                self.mc_config_seconds[config_name] = self.mc_config_seconds.get(config_name, 0.0) + elapsed
 
     def finish_mc_cycle(self):
         self.last_mc_ms = self.mc_cycle_seconds * 1000
@@ -1113,8 +1119,9 @@ class VizState:
         summary = []
         if self.selected_cnt is not None:
             summary.append(f"Prio {self.selected_cnt}")
+            summary.append(f"Shortcut {self.shortcut_level if self.shortcut_level is not None else 'infinite'}")
         if self.last_mc_ms is not None:
-            summary.append(f"Last cycle MC time: {self.last_mc_ms:.1f} ms")
+            summary.append(f"MC time: {self.last_mc_ms:.1f} ms")
         if summary:
             timing = self._status_font.render(" | ".join(summary), True, (25, 30, 35))
             surface.blit(timing, (strip.width - timing.get_width() - 8,

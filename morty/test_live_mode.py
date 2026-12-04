@@ -1235,13 +1235,16 @@ class LiveModeTests(unittest.TestCase):
         self.assertIsNone(state.last_mc_ms)
         state.begin_mc_cycle()
         with patch.object(helper, 'perf_counter', side_effect=[1.0, 1.025, 5.0, 5.075]):
-            with state.measure_mc_query():
+            with state.measure_mc_query(config_name='first'):
                 pass
-            with state.measure_mc_query():
+            with state.measure_mc_query(config_name='second'):
                 pass
         state.finish_mc_cycle()
         self.assertAlmostEqual(state.last_mc_ms, 100.0)
+        self.assertAlmostEqual(state.mc_config_seconds['first'], 0.025)
+        self.assertAlmostEqual(state.mc_config_seconds['second'], 0.075)
         state.begin_mc_cycle()
+        self.assertEqual(state.mc_config_seconds, {})
         self.assertAlmostEqual(state.last_mc_ms, 100.0)
         with patch.object(helper, 'perf_counter', side_effect=[10.0, 10.04]):
             with state.measure_mc_query():
@@ -1323,7 +1326,7 @@ class LiveModeTests(unittest.TestCase):
                     self.assertEqual(tuple(screen.get_at((0, 0)))[:3], (229, 235, 239))
                     state.last_mc_ms = 123.4
                     state.set_status(env, 'Cycle 1 | Rendering road background with a very long description')
-                    timing = state._status_font.render('Last cycle MC time: 123.4 ms', True, (25, 30, 35))
+                    timing = state._status_font.render('MC time: 123.4 ms', True, (25, 30, 35))
                     expected = pygame.Surface(timing.get_size())
                     expected.fill((229, 235, 239))
                     expected.blit(timing, (0, 0))
@@ -1473,6 +1476,31 @@ class LiveModeTests(unittest.TestCase):
                 self.assertEqual(clock.call_count, len(times))
                 state.finish_mc_cycle()
                 self.assertAlmostEqual(state.last_mc_ms, 50.0 if trace is not None else 40.0)
+                self.assertAlmostEqual(state.mc_config_seconds['_primary'], 0.05 if trace is not None else 0.04)
+
+    def test_selective_runtime_plots_use_current_cycle_measurements(self):
+        import numpy as np
+
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        history = next(node for node in ast.walk(module) if isinstance(node, ast.If)
+                       and any(isinstance(child, ast.Call)
+                               and ast.unparse(child.func) == 'selected_cnt_history.append'
+                               for child in ast.walk(node)))
+        state = helper.VizState()
+        state.mc_config_seconds = {'first': 0.125, 'second': 0.25}
+        scope = {'args': SimpleNamespace(live=False), 'viz_state': state, 'np': np,
+                 'config_selector': object(), 'selected_cnt': 1, 'selected_config': 'second',
+                 'selected_cnt_history': [], 'ucd_config_prios_str': ['first', 'second', 'skipped'],
+                 'mc_runtime_histories': {'first': [], 'second': [], 'skipped': []},
+                 'selected_runtime_history': []}
+        exec(compile(ast.Module(body=[history], type_ignores=[]), '<runtime histories>', 'exec'), scope)
+        self.assertEqual(scope['mc_runtime_histories']['first'], [0.125])
+        self.assertEqual(scope['mc_runtime_histories']['second'], [0.25])
+        self.assertTrue(np.isnan(scope['mc_runtime_histories']['skipped'][0]))
+        self.assertEqual(scope['selected_runtime_history'], [0.25])
+        state.begin_mc_cycle()
+        exec(compile(ast.Module(body=[history], type_ignores=[]), '<runtime histories>', 'exec'), scope)
+        self.assertTrue(all(np.isnan(values[-1]) for values in scope['mc_runtime_histories'].values()))
 
     def test_selected_query_clears_stale_traces_but_preserves_plans(self):
         from ctypes import create_string_buffer, sizeof
@@ -1981,15 +2009,17 @@ class LiveModeTests(unittest.TestCase):
 
         pygame.font.init()
         try:
-            for priority, last_mc_ms, expected in (
-                (0, 123.4, 'Prio 0 | Last cycle MC time: 123.4 ms'),
-                (5, 123.4, 'Prio 5 | Last cycle MC time: 123.4 ms'),
-                (5, None, 'Prio 5'),
-                (None, 123.4, 'Last cycle MC time: 123.4 ms'),
+            for priority, shortcut_level, last_mc_ms, expected in (
+                (0, None, 123.4, 'Prio 0 | Shortcut infinite | MC time: 123.4 ms'),
+                (5, 0, 123.4, 'Prio 5 | Shortcut 0 | MC time: 123.4 ms'),
+                (5, 3, 123.4, 'Prio 5 | Shortcut 3 | MC time: 123.4 ms'),
+                (5, None, None, 'Prio 5 | Shortcut infinite'),
+                (None, None, 123.4, 'MC time: 123.4 ms'),
             ):
-                with self.subTest(priority=priority, last_mc_ms=last_mc_ms):
+                with self.subTest(priority=priority, shortcut_level=shortcut_level, last_mc_ms=last_mc_ms):
                     state = helper.VizState()
                     state.selected_cnt = priority
+                    state.shortcut_level = shortcut_level
                     state.last_mc_ms = last_mc_ms
                     viewer = SimpleNamespace(screen=pygame.Surface((800, 180)))
                     state._status_viewer = viewer
@@ -2008,6 +2038,17 @@ class LiveModeTests(unittest.TestCase):
                                          pygame.image.tobytes(expected_pixels, 'RGB'))
         finally:
             pygame.font.quit()
+
+    def test_driver_updates_banner_shortcut_level(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        update = next(node for node in ast.walk(module) if isinstance(node, ast.Assign)
+                      and any(ast.unparse(target) == 'viz_state.shortcut_level' for target in node.targets))
+        state = helper.VizState()
+        self.assertIsNone(state.shortcut_level)
+        for found_shortcut, shortcut_index, expected in ((True, 0, 0), (True, 3, 3), (False, 5, None)):
+            scope = {'viz_state': state, 'found_shortcut': found_shortcut, 'shortcut_index': shortcut_index}
+            exec(compile(ast.Module(body=[update], type_ignores=[]), '<banner shortcut>', 'exec'), scope)
+            self.assertEqual(state.shortcut_level, expected)
 
     def test_planned_boxes_use_selected_solution_dimensions(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
@@ -2383,7 +2424,7 @@ class LiveModeTests(unittest.TestCase):
                             import pygame
 
                             state = namespace['viz_state']
-                            timing = state._status_font.render('Last cycle MC time: 123.4 ms', True, (25, 30, 35))
+                            timing = state._status_font.render('MC time: 123.4 ms', True, (25, 30, 35))
                             expected = pygame.Surface(timing.get_size())
                             expected.fill((229, 235, 239))
                             expected.blit(timing, (0, 0))

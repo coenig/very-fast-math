@@ -309,6 +309,12 @@ background once on the first cycle can take tens of seconds; use plain `--live` 
 without visualization costs. A working graphical display is required (for example, X11
 forwarding when running remotely).
 
+In selective planning (`priority` or `adaptive`), runtime PDFs sum measured MC query
+wall time per configuration and cycle, including failed probes and fallback work.
+Unqueried configurations remain gaps. Cumulative plots use the selected configuration's
+time, not the cycle-wide sum shown in the banner. With `all` selection, plots retain
+the native per-configuration nuXmv runtime measurements.
+
 To save one PDF of the current simulation state per planning/control cycle, independently
 of the viewer, use `--force_snapshots` in either mode:
 

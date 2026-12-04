@@ -2067,7 +2067,8 @@ void postprocessTrace(MCTrace& trace)
       }
    }
 
-   // Add dummy states.
+   // Add dummy states. DUMMY STATE TRAP: afterwards MC step k is trace index 2k; index 2k+1 holds no variables,
+   // so getLastValueOfVariableAtStep(var, 2k+1) silently falls back to step k. Use index 2 for the plan's next step.
    int size = trace.size();
    for (int i = 0; i < size; i++) {
       trace.getTrace().insert(trace.getTrace().begin() + 2 * i + 1, {"dummy", {{"Array.CurrentState", "state_TacticalPlanner"}}});

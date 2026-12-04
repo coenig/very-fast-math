@@ -225,7 +225,7 @@ def run_planning_script(script, result, description, config_name=None):
     phase = "Replaying trace" if args.dryrun else "MC pipeline running"
     show_sim_status(f"{cycle} | {phase} ({description})", mc_running=not args.dryrun)
     try:
-        with viz_state.measure_mc_query(enabled=not args.dryrun):
+        with viz_state.measure_mc_query(enabled=not args.dryrun, config_name=config_name):
             with morty_script_context(live=args.live or config_name is not None) as morty_lib:
                 output = morty_lib.expandScript(script.encode('utf-8'), result, sizeof(result))
     except BaseException:
@@ -248,7 +248,7 @@ def run_persistent_query(solver_script, output_script, result, description, conf
     bmc_command = next((line.strip() for line in Path(package + '/script.cmd').read_text().splitlines()
                         if 'msat_check_invar_bmc' in line), None)
     show_sim_status(f"Cycle {global_counter + 1} | MC pipeline running ({description})", mc_running=True)
-    with viz_state.measure_mc_query():
+    with viz_state.measure_mc_query(config_name=config_name):
         for name in ucd_config_prios_str:
             Path(generated_path_prefix + name + '/debug_trace_array.txt').write_text('')
         try:
@@ -1000,6 +1000,7 @@ for run_id, seedo in scheduler:
                 
         # Update global priority for trajectory coloring
         viz_state.selected_cnt = selected_cnt
+        viz_state.shortcut_level = shortcut_index if found_shortcut else None
         
         if not args.live:
             blind_stats += blind
@@ -1012,7 +1013,7 @@ for run_id, seedo in scheduler:
         if not args.live:
             selected_cnt_history.append(selected_cnt)
             for config_name in ucd_config_prios_str:
-                runtime = (np.nan if config_selector is not None else
+                runtime = (viz_state.mc_config_seconds.get(config_name, np.nan) if config_selector is not None else
                            _latest_nuxmv_runtime_seconds(config_name, generated_path_prefix))
                 mc_runtime_histories[config_name].append(runtime)
             selected_runtime_history.append(mc_runtime_histories[selected_config][-1] if selected_cnt is not None else np.nan)
