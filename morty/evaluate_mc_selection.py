@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from .morty_helper import MCConfigSelector
+from .morty_helper import MCConfigSelector, load_morty_config, shortcut_spec
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -131,6 +131,8 @@ def prepare_trial(folder, config):
                        + shlex.quote(str(REPO / 'external/linux64/nuXmv')) + ' "$@"\n')
     wrapper.chmod(0o755)
     isolated = json.loads(json.dumps(config))
+    if isolated['#TEMPLATE'].get('UCD_TASK') != '':
+        isolated['#TEMPLATE'].pop('UCD_TASK', None)
     isolated['#TEMPLATE']['_CACHED_PATH'] = '../cache'
     isolated['#TEMPLATE']['_GENERATED_PATH'] = './generated'
     write_json(folder / 'morty/envmodel_config.tpl.json', isolated)
@@ -146,8 +148,8 @@ def evaluate_child(args):
     allowed = [int(value) for value in configured_indices.split(';')] if configured_indices else None
     encoding = template.get('UCD_EVALUATION_SMV_ENCODING', 'baseline')
     if encoding != 'baseline':
-        if template.get('UCD_TASK7_COMPACT', False):
-            raise ValueError('Disable UCD_TASK7_COMPACT before applying an experimental SMV rewrite')
+        if template.get('UCD_COMPACT_ENCODING', False):
+            raise ValueError('Disable UCD_COMPACT_ENCODING before applying an experimental SMV rewrite')
         from .evaluate_smv_encodings import transform_model, transformation_key
     namespace = {'__name__': 'morty.selection_evaluation', '__package__': 'morty'}
     original_context = helper.morty_script_context
@@ -164,11 +166,12 @@ def evaluate_child(args):
     started = time.perf_counter()
 
     def observe_query(event):
+        config_name = namespace['ucd_config_prios_str'][event['priority']]
         event.update(iteration=namespace['global_counter'],
-                     config=namespace['ucd_config_prios_str'][event['priority']],
+                     config=config_name,
                      model_input=namespace['mcinput'],
-                     target=('INVARSPEC !(TRUE ' + namespace['future_points_str'][event['point_index']] + ');'
-                             if event['shortcut'] else namespace['spec_res']))
+                     target=(shortcut_spec(namespace['spec_res'][config_name], namespace['future_points_str'][event['point_index']])
+                             if event['shortcut'] else namespace['spec_res'][config_name]))
         if template.get('UCD_EVALUATION_CAPTURE_SMV', False):
             event['main_smv'] = (folder / ('generated' + event['config']) / 'main.smv').read_text()
         queries.append(event)
@@ -377,7 +380,7 @@ def main():
         import shapely
     except ImportError:
         parser.error('Clearance measurements require Shapely: python -m pip install "shapely>=2,<3"')
-    config = json.loads(args.config.read_text())
+    config = load_morty_config(args.config)
     if args.shortcuts is not None:
         config['#TEMPLATE']['UCD_USE_SHORTCUT'] = args.shortcuts == 'on'
     count = len([name for name in config['#TEMPLATE']['UCD_CONFIG_PRIOS'].split(';') if name])

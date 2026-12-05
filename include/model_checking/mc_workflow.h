@@ -82,6 +82,14 @@ public:
       const bool delete_old_output
    );
 
+   // Regenerates script.cmd and main.smv's SPEC part, which the EnvModel cache key does not cover.
+   void regenerateScriptAndSpec(
+      const std::filesystem::path& path_generated_config_level,
+      const std::string& config_name,
+      const std::string& path_template,
+      const std::string& path_json,
+      const std::string& json_tpl_filename);
+
    static void createTestCase(
       const std::string& generated_parent_dir,
       const std::string& id,
@@ -120,6 +128,7 @@ public:
    void generatePreview(const std::filesystem::path& path_generated_config_level, const int cex_num);
    void evaluateFormulasInJSON(const nlohmann::json j_template, const std::shared_ptr<std::mutex> formula_evaluation_mutex);
    nlohmann::json getJSON(const std::string& path) const;
+   nlohmann::json getTemplateJSON(const std::string& path) const;
 
    void copyWaitingForPreviewGIF(
       const std::filesystem::path& path_generated,
@@ -151,6 +160,12 @@ public:
 
 private:
    std::mutex main_file_mutex_{};
+
+   // Replaces main_smv's SPEC part by the one expanded from main.tpl; returns the expanded part.
+   std::string regenerateSpecPart(
+      std::string& main_smv,
+      const std::string& path_template,
+      const std::filesystem::path& path_generated_config_level);
 };
 
 } // mc

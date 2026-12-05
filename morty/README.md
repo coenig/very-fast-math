@@ -10,20 +10,292 @@ With `UCD_MC_SELECTION: "all"` in the template, `--live` keeps the configured mo
 pure-pursuit formulas, and optional shortcut checks. It disables visualization, video, plots,
 archives, experiment statistics, diagnostic logging, and the extra `FALSE`-specification debug
 solve. Warnings and errors remain enabled. The active template instead uses the recommended
-`priority` selection described below, which requires `--live`. Set `UCD_MC_SELECTION` to
-`all` to use ordinary experiment or replay mode.
+`priority` selection described below, which is also available in ordinary experiment mode.
 
-To watch the simulation while retaining the live planning path, explicitly opt into the viewer:
+To record a run with the same selective planner and persistent solver, keep the same template
+and starting seed and use, for example (`--force` deletes existing results, including snapshots):
+
+```bash
+python3 -m morty.morty --force -n 1 --record_video
+```
+
+### Central Config and Task Overrides
+
+Select the task with `#TEMPLATE.!UCD_TASK` in
+[envmodel_config.tpl.json](envmodel_config.tpl.json), for example `task_4.tpl.json`.
+Python and the native workflow load the central config, then its task ancestors,
+then the selected leaf. A task file may name its parent using top-level `EXTENDS`;
+an empty or missing `EXTENDS` means the central config is its parent. Names are
+filenames within `master_templates`, not paths. Missing files and cycles are errors.
+Tasks 0-4 extend [master_templates/task_0-4.tpl.json](master_templates/task_0-4.tpl.json),
+and each leaf supplies its own `UCD_EXP_NUM` for existing task-specific behavior.
+Source files are never rewritten. Rebuild the native library after updating the loader.
+
+#### Single Central Template
+
+To keep the complete configuration in the central file, set the selector to an
+empty string and put the experiment number there as well:
+
+```json
+"!UCD_TASK": "",
+"!UCD_EXP_NUM": 11
+```
+
+These are fields inside `#TEMPLATE`, not a complete template. `UCD_EXP_NUM` must
+be a nonnegative integer and is still required by the Morty driver: it selects
+the existing task-specific Python and native behavior, including add-ons.
+Empty `UCD_TASK` disables task-file selection, not that behavior.
+
+Put every required road layout, vehicle setting, priority, and other task-specific
+value, including `SPEC` and `UCD_SUCCESS_CONDITION`, directly in the central `#TEMPLATE`. To migrate an existing task, copy the
+desired values from its ancestors and leaf, in that order, into the central file;
+the leaf's value wins when a field occurs more than once. Keep only one version of
+each normalized parameter name. Edit those central values thereafter; changes to
+task files will have no effect. Switching to a filename re-enables inheritance and
+may override unmarked central fields.
+
+In this mode neither loader opens, selects, or validates files in
+`master_templates`, even when matching, malformed, or conflicting files exist.
+Central validation still applies: for UCD configs leading `!` markers are stripped,
+duplicate normalized names and invalid `UCD_EXP_NUM` values are errors, and final
+fields may be edited directly in the central file. Use `"UCD_TASK": ""` without
+the marker for non-UCD configs. Source files are not changed by loading.
+
+Do not omit `UCD_TASK` to request this mode: an absent selector enables the legacy
+numeric lookup described below. An empty string is the only explicit opt-out;
+other non-filename values are errors. With `--detailed_archive`, the source snapshot
+contains only the central template. Flattened archives and isolated evaluation
+templates retain the empty selector, so they remain central-only even if task files
+are later placed next to them.
+
+#### Task Goals
+
+Each task leaf supplies `SPEC` as a nuXmv invariant formula using the normal
+`#{ ... }#` template syntax. The template's script macros expand vehicle counts,
+distance scaling, and velocity scaling separately for each generated configuration.
+For example, task 4's goal is defined in
+[master_templates/task_4.tpl.json](master_templates/task_4.tpl.json). A central-only
+configuration must provide its own `SPEC`; leaving the central placeholder in use
+is an error. Shortcut planning temporarily replaces the expanded invariant and
+restores the original goal for each configuration when needed.
+
+For temporal goals, set `!LTL_MODE` to `true` in the central template and write
+an LTL formula in `SPEC`, for example `#{ G(env.veh___609___.v >= 0) }#`.
+The generated property and solver command then use `LTLSPEC`. Existing task
+goals are invariant formulas: switching modes alone does not turn them into
+equivalent LTL safety properties, so add the appropriate temporal operators to
+`SPEC`. LTL shortcuts use `G !(waypoint)` and restore the original temporal goal.
+The persistent solver currently optimizes invariants only; LTL queries fall back
+to the native solver even when `UCD_PERSISTENT_SOLVER` is enabled. Bounded LTL
+shortcuts use the configured BMC bound and slack.
+
+Task add-ons are still selected by `UCD_EXP_NUM`. Changing `SPEC` does not
+automatically change `UCD_SUCCESS_CONDITION`, so keep the two consistent when
+customizing a goal.
+
+#### Success Conditions
+
+`UCD_SUCCESS_CONDITION` is a plain VFM expression, not a `#{ ... }#` nuXmv
+formula or an `@{ ... }@` script. It is evaluated after the current observations
+are collected and must return `0` or `1`. For example:
+
+```json
+"UCD_SUCCESS_CONDITION": "veh_0.v < veh_1.v"
+```
+
+`NONEGOS` is the number of vehicles. `veh_0.x`, `veh_0.y`, and `veh_0.v`
+refer to the first vehicle's longitudinal position, lateral position, and signed
+velocity in its section frame, in meters and meters per second. Corresponding
+indexed arrays `veh_x`, `veh_y`, and `veh_v` allow loops; for example,
+`veh_x[0]` and `veh_0.x` have the same value. Arrays contain exactly `NONEGOS`
+values, with valid vehicle indices from `0` through `NONEGOS - 1`; there is no
+extra trailing value.
+
+To expose more Python values, edit `success_condition_variables` in
+[morty_helper.py](morty_helper.py): add a numeric scalar to `scalars`, or add a
+sequence of one value per vehicle to `vehicles`. A field named `heading`, for
+example, becomes both `veh_heading[i]` and `veh_0.heading`. For a new observation,
+also add it to the arguments of `success_condition_variables` and
+`evaluate_success_condition`, forward it between them, and pass it from the
+success-condition call in [morty.py](morty.py). Values must be finite VFM floats.
+For each fixed section ID, `fixed_section_<id>.source.x` and `fixed_section_<id>.source.y`
+give its source coordinates in meters, and `fixed_section_<id>.angle` gives its angle
+in radians. For example, `fixed_section_2.source.x > 0` refers to section ID 2, not
+the third vehicle. These values come from the fixed-section configuration; they
+are absent when that section has no fixed frame and do not describe dynamically
+generated geometry.
+
+Expressions can use VFM operations, assignments, arrays, and loops. For example,
+all actual vehicles stopped can be written as
+`@i = 0; @ok = 1; while(i < NONEGOS) { @ok = ok && veh_v[i] < 1; @i = i + 1 }; ok`.
+Use bounded loops and trusted configuration files. VFM evaluates using float
+precision; choose tolerances accordingly. Invalid expressions, undeclared variable
+reads, non-finite inputs, and results other than `0` or `1` stop the run with an
+error. Errors in branches that are not evaluated cannot be detected until reached.
+The model checker's `FINISHED` result remains an independent success path.
+
+Each task supplies its own condition. When using a single central template, set
+`UCD_SUCCESS_CONDITION` there as well as `SPEC`; the central placeholder is an
+error. Detailed archives retain both source and merged expressions. Rebuild the
+native library after updating; the checked evaluator is required in both live and
+regular modes. Checked evaluation requires Failable diagnostics to be enabled;
+builds with `CUT_OUT_ALL_DEBUG_OUTPUT_FOR_RELEASE` cannot evaluate these expressions.
+
+For legacy configs without `UCD_TASK`, `UCD_EXP_NUM` still selects an exact task
+file or one matching inclusive range. Overlapping matching ranges and reversed
+ranges are errors; without a match only central settings are used.
+To use the current leaf files with a legacy config, its central `UCD_EXP_NUM`
+must not be final because each leaf now declares that field. Prefer `UCD_TASK`
+for new configurations.
+
+The central config owns shared macros, formulas, paths, run/solver settings, and
+generic road and visualization defaults. Task files contain only task-specific
+differences: layout, lane/vehicle counts, model tuning, ranges/priorities, and
+framing. Overrides replace whole field values, not individual array elements or
+parts of formula strings. Each task file contains a partial `#TEMPLATE` object
+and cannot change `UCD_TASK`; matching values need not be repeated.
+Task fields take precedence, so edit the task file when changing an overridden
+value. Files in this folder are no longer standalone configurations.
+
+Changing `UCD_START_SEED`, `UCD_STEPS_PER_RUN`, or the solver policy in the central
+config now applies to every task. The currently selected task-11 configuration
+was preserved during the split, including its 900-by-900 window. Tasks 4 and 10
+also inherit these shared run settings instead of using older implicit defaults.
+Evaluation tools resolve overlays before creating isolated trial configs, and
+generated configs and archived templates capture the effective configuration.
+Standalone archived templates omit nonempty `UCD_TASK` selectors; explicit empty
+selectors are retained to preserve central-only mode.
+With `--detailed_archive`, each run also stores the original central template and
+the selected task inheritance chain under `source_config/` in its archive. These
+files retain their original contents and can be loaded together independently.
+The archive root also contains `merged_config.tpl.json`: the effective template
+before macro expansion, with `UCD_TASK` set to `""`. It includes inherited fields
+and can be used without the task files, even if other task files are present.
+As with any template, referenced model files and other external paths are still needed.
+
+#### Final UCD Parameters
+
+When the central `#TEMPLATE` has `"UCD": true`, prefix a parameter name with
+`!` to forbid descendant overrides. For example, replace the central seed field with:
+
+```json
+"!UCD_START_SEED": 115
+```
+
+Python and the native workflow remove the leading marker before using the
+configuration. Except in central-only mode, no exact or range task template in `master_templates/` may
+redeclare that parameter, whether it is selected or not, even with the same value
+or a `!` prefix; an error names the parameter and source files and stops the run.
+Unmarked central parameters remain overridable.
+Central parameters that no current task template redeclares are marked final,
+including shared macros, run settings, paths, and the task selector. You can still
+change their values directly in the central file; `!` only prohibits task overrides.
+
+Normalization and the task-file check run even without a matching task template or
+task selector, except that an explicitly empty `UCD_TASK` skips the task-file check.
+`"!UCD": true` also enables this UCD-only preprocessing. Markers in task parameter
+names are stripped too; a final task parameter cannot be changed by descendants.
+Defining both `PARAMETER` and `!PARAMETER`, empty names, or repeated `!!` markers
+is an error. Only parameter names are normalized: `!` in string values or formulas
+is untouched. Source JSON files retain their markers; effective, generated and
+archived configurations use ordinary names. Non-UCD configs are not normalized.
+
+Task-specific framing is configured in the central/task `#TEMPLATE` fields,
+not on the command line.
+`UCD_VISU_ZOOM_TO_ROADS` selects both the target and zoom: positive values frame the
+generated road background; negative values frame the cars using the absolute value
+as the zoom factor. A magnitude of 1 fits, above 1 zooms in, and below 1 zooms out
+around the target's center. Zero and non-finite values are invalid. Before a road
+background is loaded, positive values fall back to fitting the cars at zoom 1.
+The former `--zoom_to_roads` / `--zoom-to-roads` and `--fit_roads` / `--fit-roads`
+options have been removed; there is no CLI override.
+
+| Template Key | Task 11 Override | Shared Default |
+| --- | --- | --- |
+| `UCD_VISU_ZOOM_TO_ROADS` | `4.0` | `-1.0` |
+| `UCD_VISU_SCREEN_WIDTH` | `900` | `1500` |
+| `UCD_VISU_SCREEN_HEIGHT` | `900` | `200` |
+| `UCD_VISU_CAMERA_PADDING_M` | `30.0` | `30.0` |
+| `UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES` | `20` | `20` |
+| `UCD_VISU_CAMERA_TRANSITION_ALPHA` | `0.01` | `0.01` |
+
+Task 7 overrides camera padding to `2.0` meters. Task 11 inherits the shared
+padding and transition values; the table shows their effective values.
+
+Dimensions must be positive integers (pixels), padding must be finite and
+nonnegative (meters), hold frames must be a nonnegative integer, and alpha must be
+in `(0, 1]`. Padding and transitions apply to both framing targets. Hold frames
+count camera updates, not planning cycles. These settings apply to windows,
+recordings, and snapshots without changing the simulation or planner.
+
+### Configuration Placement Rule
+
+UCD parameters that affect the outcome of a run belong in `#TEMPLATE` in
+[envmodel_config.tpl.json](envmodel_config.tpl.json). Operational and
+visualization-only controls belong in `morty.py` command-line options instead.
+The exception is visualization settings tied to the task, such as framing,
+dimensions, padding, and camera transitions: these belong in the template with
+the `UCD_VISU_` prefix. Keep task-only differences in
+[master_templates](master_templates), inheriting shared settings from the central config. Do not introduce CLI overrides
+or a CLI/template precedence hierarchy for template-owned parameters.
+
+Videos are written under `<generated_path>/videos`. To reproduce a single run, set
+`UCD_START_SEED` to its seed (shown in the status strip and in `results.txt`) and use `-n 1`.
+Selective queries use the live native planning
+backend in both modes; regular mode still produces visualization and diagnostic outputs. Its
+per-configuration nuXmv runtime plots have missing samples for selective queries, since the live
+backend and persistent solver do not write the regular runtime log. Selective queries also do not
+populate `morty_mc_results.txt`. Detailed archives from selective runs are not supported by
+`--dryrun`; shortcut decisions and skipped configurations cannot be reliably reconstructed from
+those archives.
+
+Each run reseeds the simulator from its seed, starts fresh persistent-solver sessions, and
+removes the previous run's working traces and stored plans (`debug_trace_array.txt`,
+`future_point_*.txt`), so a seed's result does not depend on earlier runs or rejected attempts.
+Windows, snapshots, and video do not change planning inputs. Query order is timing-independent
+for `all`, and for `priority` with `UCD_USE_SHORTCUT: false` or a positive
+`UCD_SHORTCUT_PROBE_POINTS`. `adaptive` selection and the cost-gated legacy shortcut probe
+(`UCD_SHORTCUT_PROBE_POINTS: 0`) use measured query times, so the same seed can then produce
+different results. Identical results also require the same configuration, native and solver
+versions, and no solver timeouts.
+
+Videos include intermediate simulation frames. When the status strip is visible, the frame labeled
+`MC idle - cycle complete` is captured after junction vehicle recycling, at the same cycle boundary
+as the live PDF snapshot. Earlier frames labeled `Stepping simulation` show that cycle in progress.
+
+Regular mode shows the simulation window unless `--headless` is given; there, `--force_head` only
+makes this explicit and keeps the regular, recordable window. With `--live`, it opens the viewer
+as an exception to the headless default:
 
 ```bash
 python3 -m morty.morty --live --force_head
 ```
 
-`--force_head` requires `--live` and cannot be combined with `--headless`. Plain `--live`
-remains fully headless. The viewer shows the road, vehicles, and vehicle IDs, updating once per
-control cycle without a frame-rate delay. Physics stepping is unchanged. Trajectory overlays,
-debug plots, statistics, video, archives, and the extra debug solve remain disabled. The window
-has a status strip: yellow means `MC pipeline running` (full plan or numbered shortcut attempt),
+Vehicles use the parking car image by default. Add `--legacy_car_boxes` (alias
+`--legacy-car-boxes`) to use the original box rendering instead.
+Cars use the same repeating color palette as their planned-position boxes. Vehicle planning
+and crash status colors are not shown in image mode. The choice also applies to recorded video
+and snapshots. The former `--car_images` option has been removed.
+
+Planned positions show both circles and translucent bounding boxes by default.
+Use `--hide_planned_positions` to hide only the circles, or `--hide_planned_boxes`
+(alias `--hide-planned-boxes`) to hide only the boxes. Combine both to hide both overlays.
+The boxes are aligned with each vehicle's model section. Their dimensions come
+from the selected solution's resolved `VEHICLE_LENGTH`
+(meters) and `VEHICLE_WIDTH` (centimeters), not the simulated car image dimensions.
+This applies to windows, videos, and snapshots; hidden overlays remain hidden.
+Use `--planned_position_marker_size 5` (alias `--planned-position-marker-size`)
+to set the circle radius in pixels (positive integer, default: `3`); box sizes
+remain determined by the model.
+
+Use `--vehicle_label_size 24` (alias `--vehicle-label-size`) to set the vehicle ID
+font size in pixels (positive integer, default: `18`).
+
+`--force_head` cannot be combined with `--headless`. Plain `--live` remains fully headless. The
+live viewer shows the road, vehicles, and vehicle IDs, updating once per control cycle without a
+frame-rate delay; regular windows also show intermediate simulation frames. Physics stepping is
+unchanged. In live mode, trajectory overlays, debug plots, statistics, video, archives, and the
+extra debug solve remain disabled. The window has a status strip: yellow means `MC pipeline running` (full plan or numbered shortcut attempt),
 while gray identifies input preparation, road rendering, result processing, and simulation steps.
 The MC label includes the native input/solver/output pipeline, not just nuXmv CPU time.
 The strip also shows `Last cycle MC: ... ms`: the summed wall time of all yellow MC
@@ -37,22 +309,32 @@ background once on the first cycle can take tens of seconds; use plain `--live` 
 without visualization costs. A working graphical display is required (for example, X11
 forwarding when running remotely).
 
+In selective planning (`priority` or `adaptive`), runtime PDFs sum measured MC query
+wall time per configuration and cycle, including failed probes and fallback work.
+Unqueried configurations remain gaps. Cumulative plots use the selected configuration's
+time, not the cycle-wide sum shown in the banner. With `all` selection, plots retain
+the native per-configuration nuXmv runtime measurements.
+
 To save one PDF of the current simulation state per planning/control cycle, independently
-of the viewer, use:
+of the viewer, use `--force_snapshots` in either mode:
 
 ```bash
+python3 -m morty.morty --force_snapshots
+python3 -m morty.morty --headless --force_snapshots
 python3 -m morty.morty --live --force_snapshots
 python3 -m morty.morty --live --force_snapshots --force_head
 ```
 
-`--force_snapshots` requires `--live` and works with `--headless`. Files are saved under
+Files are saved under
 `<generated_path>/snapshots/run_<run_id>_seed_<seed>/cycle_000001.pdf`, numbered from one.
-Each PDF contains a single 1500-by-300-pixel simulation image, not vector artwork. Normal
+Each PDF contains a single 1500-by-700-pixel simulation image, not vector artwork. Normal
 cycles capture the state after stepping; cycles that terminate at the goal or because no
 plan is available capture the final unstepped state instead. Seed-specific folders preserve
-snapshots from runs excluded by the minimum-iteration threshold. No video, plots, statistics,
-or archives are enabled. Without `--force_head`, rendering is offscreen and opens no window;
-with it, the snapshot reuses the already rendered step. This adds one PDF write per cycle
+snapshots from runs excluded by the minimum-iteration threshold. Regular mode keeps its usual
+window, video, plots, statistics, and archive behavior; live mode continues to omit those outputs.
+Headless runs render offscreen and open no window; with `--live --force_head`, the snapshot
+reuses the already rendered step. Live and headless regular runs without video skip intermediate
+frames that nothing would show. This adds one PDF write per cycle
 and the same one-time road-background generation cost as the viewer. Both offscreen
 and visible snapshots include the same `Last cycle MC: ... ms` annotation for the
 captured cycle, including terminal cycles that do not step the simulation.
@@ -94,18 +376,25 @@ including the starting seed. The number of runs is instead controlled by `--num_
 | `UCD_SHORTCUT_PROBE_POINTS` | `3` | `0` (legacy cost-gated probe) |
 | `UCD_PERSISTENT_SOLVER` | `true` | `false` |
 | `UCD_ROUND_INPUTS` | `true` | `false` (truncate observed positions) |
+| `UCD_SHIFT_TO_PLAN_LONG_POS` / `_LAT_POS` / `_VEL` | `0.0` | `0.0` (no shift) |
 
 The three keys before `UCD_ROUND_INPUTS` require `priority` or `adaptive` selection. `UCD_SHORTCUT_BMC_SLACK` bounds a
 shortcut to waypoint `p` (which lies `p + 1` steps ahead) to `p + 1 + slack` BMC steps instead of
 `BMC_CNT`, so a missed shortcut fails in ~one step instead of a full-depth search.
 `UCD_SHORTCUT_PROBE_POINTS` first probes the next waypoints of the current plan (best eligible
 and current plan configuration) before any full replanning. `UCD_PERSISTENT_SOLVER` keeps one
-interactive nuXmv process per configuration (model parsed and encoded once); the per-cycle
+interactive nuXmv process per configuration within a run (model parsed and encoded once); sessions
+are closed before the next seed. The per-cycle
 observations are passed as frozen-variable constraints inside the checked property, see
 [persistent_solver.py](persistent_solver.py). Unsupported model layouts fall back to the
 per-query process. `UCD_ROUND_INPUTS` rounds the observed longitudinal positions to model units
 instead of truncating them; velocities stay truncated (rounding would turn small residual speeds
 of parked cars into 1 and contradict their `v = 0` invariant).
+`UCD_SHIFT_TO_PLAN_*` (each in `[0, 1]`) move the observed longitudinal position, lateral position
+(technical lane) and velocity by that fraction towards the state the last plan expects for the
+current step (MC step 1 of its trace) before snapping to the MC grid (`convertHEToMC`), which makes
+shortcuts succeed more often. No shift is applied when the car is not on the planned section/arc,
+on the first cycle or after recycling.
 
 Keep `UCD_USE_SHORTCUT: true` and the full 16-entry `UCD_CONFIG_PRIOS` list. The failure
 limits stop at the first blind or crashed step; `UCD_MIN_ITERATIONS: 0` retains early
@@ -137,7 +426,7 @@ safety. The denser ten-car priority trial also timed out; this recommendation is
 current five-car setup, not a general guarantee. See the [safety study](morty/MC_SELECTION_EVALUATION.md).
 
 #### Task 7 Measurements (All Configurations)
-Measured on Linux with nuXmv 2.2.0, using `morty/master_templates/task_7_tpl.json` unchanged
+Measured on Linux with nuXmv 2.2.0, using the former standalone task-7 template unchanged
 apart from isolated output/cache paths: ten vehicles, two lanes, sixteen prioritized models,
 BMC bound 30, shortcuts enabled, seed 0. Model generation is excluded from cycle times.
 The experiment baseline was headless, without video or detailed archives; both modes included
@@ -190,7 +479,7 @@ Add `--force_head` for the optional viewer. Selection options are:
 - `adaptive`: the same one-query orchestration with cost/success-ranked configuration lists.
   It can accept a lower-priority configuration without first trying every stricter one.
 
-Both selective policies require `--live`. They change which queries run and their order,
+Both selective policies are available in either mode. They change which queries run and their order,
 not individual solver algorithms, bounds, model parameters, or vehicle dynamics. `priority`
 preserves configuration order within each list, not the legacy shortcut-first cascade across
 all saved waypoints. Neither policy guarantees the largest feasible box across all targets.
@@ -249,13 +538,15 @@ the forward vehicle was about 9.6 cm short of its continuous-position threshold.
 an exact continuous-goal completion claim. Its first planning cycle still took 99.60 s, and
 **the 100 ms target remains unmet**. These finite checks are not a universal safety guarantee.
 
-#### Task 7 Compact Encoding
-The active five-car configuration enables `#TEMPLATE.UCD_TASK7_COMPACT`: integer lane
+#### Compact UCD Encoding
+Tasks 7 and 11 enable `#TEMPLATE.UCD_COMPACT_ENCODING` in their task overlays: integer lane
 coordinates, linear lane-jump constraints, projected acceleration, and conservative
 parked-state specialization, generated directly by the native pipeline. All 16
-bounding-box priorities, shortcuts, and solver bounds are retained. Set the option
-to `false` and restart for the original encoding; it defaults to off in other
-templates. Classical non-UCD generation remains unchanged.
+bounding-box priorities, shortcuts, and solver bounds are retained. Each task
+overlay explicitly sets the option: `true` for tasks 7 and 11, `false` for tasks
+0-4 and 10. It is absent from the central config; the native parameter template
+defaults to `false` when omitted. Set the option to `false` in the selected task
+overlay and restart for the original encoding. Classical non-UCD generation remains unchanged.
 
 After the original 234-query encoding study, 36 production/legacy solves agreed on
 bounded feasibility and six bidirectional witness replays passed. The sum of six

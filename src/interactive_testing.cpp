@@ -535,6 +535,7 @@ std::string vfm::test::doParsingRun(
    std::string generated_dir{ cached_dir.empty() ? full_target_path : getFirstFreeCachedDirPath(cached_dir) };
    std::string generated_file{ generated_dir + "/planner.cpp"};
    std::string existing_path{ retrievePathOfCachedEnvModel(cached_dir, env_model_description) };
+   const bool uses_cached_envmodel{ !existing_path.empty() };
 
    if (existing_path.empty()) {
       StaticHelper::createDirectoriesSafe(generated_dir, false);
@@ -581,6 +582,16 @@ std::string vfm::test::doParsingRun(
       catch (const std::exception& e) {
          Failable::getSingleton()->addWarning("Could not copy from '" + dir_source + "' to '" + dir_target + "'.");
       }
+   }
+
+   if (uses_cached_envmodel && !path_to_template_json.empty()) {
+      const std::filesystem::path json_tpl_path{ path_to_template_json };
+      mc::McWorkflow{}.regenerateScriptAndSpec(
+         StaticHelper::removeLastFileExtension(full_target_path, "/"),
+         envmodel_definition.first,
+         template_dir.string(),
+         json_tpl_path.parent_path().string(),
+         json_tpl_path.filename().string());
    }
 
    return full_target_path;
@@ -1734,6 +1745,35 @@ std::shared_ptr<RoadGraph> vfm::test::paintExampleRoadGraphRoundabout(const bool
 
 // --- EO remaining comments from main.cpp ---
 
+vfm::test::MCVehicleState vfm::test::convertHEToMC(const HEObservation& observed, const std::optional<MCVehicleState>& planned, const HEToMCConversion& conversion)
+{
+   static constexpr float LANE_WIDTH{ 4.0f };
+   const int technical_lanes{ conversion.num_technical_lanes };
+   const float road_width{ conversion.num_lanes * LANE_WIDTH };
+
+   // Technical lane p = (2*T - 1) - 2*T*(y_adj + W/2) / (A*W) with T technical lanes, A lanes, lane width W.
+   const float y_adj{ observed.lat_pos - observed.lat_vel * conversion.head_const };
+   float abs_pos{ observed.long_pos * conversion.dist_scale };
+   float v{ observed.long_vel * conversion.vel_scale };
+   float on_lane{ (2.0f * technical_lanes - 1.0f) - 2.0f * technical_lanes * (y_adj + LANE_WIDTH / 2.0f) / road_width };
+
+   // Shift before snapping: snapped values would hide sub-grid deviations and need rounding twice.
+   if (planned) {
+      const auto shift = [](const float value, const float target, const float fraction) { return (1.0f - fraction) * value + fraction * target; };
+      abs_pos = shift(abs_pos, (float)planned->abs_pos, conversion.long_pos_shift_to_plan);
+      v = shift(v, (float)planned->v, conversion.vel_shift_to_plan);
+      on_lane = shift(on_lane, (float)planned->on_lane, conversion.lat_pos_shift_to_plan);
+   }
+
+   // Truncation biases positions toward zero, so forward cars lag their plan by one unit. Velocities stay
+   // truncated: rounding turns residual speeds of parked cars into 1 and contradicts their INVAR v = 0.
+   const int max_on_lane{ 2 * (technical_lanes - 1) };
+   return {
+      conversion.round_inputs ? static_cast<int>(std::lround(abs_pos)) : static_cast<int>(abs_pos),
+      static_cast<int>(v),
+      (std::max)(0, (std::min)(max_on_lane, (int)std::round(on_lane))) };
+}
+
 void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const float head_const, const int num_lanes, const int num_technical_lanes, const std::string& trace_path)
 {
    std::optional<mc::McWorkflow> local_workflow{};
@@ -1741,14 +1781,23 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
    const std::string OUTPUT_BASE_PATH{ workflow.getGeneratedDir("./morty/", "envmodel_config.tpl.json").string() };
    const std::string ucd_config_prios_str{ workflow.getValueForJSONKeyAsString("UCD_CONFIG_PRIOS", "./morty/", "envmodel_config.tpl.json", "#TEMPLATE") };
    const std::vector<std::string> ucd_config_prios_vec{ StaticHelper::split(ucd_config_prios_str, ";") };
-   const nlohmann::json template_root = workflow.getJSON("./morty/envmodel_config.tpl.json");
+   const nlohmann::json template_root = workflow.getTemplateJSON("./morty/envmodel_config.tpl.json");
    const bool task11{ template_root.contains("#TEMPLATE") && template_root["#TEMPLATE"].contains("UCD_EXP_NUM")
       && template_root["#TEMPLATE"]["UCD_EXP_NUM"] == 11 };
    const bool round_inputs{ template_root.contains("#TEMPLATE") && template_root["#TEMPLATE"].contains("UCD_ROUND_INPUTS")
       && template_root["#TEMPLATE"]["UCD_ROUND_INPUTS"].is_boolean() && template_root["#TEMPLATE"]["UCD_ROUND_INPUTS"].get<bool>() };
-   // Truncation biases positions toward zero, so forward cars lag their plan by one unit. Velocities stay
-   // truncated: rounding turns residual speeds of parked cars into 1 and contradicts their INVAR v = 0.
-   const auto to_model_int = [round_inputs](const float value) { return round_inputs ? static_cast<int>(std::lround(value)) : static_cast<int>(value); };
+   const auto shift_to_plan = [&template_root, &workflow](const std::string& key) {
+      if (!template_root.contains("#TEMPLATE") || !template_root["#TEMPLATE"].contains(key)) return 0.0f;
+      const auto& value{ template_root["#TEMPLATE"][key] };
+      if (!value.is_number() || value.get<float>() < 0.0f || value.get<float>() > 1.0f) {
+         workflow.addFatalError(key + " must be a number between 0 and 1.");
+         return 0.0f;
+      }
+      return value.get<float>();
+   };
+   const float long_pos_shift_to_plan{ shift_to_plan("UCD_SHIFT_TO_PLAN_LONG_POS") };
+   const float lat_pos_shift_to_plan{ shift_to_plan("UCD_SHIFT_TO_PLAN_LAT_POS") };
+   const float vel_shift_to_plan{ shift_to_plan("UCD_SHIFT_TO_PLAN_VEL") };
 
    auto cars = StaticHelper::split(input_str, ";");
    int null_pos{};
@@ -1785,6 +1834,8 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
    static constexpr float LANE_WIDTH = 4.0f;
    const float road_width = num_lanes * LANE_WIDTH;
    const float lat_center = LANE_WIDTH * (num_lanes - 1) / 2.0f; // Lateral center of the road (rotation center).
+   const HEToMCConversion conversion{ dist_scale, vel_scale, head_const, num_lanes, num_technical_lanes, round_inputs,
+      long_pos_shift_to_plan, lat_pos_shift_to_plan, vel_shift_to_plan };
 
    // Load the (static) section/arc geometry from a debug trace, exactly as extractVehPosFromNusmvFile
    // does for the reverse (painting) direction. Any trace of this scenario contains the geometry.
@@ -1792,14 +1843,16 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
    std::vector<SectionGeom> sections{};
    std::vector<std::pair<int, int>> connectors{}; // (from_section_id, to_section_id)
    std::map<int, std::tuple<int, int, int>> planned_seclets{}; // car -> (on_straight_section, traversion_from, traversion_to) at step 1 of the last plan
+   std::map<int, std::pair<std::tuple<int, int, int>, MCVehicleState>> planned_next_states{}; // car -> (seclet, state) the last plan expects now
 
    {
       std::string resolved_trace_path{ (trace_path == "AUTO") ? std::string{} : trace_path };
-      if (resolved_trace_path.empty()) { // Fall back to the first available config's trace.
+      if (resolved_trace_path.empty()) { // Fall back to the first config with a counterexample (the selected one in "all" mode).
          for (const auto& cn : ucd_config_prios_vec) {
             if (cn.empty()) continue;
             const std::string p{ OUTPUT_BASE_PATH + cn + "/debug_trace_array.txt" };
-            if (std::filesystem::exists(p)) { resolved_trace_path = p; break; }
+            if (std::filesystem::exists(p) && !StaticHelper::extractMCTracesFromNusmvFile(
+               p, StaticHelper::TraceExtractionMode::quick_only_detect_if_empty).empty()) { resolved_trace_path = p; break; }
          }
       }
 
@@ -1808,15 +1861,25 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
          if (!traces.empty() && !traces[0].empty()) {
             MCTrace trace{ traces[0] };
             trace.setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid); // Quiet; we use errors as "not present".
+            static constexpr int NEXT_MC_STEP{ 2 }; // Dummy state trap: trace index 2k is MC step k (see postprocessTrace).
 
             for (int c = 0; c < (int)cars.size(); ++c) {
                const std::string prefix{ "env.veh___6" + std::to_string(c) + "9___." };
                trace.resetAllErrors();
-               const auto sec_str = trace.getLastValueOfVariableAtStep(prefix + "on_straight_section", 1);
-               const auto from_str = trace.getLastValueOfVariableAtStep(prefix + "traversion_from", 1);
-               const auto to_str = trace.getLastValueOfVariableAtStep(prefix + "traversion_to", 1);
+               const auto sec_str = trace.getLastValueOfVariableAtStep(prefix + "on_straight_section", NEXT_MC_STEP);
+               const auto from_str = trace.getLastValueOfVariableAtStep(prefix + "traversion_from", NEXT_MC_STEP);
+               const auto to_str = trace.getLastValueOfVariableAtStep(prefix + "traversion_to", NEXT_MC_STEP);
                if (!trace.hasErrorOccurred()) {
                   planned_seclets[c] = { (int)std::stof(sec_str), (int)std::stof(from_str), (int)std::stof(to_str) };
+               }
+
+               if (trace.size() > NEXT_MC_STEP) {
+                  const std::string var{ "veh___6" + std::to_string(c) + "9___." };
+                  const auto next = [&trace, &var](const std::string& name) { return (int)std::stof(trace.getLastValueOfVariableAtStep(var + name, NEXT_MC_STEP)); };
+                  trace.resetAllErrors();
+                  const std::tuple<int, int, int> seclet{ next("on_straight_section"), next("traversion_from"), next("traversion_to") };
+                  const MCVehicleState state{ next("abs_pos"), next("v"), next("on_lane") };
+                  if (!trace.hasErrorOccurred()) planned_next_states[c] = { seclet, state };
                }
             }
 
@@ -2071,9 +2134,17 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
          }
       }
 
-      const int abs_pos{ to_model_int(best_long_pos * dist_scale) };
+      std::optional<MCVehicleState> planned{};
+      const auto planned_next{ planned_next_states.find(i) };
+      if (planned_next != planned_next_states.end() // abs_pos is seclet-relative, so only compare on the same seclet.
+         && planned_next->second.first == std::make_tuple(best_on_section, best_from, best_to)) {
+         planned = planned_next->second.second;
+      }
+      const MCVehicleState mc_state{ convertHEToMC({ best_long_pos, best_long_vel, best_lat, best_lat_vel }, planned, conversion) };
+
+      const int abs_pos{ mc_state.abs_pos };
       main_file_additions += "INIT env.veh___6" + std::to_string(i) + "9___.abs_pos = " + std::to_string(abs_pos) + ";\n";
-      main_file_additions += "INIT env.veh___6" + std::to_string(i) + "9___.v = " + std::to_string((int)(best_long_vel * vel_scale)) + ";\n";
+      main_file_additions += "INIT env.veh___6" + std::to_string(i) + "9___.v = " + std::to_string(mc_state.v) + ";\n";
 
       if (found_seclet) { // Place the car onto the resolved section/arc.
          main_file_additions += "INIT env.veh___6" + std::to_string(i) + "9___.on_straight_section = " + std::to_string(best_on_section) + ";\n";
@@ -2087,15 +2158,7 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
 
       if (i == 0) null_pos = abs_pos;
 
-      // Map the (section-local) lateral position to MC on_lane using technical lanes.
-      // on_lane formula: p = (2*T - 1) - 2*T*(y_adj + W/2) / (A*W)
-      // where T = num_technical_lanes, A = num_lanes, W = LANE_WIDTH.
-      const float heading_factor{ best_lat_vel * head_const };
-      const float y_adj = best_lat - heading_factor;
-      const float continuous_on_lane = (2.0f * num_technical_lanes - 1.0f)
-         - 2.0f * num_technical_lanes * (y_adj + LANE_WIDTH / 2.0f) / road_width;
-      const int max_on_lane = 2 * (num_technical_lanes - 1);
-      int on_lane = (std::max)(0, (std::min)(max_on_lane, (int)std::round(continuous_on_lane)));
+      const int on_lane{ mc_state.on_lane };
 
       std::set<int> lanes{};
       if (on_lane % 2 == 0) {
@@ -2126,9 +2189,28 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
 
    const std::string INIT_CONSTRAINTS_BEGIN{ "-- INIT CONSTRAINTS" };
    const std::string INIT_CONSTRAINTS_END{ "-- EO INIT CONSTRAINTS" };
+   const std::string ADDONS_BEGIN{ "--ADDONS" };
+   const std::string ADDONS_END{ "--EO-ADDONS" };
+   std::optional<mc::McWorkflow> addon_workflow{};
 
    for (const auto& config_name : ucd_config_prios_vec) {
       std::string main_smv{ StaticHelper::readFile(OUTPUT_BASE_PATH + config_name + "/main.smv") };
+      // Python inserts addons after model generation; expand them here using this configuration's values.
+      const auto addons_begin{ main_smv.find(ADDONS_BEGIN) };
+      const auto addons_end{ main_smv.find(ADDONS_END, addons_begin) };
+      if (addons_begin != std::string::npos && addons_end != std::string::npos) {
+         const auto addons_offset{ addons_begin + ADDONS_BEGIN.size() };
+         const std::string addons{ main_smv.substr(addons_offset, addons_end - addons_offset) };
+         if (addons.find(macro::INSCR_BEG_TAG) != std::string::npos) {
+            if (!addon_workflow) addon_workflow.emplace();
+            else addon_workflow->resetParserAndData();
+            if (!addon_workflow->putJSONIntoDataPack("./morty/", "envmodel_config.tpl.json")
+               || !addon_workflow->putJSONIntoDataPack("./morty/", "envmodel_config.tpl.json", config_name)) return;
+            addon_workflow->data_->addStringToDataPack(workflow.getEnvmodelDir("./morty/", "envmodel_config.tpl.json").string(), macro::MY_PATH_VARNAME);
+            const std::string expanded{ macro::Script::processScript(addons, macro::Script::DataPreparation::both, false, addon_workflow->data_, addon_workflow->parser_) };
+            main_smv.replace(addons_offset, addons_end - addons_offset, expanded);
+         }
+      }
       const std::string compact_begin{ "-- TASK7 INPUT CONSTANTS" };
       const std::string compact_end{ "-- EO TASK7 INPUT CONSTANTS" };
       const auto compact_offset{ main_smv.find(compact_begin) };
@@ -2282,12 +2364,21 @@ std::string vfm::test::prepareOutputForMortyUCD(
 
       // Store future trajectories
       if (store_future_points && !trace.empty()) {
+         // abs_pos is relative to the current section or connector, so with several sections a waypoint is only unambiguous with that seclet.
+         const auto configs = workflow.getJSON("./morty//envmodel_config.json");
+         const bool store_seclets{ configs.contains(config_name) && configs[config_name].contains("SECTIONS")
+            && configs[config_name]["SECTIONS"].is_number() && configs[config_name]["SECTIONS"].get<int>() > 1 };
          std::set<std::string> variables_fut{};
          for (int i = 0; i < num_cars; i++) { // Add all the other variables_fut needed for traj. points.
             // variables_fut.insert("veh___6" + std::to_string(i) + "9___.a");
             variables_fut.insert("veh___6" + std::to_string(i) + "9___.abs_pos");
             variables_fut.insert("veh___6" + std::to_string(i) + "9___.v");
             variables_fut.insert("veh___6" + std::to_string(i) + "9___.on_normalized_lane");
+            if (store_seclets) {
+               variables_fut.insert("veh___6" + std::to_string(i) + "9___.on_straight_section");
+               variables_fut.insert("veh___6" + std::to_string(i) + "9___.traversion_from");
+               variables_fut.insert("veh___6" + std::to_string(i) + "9___.traversion_to");
+            }
          }
 
          std::string last_point{ oneSingleBlop(trace, variables_fut, trace.size() - 1) };
@@ -2424,4 +2515,65 @@ VFM_API char* expandScript(const char* input, char* result, size_t resultMaxLeng
    std::string res{ macro::Script::processScript(input) };
    snprintf(result, resultMaxLength, "%s", res.c_str());
    return result;
+}
+
+extern "C" VFM_API int expandScriptChecked(const char* input, char* result, size_t resultMaxLength)
+{
+   if (!input || !result || resultMaxLength == 0) return 1;
+#ifdef CUT_OUT_ALL_DEBUG_OUTPUT_FOR_RELEASE
+   snprintf(result, resultMaxLength, "Checked VFM evaluation requires Failable diagnostics");
+   return 1;
+#else
+   static std::mutex parser_mutex;
+   static std::shared_ptr<vfm::FormulaParser> parser;
+   static size_t parser_uses{ 0 };
+   const std::lock_guard<std::mutex> lock{ parser_mutex };
+   try {
+      if (!parser || parser_uses >= 64) {
+         parser = std::make_shared<vfm::FormulaParser>();
+         parser->addDefaultDynamicTerms();
+         parser->setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid);
+         parser_uses = 0;
+      }
+      parser->resetAllErrors();
+      const auto definitions_version = parser->getDefinitionsVersion();
+      ++parser_uses;
+      auto data = std::make_shared<vfm::DataPack>();
+      data->setErrorOnUndeclaredReads(true);
+      auto diagnostics = std::make_shared<vfm::Failable>("MortySuccessCondition");
+      data->setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid);
+      diagnostics->setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid);
+      const auto singleton = vfm::Failable::getSingleton();
+      const int errors_before = singleton->hasErrorOccurred(vfm::ErrorLevelEnum::error, false);
+      auto script = std::make_shared<vfm::macro::Script>(data, parser);
+      script->setOutputLevels(vfm::ErrorLevelEnum::invalid, vfm::ErrorLevelEnum::invalid);
+      const std::string expanded = macro::Script::processScript(input, macro::Script::DataPreparation::none,
+         false, data, parser, diagnostics, macro::Script::SpecialOption::none, script);
+      const bool failed = parser->hasErrorOccurred(vfm::ErrorLevelEnum::error)
+         || data->hasErrorOccurred(vfm::ErrorLevelEnum::error)
+         || diagnostics->hasErrorOccurred(vfm::ErrorLevelEnum::error)
+         || singleton->hasErrorOccurred(vfm::ErrorLevelEnum::error, false) > errors_before;
+      std::string output = failed ? "VFM script evaluation failed" : expanded;
+      if (failed) {
+         for (const auto& source : { parser->getErrors(), data->getErrors(), diagnostics->getErrors() }) {
+            const auto errors = source.find(vfm::ErrorLevelEnum::error);
+            if (errors != source.end() && !errors->second.empty()) {
+               output = errors->second.front().second;
+               break;
+            }
+         }
+      }
+      const int written = snprintf(result, resultMaxLength, "%s", output.c_str());
+      if (failed || parser->getDefinitionsVersion() != definitions_version) parser.reset();
+      return failed || written < 0 || static_cast<size_t>(written) >= resultMaxLength ? 1 : 0;
+   } catch (const std::exception& error) {
+      parser.reset();
+      snprintf(result, resultMaxLength, "VFM script evaluation failed: %s", error.what());
+      return 1;
+   } catch (...) {
+      parser.reset();
+      snprintf(result, resultMaxLength, "VFM script evaluation failed with an unknown exception");
+      return 1;
+   }
+#endif
 }

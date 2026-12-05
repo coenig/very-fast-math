@@ -18,7 +18,46 @@ def _stop_recording(env):
         env.stop_recording()
     else:
         env.close_video_recorder()
+
+
+def _update_recorded_cycle_frame(env):
+    if not getattr(env, 'recording', False):
+        return
+    frames = getattr(env, 'recorded_frames', None)
+    if not isinstance(frames, list):
+        frames = getattr(getattr(env, 'video_recorder', None), 'recorded_frames', None)
+    if not isinstance(frames, list) or not frames:
+        return
+    frame = env.env.render()
+    if isinstance(frame, list):
+        frame = frame[-1] if frame else None
+    if frame is not None:
+        frames[-1] = frame
+
+
+_active_recording = None  # (RecordVideo env, video folder, video name prefix) of the current run.
+
+
+def _save_interrupted_recording():
+    global _active_recording
+    if _active_recording is None:
+        return
+    env, folder, prefix = _active_recording
+    _active_recording = None
+    if not getattr(env, 'recording', False):
+        return
+    print("Run interrupted; saving the video recorded so far...", flush=True)
+    try:
+        _stop_recording(env)
+        for video_file in glob.glob(f"{folder}/{prefix}[-.]*"):
+            name = os.path.basename(video_file).replace(prefix, f"{prefix}_interrupted", 1)
+            os.rename(video_file, os.path.join(folder, name))
+        print(f"Saved {folder}/{prefix}_interrupted*", flush=True)
+    except Exception as error:
+        print(f"Could not save the interrupted video: {error}", flush=True)
+
 import os
+import sys
 import shutil
 import argparse
 import numpy as np
@@ -29,14 +68,18 @@ import glob
 from time import perf_counter
 from .morty_helper import (
     ensure_empty_file, min_max_curr, dpoint_following_angle,
-    maxDifferenceArray, inverseSortingArray, _latest_nuxmv_runtime_seconds,
-    _hash_file, _snapshot_configs, _save_configs_to_archive, archive, morty_script_context,
-    VizState, install_vehicle_graphics_patches, install_world_surface_patches,
-    RunScheduler, MCConfigSelector, load_run_settings, snapshot_mc_results_offsets, run_reached_threshold, discard_run,
-    randomize_until_collision_free, shortcut_bmc_bound,
+    _latest_nuxmv_runtime_seconds,
+    _hash_file, _snapshot_configs, _save_configs_to_archive, _save_source_configs_to_archive,
+    _save_merged_config_to_archive, archive, morty_script_context,
+    VizState, PLANNED_POSITION_COLORS, install_vehicle_graphics_patches, install_world_surface_patches,
+    RunScheduler, MCConfigSelector, load_morty_config, load_run_settings, load_visualization_settings,
+    snapshot_mc_results_offsets, run_reached_threshold, discard_run,
+    clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound, shortcut_spec, evaluate_success_condition,
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
-    recycle_junction_vehicles,
+    future_point_world_coords, last_matching_future_point,
+    junction_recycling_due, place_junction_wave, recycle_junction_vehicles, reset_world_surface_camera,
+    install_window_close_handler, install_x11_io_error_hook,
 )
 from .persistent_solver import PersistentSolverPool
 import platform
@@ -55,9 +98,15 @@ parser.add_argument('--show_prio_numbers', action='store_true',
 parser.add_argument('--hide_pure_pursuit', action='store_true',
                     help='Hide live pure-pursuit target dot and line for each vehicle. Default: False')
 parser.add_argument('--hide_planned_positions', action='store_true',
-                    help='Hide live planned positions for each vehicle. Default: False')
-parser.add_argument('--fit_roads', action='store_true',
-                    help='Zoom out to fit the full background.png extent in the HE visualization. Default: False')
+                    help='Hide planned-position circles for each vehicle. Default: False')
+parser.add_argument('--hide_planned_boxes', '--hide-planned-boxes', action='store_true',
+                    help='Hide model-sized planned-position boxes for each vehicle. Default: False')
+parser.add_argument('--vehicle_label_size', '--vehicle-label-size', type=int, default=18,
+                    help='Vehicle ID font size in pixels (positive integer). Default: 18')
+parser.add_argument('--planned_position_marker_size', '--planned-position-marker-size', type=int, default=3,
+                    help='Planned-position marker radius in pixels (positive integer). Default: 3')
+parser.add_argument('--legacy_car_boxes', '--legacy-car-boxes', dest='car_images', action='store_false',
+                    help='Render legacy vehicle boxes instead of the default car images. Default: False')
 parser.add_argument('--detailed_archive', action='store_true',
                     help='Stores detailed archive of the run in a subfolder. Default: False')
 parser.add_argument('--force', action='store_true',
@@ -71,35 +120,40 @@ parser.add_argument('--headless', action='store_true',
 parser.add_argument('--live', action='store_true',
                     help='Driving-only mode: no visualization, debug artifacts, or experiment statistics.')
 parser.add_argument('--force_head', action='store_true',
-                    help='Show the simulation window with --live, keeping debugging and statistics disabled.')
+                    help='Show the simulation window, also with --live (debugging and statistics stay disabled). '
+                         'Regular mode shows it unless --headless.')
 parser.add_argument('--force_snapshots', action='store_true',
-                    help='Save one simulation-state PDF per cycle with --live, with or without a window.')
+                    help='Save one simulation-state PDF per cycle, with or without a window.')
 parser.add_argument('--num_runs', '-n', type=int, default=100,
                     help='Number of runs to retain. Default: 100')
 args = parser.parse_args()
 
 if args.num_runs < 0:
     parser.error('--num_runs must be a nonnegative integer')
-
+if args.vehicle_label_size <= 0:
+    parser.error('--vehicle_label_size must be a positive integer')
+if args.planned_position_marker_size <= 0:
+    parser.error('--planned_position_marker_size must be a positive integer')
 try:
-    with open('morty/envmodel_config.tpl.json') as config_file:
-        d = json.load(config_file)
+    config_sources = {} if args.detailed_archive else None
+    d = load_morty_config(source_files=config_sources)
+    archive_config = d if args.detailed_archive else None
+    success_condition = d['#TEMPLATE'].get('UCD_SUCCESS_CONDITION')
     vars(args).update(load_run_settings(d['#TEMPLATE']))
+    vars(args).update(load_visualization_settings(d['#TEMPLATE']))
 except (OSError, ValueError, KeyError, TypeError) as error:
     parser.error(f'Invalid morty/envmodel_config.tpl.json: {error}')
 
-if args.force_head and not args.live:
-    parser.error('--force_head requires --live')
 if args.force_head and args.headless:
     parser.error('--force_head cannot be combined with --headless')
-if args.force_snapshots and not args.live:
-    parser.error('--force_snapshots requires --live')
-if args.mc_selection != 'all' and not args.live:
-    parser.error(f'UCD_MC_SELECTION={args.mc_selection} requires --live. Use "all" to achieve the equivalent behavior in regular mode.')
+if args.dryrun and args.mc_selection != 'all':
+    parser.error('--dryrun does not support replaying selective-planning archives')
 if args.mc_selection == 'all' and (args.shortcut_bmc_slack is not None or args.shortcut_probe_points
                                    or args.persistent_solver):
     parser.error('UCD_SHORTCUT_BMC_SLACK, UCD_SHORTCUT_PROBE_POINTS and UCD_PERSISTENT_SOLVER '
                  'require UCD_MC_SELECTION priority or adaptive')
+if (args.live or (args.mc_selection != 'all' and not args.dryrun)) and platform.system() == 'Linux' and shutil.which('timeout') is None:
+    parser.error('Live and selective planning require the coreutils timeout command on Linux')
 
 persistent_pool = None
 if args.persistent_solver:
@@ -110,12 +164,13 @@ if args.persistent_solver:
 if args.live:
     if args.dryrun or args.record_video or args.detailed_archive:
         parser.error('--live cannot be combined with --dryrun, --record_video, or --detailed_archive')
-    if platform.system() == 'Linux' and shutil.which('timeout') is None:
-        parser.error('--live requires the coreutils timeout command on Linux')
     args.headless = not args.force_head
     args.hide_trajectories = True
     args.hide_pure_pursuit = True
     args.hide_planned_positions = True
+    args.hide_planned_boxes = True
+else:
+    args.force_head = False  # Regular mode already has a recordable window unless --headless.
 
 if not args.live:
     import matplotlib
@@ -141,6 +196,16 @@ if args.press:
 viz_state = VizState()
 if not args.live or args.force_head or args.force_snapshots:
     install_vehicle_graphics_patches(args, viz_state)
+if not args.headless:
+    install_window_close_handler()
+if args.record_video:
+    import atexit
+    import signal
+    atexit.register(_save_interrupted_recording)
+    install_x11_io_error_hook(_save_interrupted_recording)
+    for _signal_name in ('SIGTERM', 'SIGHUP'):
+        if hasattr(signal, _signal_name):
+            signal.signal(getattr(signal, _signal_name), lambda signum, frame: sys.exit(128 + signum))
 
 def show_sim_status(text, mc_running=False):
     if not args.headless:
@@ -149,8 +214,8 @@ def show_sim_status(text, mc_running=False):
 
 def run_planning_script(script, result, description, config_name=None):
     if config_name is not None:
-        if not args.live or args.dryrun:
-            raise ValueError('Selective model checking requires a live run')
+        if args.dryrun:
+            raise ValueError('Selective model checking is unavailable during replay')
         if (config_name not in ucd_config_prios_str or script.count('.runMCJobs[16]') != 1
             or '.prepareInputForMortyUCD' in script):
             raise ValueError('Invalid selective model-checking request')
@@ -161,8 +226,8 @@ def run_planning_script(script, result, description, config_name=None):
     phase = "Replaying trace" if args.dryrun else "MC pipeline running"
     show_sim_status(f"{cycle} | {phase} ({description})", mc_running=not args.dryrun)
     try:
-        with viz_state.measure_mc_query(enabled=not args.dryrun):
-            with morty_script_context(live=args.live) as morty_lib:
+        with viz_state.measure_mc_query(enabled=not args.dryrun, config_name=config_name):
+            with morty_script_context(live=args.live or config_name is not None) as morty_lib:
                 output = morty_lib.expandScript(script.encode('utf-8'), result, sizeof(result))
     except BaseException:
         show_sim_status(f"{cycle} | Planning interrupted or failed")
@@ -174,7 +239,7 @@ def run_planning_script(script, result, description, config_name=None):
 def write_bmc_bound(config_name, bound):
     path = Path(generated_path_prefix + config_name + '/script.cmd')
     text = path.read_text()
-    updated = re.sub(r'(msat_check_invar_bmc[^\n]*-k )\d+', lambda match: match.group(1) + str(bound), text)
+    updated = re.sub(r'(msat_check_(?:invar|ltlspec)_bmc[^\n]*-k )\d+', lambda match: match.group(1) + str(bound), text)
     if updated != text:
         path.write_text(updated)
 
@@ -184,7 +249,7 @@ def run_persistent_query(solver_script, output_script, result, description, conf
     bmc_command = next((line.strip() for line in Path(package + '/script.cmd').read_text().splitlines()
                         if 'msat_check_invar_bmc' in line), None)
     show_sim_status(f"Cycle {global_counter + 1} | MC pipeline running ({description})", mc_running=True)
-    with viz_state.measure_mc_query():
+    with viz_state.measure_mc_query(config_name=config_name):
         for name in ucd_config_prios_str:
             Path(generated_path_prefix + name + '/debug_trace_array.txt').write_text('')
         try:
@@ -210,7 +275,7 @@ def run_adaptive_planning(input_script, solver_script, future_points, empty_cex,
     for config_index, point_index in config_selector.queries(len(future_points), priority_floor, plan_priority):
         config_name = ucd_config_prios_str[config_index]
         shortcut = point_index is not None
-        target = "INVARSPEC !(TRUE " + future_points[point_index] + ");" if shortcut else spec_res
+        target = shortcut_spec(spec_res[config_name], future_points[point_index]) if shortcut else spec_res[config_name]
         write_spec_to_main_smv(config_name, target)
         if args.shortcut_bmc_slack is not None:
             write_bmc_bound(config_name, shortcut_bmc_bound(point_index, args.shortcut_bmc_slack, bmc_cnt)
@@ -236,6 +301,9 @@ import numpy as np
 
 
 # Load parameters from JSON.
+if (not isinstance(success_condition, str) or not success_condition.strip()
+    or success_condition.strip() == 'MORTY_PLACEHOLDER_SUCCESS_CONDITION'):
+    parser.error('Set UCD_SUCCESS_CONDITION to a VFM expression in the task or central template')
 ucd_config_prios_str = [s for s in d["#TEMPLATE"]["UCD_CONFIG_PRIOS"].split(';') if s] # only non-empty strings
 generated_path_prefix = d["#TEMPLATE"]["_GENERATED_PATH"]
 
@@ -285,6 +353,14 @@ script_envmodels = r"""
 """
 with morty_script_context(live=args.live) as morty_lib:
     dummy_result = morty_lib.expandScript(script_envmodels.encode('utf-8'), dummy_result, sizeof(dummy_result)).decode()
+if args.detailed_archive:
+    try:
+        generated_sources = {}
+        load_morty_config(source_files=generated_sources)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        parser.error(f'Invalid morty/envmodel_config.tpl.json after model generation: {error}')
+    if generated_sources != config_sources:
+        parser.error('Task configuration files changed during model generation; rerun to archive consistent sources')
 # EO Create EnvModels.
     
 with open('morty/envmodel_config.json') as f:
@@ -306,8 +382,10 @@ with open('morty/envmodel_config.json') as f:
     # distance_formula_pp = d[ucd_config_prios_str[0]]["UCD_FORMULA_PP_DISTANCE"]             # HERE we DO make a difference, see below!
     vel_scale = dist_scale / time_scale  # velocity = distance / time
     section_frames = fixed_section_frames(d[ucd_config_prios_str[0]])
+    section_lengths = fixed_section_lengths(d[ucd_config_prios_str[0]])
     if exp_num == 11:
-        section_lengths = fixed_section_lengths(d[ucd_config_prios_str[0]])
+        # MC braking capability in m/s^2 (MC accel is in MC velocity units per MC step).
+        recycle_brake_decel = -d[ucd_config_prios_str[0]]["MINACCELNONEGO"] / vel_scale * time_scale
 
     if backward_driving_car_ids_str.endswith(')@'):
         backward_driving_car_ids_str = backward_driving_car_ids_str[:-2]
@@ -324,84 +402,12 @@ with open('morty/envmodel_config.json') as f:
 # only on MC side as backward-driving, forward-facing. This has to be modeled on the interface.
 
 
-
-SPECS = []      # Predefined specs as checked in the experiments. (Collision-freedom is implicit.)
-SUCC_CONDS = [] # Conditions determining success of the specs.
-
-SPECS.append("INVARSPEC !(@{ env.veh___6[i]9___.v = 0 }@.for[[i], 0, %r, 1, & ]);" % (nonegos - 1)) # 0: All cars stopped.
-
-TARGET_VEL = 50 # Target velocity in real-world m/s.
-MC_TARGET_VEL = int(TARGET_VEL * vel_scale) # Scaled to MC-space.
-SPECS.append("INVARSPEC !(@{ env.veh___6[i]9___.v = %r }@.for[[i], 0, %r, 1, & ]);" % (MC_TARGET_VEL, nonegos - 1)) # 1: All cars at target velocity.
-
-SPECS.append("INVARSPEC !(@{ env.veh___609___.on_lane_max = env.veh___6[i]9___.on_lane_max}@.for[[i], 1, %r, 1, & ]);" % (nonegos - 1)) # 2: All cars at max one lane width apart in lateral direction.
-
-TARGET_DIST = 20 # Target distance in real-world meters.
-TARGET_VEL_LOW = 10 # Target velocity lower bound in real-world m/s.
-TARGET_VEL_HIGH = 20 # Target velocity upper bound in real-world m/s.
-MC_TARGET_DIST = int(TARGET_DIST * dist_scale) # Scaled to MC-space.
-MC_TARGET_VEL_LOW = int(TARGET_VEL_LOW * vel_scale) # Scaled to MC-space.
-MC_TARGET_VEL_HIGH = int(TARGET_VEL_HIGH * vel_scale) # Scaled to MC-space.
-SPECS.append(f"""INVARSPEC !(env.veh___609___.abs_pos >= env.veh___619___.abs_pos - {MC_TARGET_DIST}
- & env.veh___619___.abs_pos >= env.veh___629___.abs_pos - {MC_TARGET_DIST}
- & env.veh___629___.abs_pos >= env.veh___639___.abs_pos - {MC_TARGET_DIST}
- & env.veh___639___.abs_pos >= env.veh___649___.abs_pos - {MC_TARGET_DIST}
- & env.veh___609___.abs_pos <= env.veh___619___.abs_pos
- & env.veh___619___.abs_pos <= env.veh___629___.abs_pos
- & env.veh___629___.abs_pos <= env.veh___639___.abs_pos
- & env.veh___639___.abs_pos <= env.veh___649___.abs_pos
- & env.veh___609___.v <= {MC_TARGET_VEL_LOW}
- & env.veh___619___.v <= {MC_TARGET_VEL_LOW}
- & env.veh___629___.v <= {MC_TARGET_VEL_LOW}
- & env.veh___639___.v <= {MC_TARGET_VEL_LOW}
- & env.veh___649___.v >= {MC_TARGET_VEL_HIGH}
-);
-""") # 3: All cars longitudinally close to each other, one drives faster.
-
-SPECS.append(("INVARSPEC !(env.veh___609___.abs_pos - env.veh___6%r9___.abs_pos < %r " % (nonegos - 1, int(50 * dist_scale))) 
-             + ("@{& env.veh___6@{[i] - 1}@.eval[0]9___.abs_pos > env.veh___6[i]9___.abs_pos}@*.for[[i], 1, %r]);" % (nonegos - 1))) 
-            # 4: Reversed order of cars, i.e. the first car is the one with the highest abs_pos.
-
-SPECS.append(r"""INVARSPEC TRUE;""") # 5: Benchmark 1.
-SPECS.append(r"""INVARSPEC FALSE;""") # 6: Benchmark 2.
-
-SPECS.append(f"INVARSPEC !(env.veh___609___.abs_pos >= env.veh___6{nonegos - 1}9___.abs_pos & env.veh___619___.abs_pos <= env.veh___629___.abs_pos);") # 7
-
-SPECS.append(r"""INVARSPEC !(env.veh___609___.lane_b0 & !env.veh___609___.lane_b1);""") # 8: Car 609 reaches leftmost lane (b0)
-
-DIST_EXP_9 = 475;
-DIST_EXP_9_MC = int(DIST_EXP_9 * dist_scale)
-SPECS.append(f"""INVARSPEC !(@{{env.veh___6@{{[i]}}@.eval[0]9___.abs_pos > {DIST_EXP_9_MC}}}@*.for[[i], 0, {nonegos - 1}, 1, &]);""") 
-# 9: Only reach some distance.
-
-DIST_EXP_10 = 40;
-DIST_EXP_10_MC = int(DIST_EXP_10 * dist_scale)
-SPECS.append(f"""INVARSPEC !(@{{env.veh___6@{{[i]}}@.eval[0]9___.is_on_sec_1 = 1 & env.veh___6@{{[i]}}@.eval[0]9___.abs_pos > {DIST_EXP_10_MC}}}@*.for[[i], 0, {nonegos - 1}, 1, &]);""")
-# 10 Reach next section
-
-# 11: Junction (sections 0 -> 1 west to east, 2 -> 3 north to south): all cars have crossed. Even car IDs start west, odd ones north.
-SPECS.append("INVARSPEC !(" + " & ".join(f"env.veh___6{i}9___.is_on_sec_{1 + 2 * (i % 2)} = 1 & env.veh___6{i}9___.abs_pos > 5" for i in range(nonegos)) + ");")
-
-SUCC_CONDS.append(lambda: all(x < 1 for x in egos_v))
-SUCC_CONDS.append(lambda: all(abs(x - TARGET_VEL) < 1 for x in egos_v))
-SUCC_CONDS.append(lambda: maxDifferenceArray(egos_y[:-1]) < 4)
-SUCC_CONDS.append(lambda: egos_x[0] >= egos_x[1] - TARGET_DIST and egos_x[1] >= egos_x[2] - TARGET_DIST and egos_x[2] >= egos_x[3] - TARGET_DIST and egos_x[3] >= egos_x[4] - TARGET_DIST
-                  and egos_v[0] <= TARGET_VEL_LOW and egos_v[1] <= TARGET_VEL_LOW and egos_v[2] <= TARGET_VEL_LOW and egos_v[3] <= TARGET_VEL_LOW and egos_v[4] >= TARGET_VEL_HIGH)
-SUCC_CONDS.append(lambda: inverseSortingArray(egos_x))
-SUCC_CONDS.append(lambda: True)
-SUCC_CONDS.append(lambda: True)
-SUCC_CONDS.append(lambda: egos_x[0] >= egos_x[nonegos - 1] and egos_x[1] <= egos_x[2]) # 7
-SUCC_CONDS.append(lambda: False) # 8
-SUCC_CONDS.append(lambda: all(x > DIST_EXP_9 for x in egos_x)) # 9
-SUCC_CONDS.append(lambda: False) # 10
-SUCC_CONDS.append(lambda: False) # 11 - no success condition for now as we use it as infinite scenario.
-
-addons = [''] * len(SPECS) # Add to main.smv depending on the experiment.
+addons = [''] * 12 # Add to main.smv depending on the experiment.
 ADDONS_CORE_DENOTER = "UCD addons"
 ADDONS_BEGIN_DENOTER = "-- " + ADDONS_CORE_DENOTER + " --\n"
 ADDONS_END_DENOTER = "-- EO " + ADDONS_CORE_DENOTER + " --\n"
 
-for i in range(0, len(SPECS)):
+for i in range(0, len(addons)):
     addons[i] += ADDONS_BEGIN_DENOTER
     addons[i] += f"-- UCD experiment{i} --\n"
 
@@ -458,10 +464,11 @@ for i in range(0, nonegos):
 # 11
 for i in range(0, nonegos): # No turning in the junction (for now).
     addons[11] += f"INVAR env.veh___6{i}9___.is_traversing_from_sec_0_to_sec_3 = 0 & env.veh___6{i}9___.is_traversing_from_sec_2_to_sec_1 = 0;\n"
+    addons[11] += f"INVAR env.veh___6{i}9___.v >= @{{UCD_JUNCTION_MIN_SPEED}}@.eval[0];\n"
 
 
 
-for i in range(0, len(SPECS)):
+for i in range(0, len(addons)):
     addons[i] += ADDONS_END_DENOTER
 
 
@@ -505,18 +512,24 @@ all_selected_runtime_histories = {}
 def collapse_empty_lines(text): # Replace n > 1 empty lines with exactly one empty line.
     return re.sub(r'\n\s*\n+', '\n\n', text)
 
+def read_spec_from_main_smv(ucd_config_str):
+    path = Path(generated_path_prefix + ucd_config_str + '/main.smv')
+    match = re.search(r'(?m)^[ \t]*(?:INVARSPEC|LTLSPEC)\b[^;]*;', path.read_text())
+    if match is None:
+        raise ValueError(f'No complete INVARSPEC or LTLSPEC found in {path}')
+    spec = match.group().strip()
+    if 'MORTY_PLACEHOLDER_SPEC' in spec:
+        raise ValueError(f'No task goal configured in {path}; set SPEC in the task or central template')
+    return spec
+
 def write_spec_to_main_smv(ucd_config_str, spec_str):
     with open(generated_path_prefix + ucd_config_str + "/main.smv", "r+") as f:
         content = f.read()
 
-        invarspec_idx = content.find("INVARSPEC") # Cut out SPEC and replace with new one.
-        if invarspec_idx == -1:
-            print(f"Error: no INVARSPEC found in {generated_path_prefix + ucd_config_str + '/main.smv'}. Failing fast...")
-            exit(1)
-        else:
-            semicolon_idx = content.find(";", invarspec_idx)
-            if semicolon_idx != -1:
-                content = content[:invarspec_idx] + spec_str + content[semicolon_idx + 1:]
+        match = re.search(r'(?m)^[ \t]*(?:INVARSPEC|LTLSPEC)\b[^;]*;', content)
+        if match is None:
+            raise ValueError(f"No complete INVARSPEC or LTLSPEC found in {generated_path_prefix + ucd_config_str + '/main.smv'}")
+        content = content[:match.start()] + spec_str + content[match.end():]
 
         f.seek(0)
         f.write(collapse_empty_lines(content))
@@ -537,9 +550,7 @@ def write_addons_to_main_smv(ucd_config_str, addons_str):
         f.write(collapse_empty_lines(content))
         f.truncate()
 
-specification = create_string_buffer(2000)
-with morty_script_context(live=args.live) as morty_lib:
-    spec_res = morty_lib.expandScript(SPECS[exp_num].encode('utf-8'), specification, sizeof(specification)).decode()
+spec_res = {ucd_config_str: read_spec_from_main_smv(ucd_config_str) for ucd_config_str in ucd_config_prios_str}
 
 for ucd_config_str in ucd_config_prios_str:
     if not args.live:
@@ -558,32 +569,6 @@ def clean_and_convert_to_float(data):
 
     cleaned_list = [clean_and_convert_to_float(item) for item in data]
     return [item for item in cleaned_list if item is not None and item != []]
-
-def reconstruct_future_point_coords(future_point_str, nonegos, dist_scale, num_actual_lanes, num_technical_lanes, lane_width_he):
-    """
-    Reconstruct per-car global (x, y) for one stored future point (a `future_point_*.txt`
-    body) so it matches the coordinates that `extractVehPosFromNusmvFile` produces.
-
-    This mirrors the straight-section branch of that C++ extractor (`on_straight_section >= 0`
-    with the default 0/0/0 section geometry), where `to_global` reduces to the identity, i.e.
-    `point = (long_pos, lat_pos)`. Shortcuts are only ever taken on straight roads, so this
-    reproduces the extractor exactly for every case in which it is used. Returns a list of
-    `[x, y]` per non-ego car, or None if the point could not be parsed.
-    """
-    y_max_tech = lane_width_he * (num_actual_lanes * (1.0 - 1.0 / (2.0 * num_technical_lanes)) - 0.5)
-    coords = []
-    for i in range(nonegos):
-        prefix = re.escape(f"env.veh___6{i}9___.")
-        m_pos = re.search(prefix + r"abs_pos\s*=\s*(-?\d+)", future_point_str)
-        m_lane = re.search(prefix + r"on_normalized_lane\s*=\s*(-?\d+)", future_point_str)
-        if m_pos is None or m_lane is None:
-            return None
-        abs_pos = float(m_pos.group(1))
-        lane = float(m_lane.group(1))
-        long_pos = abs_pos / dist_scale
-        lat_pos = y_max_tech - lane * 2.0 * num_actual_lanes / num_technical_lanes
-        coords.append([long_pos, lat_pos])
-    return coords
 
 def postprocess_selected_config(res_str, ucd_config_prios_str, empty_cex, verbose=True):
     all_results_dict = {}
@@ -626,6 +611,13 @@ scheduler = RunScheduler(generated_path_prefix, MAX_EXPs, args.dryrun, persist=n
                          start_seed=args.start_seed)
 
 for run_id, seedo in scheduler:
+    viz_state.run_id = run_id
+    viz_state.seed = seedo
+    viz_state.status = ""
+    viz_state.mc_running = False
+    if persistent_pool is not None:
+        persistent_pool.close()
+    clear_previous_plans(generated_path_prefix, ucd_config_prios_str)
     # Snapshot the per-config MC results log lengths so an excluded run can be truncated away again.
     mc_results_offsets = {} if args.live else snapshot_mc_results_offsets(ucd_config_prios_str, generated_path_prefix)
 
@@ -655,12 +647,13 @@ for run_id, seedo in scheduler:
         "controlled_vehicles": nonegos,
         "lanes_count": num_actual_lanes,
         "vehicles_count": 0,
-        "screen_width": 1500,
-        "screen_height": 700,
+        "screen_width": args.screen_width,
+        "screen_height": args.screen_height,
         "scaling": 3,
         "real_time_rendering": False,
-        "offscreen_rendering": args.force_snapshots and args.headless,
-        "show_trajectories": False
+        "offscreen_rendering": args.headless,
+        "show_trajectories": False,
+        "duration": (args.steps_per_run + 1) / POLICY_FREQUENCY
     })
 
     # Monkey-patch WorldSurface/RoadGraphics for morty's multi-car camera and the
@@ -671,7 +664,12 @@ for run_id, seedo in scheduler:
         "converted": False,
     }
     if not args.live or args.force_head or args.force_snapshots:
-        install_world_surface_patches(bg_image_state, num_actual_lanes, fit_background=args.fit_roads)
+        install_world_surface_patches(bg_image_state, num_actual_lanes, road_zoom=args.zoom_to_roads,
+                                      camera_settings={
+                                          'padding': args.camera_padding,
+                                          'transition_hold_frames': args.camera_hold_frames,
+                                          'transition_alpha': args.camera_alpha,
+                                      })
 
     # Expose the env reference so the patched WorldSurface can access vehicle positions.
     try:
@@ -681,9 +679,9 @@ for run_id, seedo in scheduler:
         raise e
 
     action = ([0, 0],) * nonegos
-    egos_x =        [0] * (nonegos + 1) # Long pos of cars in m.
-    egos_y =        [0] * (nonegos + 1) # Lat pos of cars in m.
-    egos_v =        [0] * (nonegos + 1) # Absuolute (!) long vel of cars in m/s. Multiply with egos_backward to get the signed velocity as seen by the MC.
+    egos_x =        [0] * nonegos # Long pos of cars in m.
+    egos_y =        [0] * nonegos # Lat pos of cars in m.
+    egos_v =        [0] * nonegos # Absuolute (!) long vel of cars in m/s. Multiply with egos_backward to get the signed velocity as seen by the MC.
     egos_headings = [0] * (nonegos + 1) # Angle rel. to long axis in rad.
     egos_backward = [1] * (nonegos + 1) # If the respective car is a forward (1) or backward (-1) driving car.
     egos_frames = [IDENTITY_FRAME] * nonegos # Per-car control frame (long/lat along the car's start section).
@@ -702,6 +700,8 @@ for run_id, seedo in scheduler:
         egos_backward[i] = -1
         
     env.reset(seed=seedo)
+    viz_state.car_colors = {id(vehicle): PLANNED_POSITION_COLORS[index % len(PLANNED_POSITION_COLORS)]
+                            for index, vehicle in enumerate(env.unwrapped.controlled_vehicles)}
 
     # Calculate valid y range for initialization (same as used in pure pursuit later)
     LANE_WIDTH_HE = 4.0  # highway-env lane width in meters
@@ -738,7 +738,8 @@ for run_id, seedo in scheduler:
                 vehicle.position[1] = 0 # start at rightmost lane center (y=4m)
         if exp_num == 11: # junction: even IDs start on section 0 (west), odd ones on section 2 (north)
             egos_frames[cnt] = section_frames[0 if cnt % 2 == 0 else 2]
-            vehicle.position[0] = 15 + 35 * (cnt // 2)
+            # 35 m apart, closer if needed so that each route's vehicles start between 15 m and 85 m.
+            vehicle.position[0] = 15 + min(35.0, 70.0 / max(1, (nonegos + 1) // 2 - 1)) * (cnt // 2)
 
         vehicle.heading += egos_frames[cnt][0]
 
@@ -748,10 +749,17 @@ for run_id, seedo in scheduler:
 
         cnt = cnt + 1
 
-    # Jitter the cars around their deterministic base positions until they no longer collide
-    # (see randomize_until_collision_free for details); positions are mutated in place.
-    randomize_until_collision_free(env, base_positions, rng, y_min_tech, y_max_tech,
-                                   frames=egos_frames, lat_center=lat_center)
+    # Junction runs start like one recycled wave, densely and close to the junction, which shortens the
+    # first plan. Otherwise, or if the wave does not fit, jitter the cars around their deterministic base
+    # positions until they no longer collide (see randomize_until_collision_free); positions are mutated in place.
+    if not (exp_num == 11 and place_junction_wave(
+            env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
+            [base[1] for base in base_positions], collision_vehicles=env.unwrapped.road.vehicles,
+            brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=rng,
+            reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance)):
+        randomize_until_collision_free(env, base_positions, rng, y_min_tech, y_max_tech,
+                                       frames=egos_frames, lat_center=lat_center)
+    reset_world_surface_camera(env)
 
     viz_state.last_mc_ms = None
     viz_state.begin_mc_cycle()
@@ -772,7 +780,9 @@ for run_id, seedo in scheduler:
         env = RecordVideo(env, video_folder=f"{generated_path_prefix}/videos", name_prefix=f"vid_{run_id}",
                     episode_trigger=lambda e: True)  # record all episodes
         env.unwrapped.set_record_video_wrapper(env)
+        # env.unwrapped.update_metadata(video_real_time_ratio=1)
         _start_recording(env, f"vid_{run_id}")
+        _active_recording = (env, f"{generated_path_prefix}/videos", f"vid_{run_id}")
         try:
             import highway_env as _he
             _he._display_env = env
@@ -784,6 +794,8 @@ for run_id, seedo in scheduler:
     crashed = False
 
     if args.detailed_archive:
+        _save_source_configs_to_archive(run_id, generated_path_prefix, config_sources)
+        _save_merged_config_to_archive(run_id, generated_path_prefix, archive_config)
         _save_configs_to_archive(run_id, '0_pristine', generated_path_prefix, ucd_config_prios_str)
 
     # Prepare dry run
@@ -813,9 +825,9 @@ for run_id, seedo in scheduler:
     recycled_last_step = False
     config_selector = (MCConfigSelector(len(ucd_config_prios_str), policy=args.mc_selection,
                                         shortcut_probe_points=args.shortcut_probe_points)
-                       if args.mc_selection != 'all' else None)
+                       if args.mc_selection != 'all' and not args.dryrun else None)
     # Live mode skips the Windows watchdog: its WMI process scan and 3 s sleep add ~4 s to every query.
-    watchdog_start = '' if args.live else '@{nuXmv}@.killAfter[300].Detach.setScriptVar[scriptID, force]'
+    watchdog_start = '' if args.live or config_selector is not None else '@{nuXmv}@.killAfter[300].Detach.setScriptVar[scriptID, force]'
     watchdog_stop = '' if not watchdog_start else '@{scriptID}@.scriptVar.StopScript'
     
     global_counter = -1  # Guards the validity check below if the inner loop never runs (e.g. steps_per_run == 0).
@@ -926,7 +938,7 @@ for run_id, seedo in scheduler:
             for shortcut_index, future_point in enumerate(future_points_str): # Try to dive into closest, then next, etc. future point.
                 show_sim_status(f"Cycle {global_counter + 1} | Preparing shortcut {shortcut_index + 1}")
                 for ucd_config_str in ucd_config_prios_str:
-                    write_spec_to_main_smv(ucd_config_str, "INVARSPEC !(TRUE " + future_point + ");")
+                    write_spec_to_main_smv(ucd_config_str, shortcut_spec(spec_res[ucd_config_str], future_point))
                     # write_addons_to_main_smv(ucd_config_str, "")
                 
                 res = run_planning_script(MC_SCRIPT, result, f"shortcut {shortcut_index + 1}")
@@ -949,7 +961,7 @@ for run_id, seedo in scheduler:
         if config_selector is None and not found_shortcut:
             show_sim_status(f"Cycle {global_counter + 1} | Preparing full plan")
             for ucd_config_str in ucd_config_prios_str: # Back to actual SPEC
-                write_spec_to_main_smv(ucd_config_str, spec_res)
+                write_spec_to_main_smv(ucd_config_str, spec_res[ucd_config_str])
 
             result = create_string_buffer(100000)
             res = run_planning_script(MC_SCRIPT, result, "full plan")
@@ -970,6 +982,7 @@ for run_id, seedo in scheduler:
                 
         # Update global priority for trajectory coloring
         viz_state.selected_cnt = selected_cnt
+        viz_state.shortcut_level = shortcut_index if found_shortcut else None
         
         if not args.live:
             blind_stats += blind
@@ -982,7 +995,9 @@ for run_id, seedo in scheduler:
         if not args.live:
             selected_cnt_history.append(selected_cnt)
             for config_name in ucd_config_prios_str:
-                mc_runtime_histories[config_name].append(_latest_nuxmv_runtime_seconds(config_name, generated_path_prefix))
+                runtime = (viz_state.mc_config_seconds.get(config_name, np.nan) if config_selector is not None else
+                           _latest_nuxmv_runtime_seconds(config_name, generated_path_prefix))
+                mc_runtime_histories[config_name].append(runtime)
             selected_runtime_history.append(mc_runtime_histories[selected_config][-1] if selected_cnt is not None else np.nan)
 
         # Distribute the selected future points to all other configs.
@@ -1072,7 +1087,6 @@ for run_id, seedo in scheduler:
         positions = [[els.split(',') for els in line.split(';')] for line in res_pos_str.split('\n')]
         positions = clean_and_convert_to_float(positions)
         
-        POS_COLOR = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (255, 0, 255), (0, 255, 255)]
 
         viz_state.pos_to_draw.clear()
         coords_for_pp = [(0, 0)] * nonegos
@@ -1095,39 +1109,25 @@ for run_id, seedo in scheduler:
             # `all_coords_for_pp`, which could drift from the files) guarantees the reached point is always
             # accounted for. The `future_point_*.txt` files store each MC point once, but the extractor
             # (extractVehPosFromNusmvFile) doubles every point when reading the trace, so `positions` is
-            # doubled. To match that density we emit each reconstructed tail point twice.
+            # doubled. To match that density we emit each reconstructed tail point twice. Waypoint positions
+            # are relative to each car's section or connector (stored with the waypoint when the model has
+            # several sections) and are placed with the fixed section geometry, like the extractor does.
             #
-            # The reached point (positions[-1]) equals the reconstruction of some future point,
-            # nominally future_points_str[shortcut_index]. However, the plan stored in the
-            # `future_point_*.txt` files can REPLAY ITS PREFIX after a connector stitch
-            # (prepareOutputForMortyUCD writes the fresh trace over the low indices and shifts the
+            # The plan stored in the `future_point_*.txt` files can REPLAY ITS PREFIX after a connector
+            # stitch (prepareOutputForMortyUCD writes the fresh trace over the low indices and shifts the
             # old plan up): past the connector the numbering effectively restarts at the plan's
             # beginning, so the same reached point appears a SECOND time further along. Blindly
             # appending everything after `shortcut_index` would splice that replayed prefix (a
             # backward-jumping segment) onto the trajectory, sending the pure-pursuit lookahead
             # behind the car and producing a bogus path once the fresh segment gets short. Anchor
-            # instead to the LAST future point matching the reached point and append only what
-            # follows it, discarding any replayed prefix and keeping the genuine forward
-            # continuation (the file-based equivalent of the former in-memory overlap search).
-            reached = positions[-1] if positions else None
-            anchor = shortcut_index
-            if reached is not None:
-                for idx in range(len(future_points_str)):
-                    cand = reconstruct_future_point_coords(
-                        future_points_str[idx], nonegos, dist_scale, num_actual_lanes, num_technical_lanes, LANE_WIDTH_HE
-                    )
-                    if cand is None:
-                        continue
-                    worst = max(
-                        (abs(a - b) for car_r, car_c in zip(reached, cand) for a, b in zip(car_r, car_c)),
-                        default=float("inf"),
-                    )
-                    if worst <= 1e-3:
-                        anchor = idx  # keep the last match -> skips any replayed prefix.
-
+            # instead to the LAST stored waypoint equal to the reached one (positions, lanes and
+            # sections match exactly; only velocities have a tolerance) and append only what
+            # follows it, discarding any replayed prefix and keeping the genuine forward continuation.
+            anchor = last_matching_future_point(future_points_str, shortcut_index)
             for future_point in future_points_str[anchor + 1:]:
-                tail_coords = reconstruct_future_point_coords(
-                    future_point, nonegos, dist_scale, num_actual_lanes, num_technical_lanes, LANE_WIDTH_HE
+                tail_coords = future_point_world_coords(
+                    future_point, nonegos, dist_scale, num_actual_lanes, num_technical_lanes, LANE_WIDTH_HE,
+                    section_frames=section_frames, section_lengths=section_lengths
                 )
                 if tail_coords is None:
                     print("Warning: could not reconstruct a future-point tail coordinate; stopping tail extension early.")
@@ -1142,8 +1142,11 @@ for run_id, seedo in scheduler:
                 latpos = car_step[1]
                     
                 coord = (abspos, latpos)
-                if not args.hide_planned_positions:
-                    viz_state.pos_to_draw.append([coord, POS_COLOR[j % len(POS_COLOR)]])                
+                if not args.hide_planned_positions or not args.hide_planned_boxes:
+                    viz_state.pos_to_draw.append((
+                        coord, PLANNED_POSITION_COLORS[j % len(PLANNED_POSITION_COLORS)],
+                        float(d[selected_config]['VEHICLE_LENGTH']),
+                        float(d[selected_config]['VEHICLE_WIDTH']) / 100.0, egos_frames[j][0]))
                 
                 if i <= 5: # second-next point (index 5) used as the pure-pursuit lookahead target for steering.
                     frame_x, frame_y = world_to_frame(egos_frames[j], coord[0], coord[1], lat_center)
@@ -1159,7 +1162,8 @@ for run_id, seedo in scheduler:
         ### EO POSTPROCESS RESULT ###
         #### EO MODEL CHECKER CALL ####
 
-        successed = SUCC_CONDS[exp_num]()
+        successed = evaluate_success_condition(success_condition, egos_x, egos_y, egos_v, nonegos,
+                               section_frames=section_frames, live=args.live)
         
         # We check both (1) the MC result and (2) the success condition to determine if we are done. Reason:
         # (1) alone is not sufficient because the MC cares only about the SPEC being satisfied in the last step.
@@ -1332,14 +1336,26 @@ for run_id, seedo in scheduler:
 
         # === APPLY MC INSTRUCTIONS ===
         show_sim_status(f"Cycle {global_counter + 1} | Stepping simulation")
-        if args.force_head or args.force_snapshots:
+        # Intermediate frames are only shown by a regular window or recorded video.
+        if args.live or (args.headless and not args.record_video):
             env.unwrapped.enable_auto_render = False
         obs, reward, done, truncated, info = env.step(action)
         recycled_last_step = False
         if exp_num == 11 and all(not vehicle.crashed for vehicle in env.unwrapped.road.vehicles):
-            recycled = recycle_junction_vehicles(
-                env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
-                collision_vehicles=env.unwrapped.road.vehicles)
+            # Same condition as the waypoint lookup at the start of the next cycle.
+            plan_continues = (args.junction_batch_recycling and use_shortcut and selected_config is not None
+                              and os.path.isfile(generated_path_prefix + selected_config + "/future_point_2.txt"))
+            # Model units past the start of the exit road; a batch takes every vehicle that has reached it.
+            recycle_threshold = 0 if args.junction_batch_recycling else 10
+            recycled = []
+            if junction_recycling_due(env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center,
+                                      dist_scale, plan_continues=plan_continues, threshold=recycle_threshold,
+                                      brake_decel=recycle_brake_decel, step_seconds=1.0 / POLICY_FREQUENCY):
+                recycled = recycle_junction_vehicles(
+                    env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
+                    threshold=recycle_threshold, collision_vehicles=env.unwrapped.road.vehicles,
+                    brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=np.random,
+                    reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance)
             if recycled:
                 recycled_last_step = True
                 selected_config = None
@@ -1365,6 +1381,8 @@ for run_id, seedo in scheduler:
             env.render()
 
         show_sim_status(f"Cycle {global_counter + 1} | MC idle - cycle complete")
+        if args.record_video:
+            _update_recorded_cycle_frame(env)
 
         # Flush partial video every iteration.
         # if args.record_video and not args.dryrun and hasattr(env, 'recorded_frames') and len(env.recorded_frames) > 0:

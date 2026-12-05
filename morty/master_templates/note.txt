@@ -1,8 +1,74 @@
-These templates are (for now) intended to be pasted over "envmodel_config.tpl.json" in the father folder. 
+Select a task by setting #TEMPLATE.!UCD_TASK in ../envmodel_config.tpl.json,
+for example "task_4.tpl.json". Python and the native workflow load the central
+config, then each task ancestor, then the selected leaf. A task file can have
+top-level EXTENDS naming another file in this folder; missing or empty EXTENDS
+means it extends the central config. Missing files, cycles, and paths instead of
+filenames are errors. Do not copy task files over the central config: they are
+partial templates.
 
-Task 4 (updated September 25)
-Task 7 (updated November 19)
-Task 10 (updated August 2)
-Task 11 (junction, updated November 19)
+For a complete single-file config, set #TEMPLATE.!UCD_TASK to "" in the central
+config and define !UCD_EXP_NUM there. Copy any wanted task and ancestor values
+including SPEC and UCD_SUCCESS_CONDITION into that same #TEMPLATE; the selector disables all task-file loading and checks,
+but UCD_EXP_NUM still controls the existing task-specific behavior. Central UCD
+name normalization and validation remain active. Empty UCD_TASK is preserved in
+standalone archives and evaluation templates, and detailed source archives contain
+only the central file. To re-enable inheritance, set UCD_TASK to a task filename.
 
-TODO: Find a good way to encode different tasks as a whole directly within the "envmodel_config.tpl.json". (Such artifacts get outdated when development goes on.)
+For older configs without UCD_TASK, UCD_EXP_NUM still selects an exact task
+file or, if absent, one inclusive range file. Overlapping or reversed ranges
+are errors, and a missing match leaves central defaults. Explicit EXTENDS works
+with this legacy selection too. With the current leaf files, legacy central
+UCD_EXP_NUM must not be final because the leaves declare that field.
+
+Keep shared macros, formulas, paths, run/solver settings, and generic road and
+visualization defaults in the central config. Task files contain only fields
+that add to or differ from those defaults: layout, lane/vehicle counts, task
+tuning, configuration ranges/priorities, and task-specific framing.
+Fields are replaced whole (including arrays and formula strings); no recursive
+merge or deletion syntax is used. Task files must contain a #TEMPLATE object
+and cannot change UCD_TASK. Each leaf supplies UCD_EXP_NUM for task-specific
+Python and native behavior. Source files are never rewritten during loading.
+
+For UCD configs (central UCD or !UCD is true), prefix central parameter names
+with ! to make them final, for example "!UCD_START_SEED": 115. Unless UCD_TASK
+is explicitly empty, no task file in this folder may redeclare a final parameter,
+whether it is selected or not, even with the same value or a ! prefix.
+Python and native loading stop with an error on such overrides, then otherwise
+strip markers from effective parameter names before using the config. This also
+runs without a matching task file. Final declarations in task files protect
+their values from descendants in the selected inheritance chain. Duplicate normalized
+names, empty names and repeated !! prefixes are errors. Values are untouched,
+source files retain markers, and non-UCD configs are not normalized.
+All central fields untouched by current task templates are marked final. Their
+values can still be edited directly in the central config; ! only blocks task overrides.
+
+  Task 0  (Brake to 0)
+  Task 1  (Accelerate to 50)
+  Task 2  (<1 lane width apart)
+  Task 3  (Dynamic choreography)
+  Task 4  (Reversed order of cars)
+  Task 5  (TRUE)
+  Task 6  (FALSE)
+  Task 7  (Narrow road)
+  Task 8  (DUMMY)
+  Task 9  (DUMMY)
+  Task 10 (Reach next section)
+  Task 11 (Junction)
+
+Tasks 0-4 extend task_0-4.tpl.json (the former task-4 configuration). Each leaf
+sets its own UCD_EXP_NUM, so sharing config does not change the task's goal.
+Each leaf defines SPEC and UCD_SUCCESS_CONDITION. SPEC and its script macros are
+expanded per configuration; the success condition is a plain VFM expression
+evaluated using current real-world observations. Add-ons remain tied to
+UCD_EXP_NUM, and changing SPEC does not update the success condition automatically.
+The success-condition arrays contain only actual vehicles, without the trailing
+zero used by the old Python conditions. See the Morty README for variables,
+examples and errors.
+To use LTLSPEC, set central !LTL_MODE to true and supply the intended temporal
+operators in SPEC. Existing invariant formulas are not automatically wrapped
+in G. LTL shortcut checks use G !(waypoint); the persistent invariant solver
+falls back to the native solver for LTL queries.
+Generated envmodel_config.json and archived templates contain the effective
+configuration; standalone archived templates omit nonempty file selectors and
+retain the empty selector for central-only mode. Rebuild the native library after
+updating the loader.

@@ -71,7 +71,8 @@
 @{EGOLESS}@*******.defaultValue[false]
 @{UCD}@*******.defaultValue[false]
 @{UCD_EXP_NUM}@*******.defaultValue[-1]
-@{UCD_TASK7_COMPACT}@*******.defaultValue[false]
+@{UCD_COMPACT_ENCODING}@*******.defaultValue[false]
+@{FACTORED_CROSSING_CHECKS}@*******.defaultValue[false]
 @{NONEGOS}@*******.defaultValue[5]
 @{LEFTLC}@*******.defaultValue[true]
 @{RIGHTLC}@*******.defaultValue[false]
@@ -239,9 +240,9 @@
 
 @{
 @{
-#error UCD_TASK7_COMPACT requires ego-less UCD with simple lane changes and positive integer lane and jump counts
+#error UCD_COMPACT_ENCODING requires ego-less UCD with simple lane changes and positive integer lane and jump counts
 }@*.if[@{!(UCD && EGOLESS
 	&& !REACHABILITY_ONLY
 	&& SIMPLE_LC && NUM_TECHNICAL_LANES >= 1 && NUM_TECHNICAL_LANES == trunc(NUM_TECHNICAL_LANES)
 	&& MAX_JUMP_OVER_TECHNICAL_LANES >= 1 && MAX_JUMP_OVER_TECHNICAL_LANES == trunc(MAX_JUMP_OVER_TECHNICAL_LANES))}@.eval]
-}@***.if[@{UCD_TASK7_COMPACT}@.eval]
+}@***.if[@{UCD_COMPACT_ENCODING}@.eval]

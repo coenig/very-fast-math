@@ -13,6 +13,7 @@ import time
 from types import SimpleNamespace
 
 from .evaluate_mc_selection import OUTPUT, REPO, run_trial, write_json
+from .morty_helper import load_morty_config
 
 
 ENCODINGS = ('baseline', 'jump_linear', 'jump_lookup', 'lane_integer', 'lane_range',
@@ -298,10 +299,10 @@ def smoke_package(package):
 
 
 def collect_queries(folder, config_path):
-    config = json.loads(config_path.read_text())
+    config = load_morty_config(config_path)
     if config['#TEMPLATE']['UCD_EXP_NUM'] != 7:
         raise ValueError('Only task 7 is supported')
-    config['#TEMPLATE']['UCD_TASK7_COMPACT'] = False
+    config['#TEMPLATE']['UCD_COMPACT_ENCODING'] = False
     config['#TEMPLATE']['UCD_EVALUATION_CAPTURE_SMV'] = True
     write_json(folder / 'source.tpl.json', config)
     trials = []
@@ -471,14 +472,14 @@ def verify_witnesses(folder):
 
 
 def check_live_runs(folder, config_path):
-    config = json.loads(config_path.read_text())
+    config = load_morty_config(config_path)
     template = config['#TEMPLATE']
     if template['UCD_EXP_NUM'] != 7:
         raise ValueError('Only task 7 is supported')
     encoding = template.get('UCD_EVALUATION_SMV_ENCODING', template.get('UCD_SMV_EXPERIMENT_ENCODING'))
     if encoding not in ENCODINGS:
         raise ValueError('Unknown SMV encoding')
-    template['UCD_TASK7_COMPACT'] = False
+    template['UCD_COMPACT_ENCODING'] = False
     template['UCD_EVALUATION_SMV_ENCODING'] = encoding
     template['UCD_EVALUATION_CAPTURE_SMV'] = False
     write_json(folder / 'experiment.tpl.json', config)

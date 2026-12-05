@@ -674,7 +674,7 @@ INVAR ego_lane_b[j] = veh___609___.lane_b[j];
 INVAR ego.v = veh___609___.v;
 @{
 INVAR ego.a = veh___609___.a;
-}@******.if[@{!UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{!UCD_COMPACT_ENCODING}@.eval]
 INVAR ego.abs_pos = veh___609___.abs_pos;
 DEFINE ego.on_straight_section := veh___609___.on_straight_section;
 DEFINE ego.traversion_from := veh___609___.traversion_from;

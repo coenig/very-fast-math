@@ -1,0 +1,13 @@
+{
+  "editor.tokenColorCustomizations": {
+    "textMateRules": [
+      {
+        "scope": "storage.modifier.final-parameter.json",
+        "settings": {
+          "foreground": "#519afa",
+          "fontStyle": "bold"
+        }
+      }
+    ]
+  }
+}

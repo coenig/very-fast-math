@@ -1,0 +1,7 @@
+{
+   "#TEMPLATE": {
+      "!UCD_EXP_NUM": 9,
+      "UCD_SUCCESS_CONDITION": "@i = 0; @ok = 1; while(i < NONEGOS) { @ok = ok && veh_x[i] > 475; @i = i + 1 }; ok",
+      "SPEC": "#{ !(@{env.veh___6[i]9___.abs_pos > @{trunc(475 * DISTANCESCALING / 1000)}@.eval[0]}@*.for[[i], 0, @{NONEGOS - 1}@.eval[0], 1, &]) }#"
+   }
+}

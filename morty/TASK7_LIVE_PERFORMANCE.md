@@ -5,7 +5,7 @@ Earlier measurements in [SMV_ENCODING_EVALUATION.md](SMV_ENCODING_EVALUATION.md)
 nuXmv 2.2.0 on a slower machine; absolute timings are not comparable across the two.
 
 Scenario: active five-car task-7 template (two moving cars, three parked cars, 16 bounding-box
-configurations, `priority` selection, BMC bound 30, `UCD_TASK7_COMPACT`).
+configurations, `priority` selection, BMC bound 30, `UCD_COMPACT_ENCODING`).
 
 ## Summary
 
