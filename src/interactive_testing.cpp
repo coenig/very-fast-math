@@ -2365,7 +2365,7 @@ std::string vfm::test::prepareOutputForMortyUCD(
       // Store future trajectories
       if (store_future_points && !trace.empty()) {
          // abs_pos is relative to the current section or connector, so with several sections a waypoint is only unambiguous with that seclet.
-         const nlohmann::json configs{ workflow.getJSON("./morty//envmodel_config.json") };
+         const auto configs = workflow.getJSON("./morty//envmodel_config.json");
          const bool store_seclets{ configs.contains(config_name) && configs[config_name].contains("SECTIONS")
             && configs[config_name]["SECTIONS"].is_number() && configs[config_name]["SECTIONS"].get<int>() > 1 };
          std::set<std::string> variables_fut{};
