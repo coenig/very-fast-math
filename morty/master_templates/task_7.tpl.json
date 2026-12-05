@@ -1,0 +1,24 @@
+{
+   "#TEMPLATE": {
+      "!UCD_EXP_NUM": 7,
+      "!UCD_SUCCESS_CONDITION": "veh_0.x >= veh_x[NONEGOS - 1] && veh_1.x <= veh_2.x",
+      "UCD_COMPACT_ENCODING": true,
+      "FIXED_SECTION_IDs": "@(0)@",
+      "FIXED_SECTION_SOURCE_Xs": "@(0)@",
+      "FIXED_SECTION_SOURCE_Ys": "@(0)@",
+      "FIXED_SECTION_ANGLEs": "@(0)@",
+      "FIXED_SECTION_LENGTHs": "@(10000)@",
+      "NONEGOS": 10,
+      "!SPEC": "#{ !(env.veh___609___.abs_pos >= env.veh___6@{NONEGOS - 1}@.eval[0]9___.abs_pos & env.veh___619___.abs_pos <= env.veh___629___.abs_pos) }#",
+      "LATERAL_LC_GRANULARITY": 10,
+      "MAX_JUMP_OVER_TECHNICAL_LANES": 7,
+      "FORWARD_DRIVING_CAR_IDS": "@(0)@",
+      "BACKWARD_DRIVING_CAR_IDS": "@(1)@",
+      "UCD_SHIFT_TO_PLAN_VEL": 1,
+      "UCD_USE_SHORTCUT": true,
+      "UCD_VISU_ZOOM_TO_ROADS": -1.0,
+      "UCD_VISU_SCREEN_WIDTH": 1500,
+      "UCD_VISU_SCREEN_HEIGHT": 200,
+      "UCD_VISU_CAMERA_PADDING_M": 2.0
+   }
+}

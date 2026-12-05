@@ -8,10 +8,12 @@
 #include "model_checking/mc_workflow.h"
 #include "testing/interactive_testing.h"
 #include "vfmacro/script.h"
+#include <algorithm>
 #include <thread>
 #include <map>
 #include <mutex>
 #include <tuple>
+#include <regex>
 
 using namespace vfm;
 using namespace mc;
@@ -226,29 +228,18 @@ void McWorkflow::runMCJob(
       std::string main_smv{ StaticHelper::readFile(path_generated_config_level / "main.smv") };
       auto main_smv_orig = main_smv;
       std::string script_template{ StaticHelper::readFile(path_template + "/script.tpl") };
-      std::string main_template{ StaticHelper::readFile(path_template + "/main.tpl") };
       std::string generated_script{ CppParser::generateScript(script_template, data_, parser_) };
       StaticHelper::writeTextToFile(generated_script, path_generated_config_level / "script.cmd");
 
       addNote("Created script.cmd with the following content:\n" + StaticHelper::readFile(path_generated_config_level / "script.cmd") + "<EOF>");
 
-      static const std::string SPEC_BEGIN{ "--SPEC-STUFF" };
-      static const std::string SPEC_END{ "--EO-SPEC-STUFF" };
       static const std::string ADDONS_BEGIN{ "--ADDONS" };
       static const std::string ADDONS_END{ "--EO-ADDONS" };
 
-      // Re-generate SPEC stuff.
-      main_smv = StaticHelper::removeMultiLineComments(main_smv, SPEC_BEGIN, SPEC_END);
-      main_smv += SPEC_BEGIN + "\n";
+      const auto spec_part{ regenerateSpecPart(main_smv, path_template, path_generated_config_level) };
 
-      auto spec_part = StaticHelper::removePartsOutsideOf(main_template, SPEC_BEGIN, SPEC_END);
-      data_->addStringToDataPack(path_generated_config_level.string(), "FULL_GEN_PATH"); // TODO: Add this already during EnvModel generation.
-      spec_part = vfm::macro::Script::processScript(spec_part, macro::Script::DataPreparation::both, false, data_, parser_);
-
-      main_smv += spec_part + "\n";
-      main_smv += SPEC_END + "\n";
-
-      if (StaticHelper::stringContains(spec_part, "MORTY_PLACEHOLDER_SPEC")) {
+      if (StaticHelper::stringContains(spec_part, "MORTY_PLACEHOLDER_SPEC")
+         || StaticHelper::stringContains(main_smv_orig, "-- UCD addons --")) {
          // TODO: This is a bit of a hack. To have the correct git commit, we keep
          // everything above --ADDONS from main_smv since it got regenerated there.
          // The actual addons are then taken over from the python-generated main file.
@@ -277,6 +268,44 @@ void McWorkflow::runMCJob(
    if (generate_preview) generatePreview(path_generated_config_level, 0);
 
    addNote("Model checker run finished for folder '" + path_generated_config_level.string() + "'.");
+}
+
+void McWorkflow::regenerateScriptAndSpec(
+   const std::filesystem::path& path_generated_config_level,
+   const std::string& config_name,
+   const std::string& path_template,
+   const std::string& path_json,
+   const std::string& json_tpl_filename)
+{
+   if (!putJSONIntoDataPack(path_json, json_tpl_filename)) return;
+   if (!putJSONIntoDataPack(path_json, json_tpl_filename, config_name)) return;
+
+   addNote("Regenerating script.cmd and SPEC part of main.smv in '" + path_generated_config_level.string() + "' (config: '" + config_name + "').");
+   data_->addStringToDataPack(path_template, macro::MY_PATH_VARNAME);
+   const std::string script_template{ StaticHelper::readFile(path_template + "/script.tpl") };
+   StaticHelper::writeTextToFile(CppParser::generateScript(script_template, data_, parser_), path_generated_config_level / "script.cmd");
+
+   std::string main_smv{ StaticHelper::readFile(path_generated_config_level / "main.smv") };
+   regenerateSpecPart(main_smv, path_template, path_generated_config_level);
+   StaticHelper::writeTextToFile(main_smv, path_generated_config_level / "main.smv");
+}
+
+std::string McWorkflow::regenerateSpecPart(
+   std::string& main_smv,
+   const std::string& path_template,
+   const std::filesystem::path& path_generated_config_level)
+{
+   static const std::string SPEC_BEGIN{ "--SPEC-STUFF" };
+   static const std::string SPEC_END{ "--EO-SPEC-STUFF" };
+
+   auto spec_part = StaticHelper::removePartsOutsideOf(StaticHelper::readFile(path_template + "/main.tpl"), SPEC_BEGIN, SPEC_END);
+   data_->addStringToDataPack(path_generated_config_level.string(), "FULL_GEN_PATH"); // TODO: Add this already during EnvModel generation.
+   spec_part = vfm::macro::Script::processScript(spec_part, macro::Script::DataPreparation::both, false, data_, parser_);
+
+   main_smv = StaticHelper::removeMultiLineComments(main_smv, SPEC_BEGIN, SPEC_END)
+      + SPEC_BEGIN + "\n" + spec_part + "\n" + SPEC_END + "\n";
+
+   return spec_part;
 }
 
 void McWorkflow::createTestCase(
@@ -442,6 +471,179 @@ nlohmann::json McWorkflow::getJSON(const std::string& path) const
 
 static const std::string DUMMY_RANGE_VAR_NAME{ "DUMMYVAR" };
 
+nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
+{
+   auto config = getJSON(path);
+   if (!config.contains(JSON_TEMPLATE_DENOTER) || !config[JSON_TEMPLATE_DENOTER].is_object()) return config;
+   auto& central = config[JSON_TEMPLATE_DENOTER];
+   const bool is_ucd = (central.contains("UCD") && central["UCD"] == true)
+      || (central.contains("!UCD") && central["!UCD"] == true);
+   std::set<std::string> final_fields;
+   const auto normalize_parameters = [this](const nlohmann::json& parameters, const std::string& source,
+                                            std::set<std::string>& finals) {
+      auto normalized = nlohmann::json::object();
+      for (const auto& [key, value] : parameters.items()) {
+         const bool final = !key.empty() && key.front() == '!';
+         const auto name = final ? key.substr(1) : key;
+         if (name.empty() || name.front() == '!') {
+            addFatalError("Invalid final parameter '" + key + "' in '" + source + "'.");
+            return nlohmann::json{};
+         }
+         if (normalized.contains(name)) {
+            addFatalError("Duplicate parameter '" + name + "' after removing final markers in '" + source + "'.");
+            return nlohmann::json{};
+         }
+         normalized[name] = value;
+         if (final) finals.insert(name);
+      }
+      return normalized;
+   };
+   if (is_ucd) central = normalize_parameters(central, path, final_fields);
+   if (central.contains("UCD_EXP_NUM") && (!central["UCD_EXP_NUM"].is_number_integer()
+      || central["UCD_EXP_NUM"].get<int>() < 0)) {
+      addFatalError("UCD_EXP_NUM must be a nonnegative integer in '" + path + "'.");
+      return {};
+   }
+   if (central.contains("UCD_TASK") && central["UCD_TASK"] == "") return config;
+   const auto load_task_values = [&](const std::filesystem::path& task_path, std::set<std::string>& task_finals,
+                                     std::string& parent) -> nlohmann::json {
+      if (!std::filesystem::is_regular_file(task_path)) {
+         addFatalError("Task config not found: '" + task_path.string() + "'.");
+         return {};
+      }
+      const auto overrides = getJSON(task_path.string());
+      if (!overrides.contains(JSON_TEMPLATE_DENOTER) || !overrides[JSON_TEMPLATE_DENOTER].is_object()) {
+         addFatalError("Task config must contain a #TEMPLATE object: '" + task_path.string() + "'.");
+         return {};
+      }
+      static const std::regex filename{ R"([^/\\]+\.tpl\.json)" };
+      if (overrides.contains("EXTENDS")) {
+         if (!overrides["EXTENDS"].is_string()) {
+            addFatalError("Invalid EXTENDS in '" + task_path.string() + "'.");
+            return {};
+         }
+         parent = overrides["EXTENDS"].get<std::string>();
+         if (!parent.empty() && !std::regex_match(parent, filename)) {
+            addFatalError("Invalid EXTENDS in '" + task_path.string() + "'.");
+            return {};
+         }
+      }
+      auto values = overrides[JSON_TEMPLATE_DENOTER];
+      if (is_ucd) values = normalize_parameters(values, task_path.string(), task_finals);
+      return values;
+   };
+   const auto task_dir = std::filesystem::path(path).parent_path() / "master_templates";
+   if (!final_fields.empty() && std::filesystem::is_directory(task_dir)) {
+      // Check every task file, not only the selected one.
+      static const std::regex task_name{ R"(task_[0-9]+(-[0-9]+)?\.tpl\.json)" };
+      std::vector<std::filesystem::path> task_paths;
+      for (const auto& candidate : std::filesystem::directory_iterator(task_dir)) {
+         if (candidate.is_regular_file() && std::regex_match(candidate.path().filename().string(), task_name)) {
+            task_paths.push_back(candidate.path());
+         }
+      }
+      std::sort(task_paths.begin(), task_paths.end());
+      for (const auto& task_path : task_paths) {
+         std::set<std::string> task_finals;
+         std::string parent;
+         const auto values = load_task_values(task_path, task_finals, parent);
+         if (values.is_null()) return {};
+         for (const auto& name : final_fields) {
+            if (values.contains(name)) {
+               addFatalError("Task config '" + task_path.string() + "' cannot override final parameter '"
+                  + name + "' declared in '" + path + "'.");
+               return {};
+            }
+         }
+      }
+   }
+   const bool explicit_task = central.contains("UCD_TASK");
+   if (!explicit_task && !central.contains("UCD_EXP_NUM")) return config;
+   const auto task = central.value("UCD_EXP_NUM", -1);
+   std::filesystem::path task_path;
+   if (explicit_task) {
+      static const std::regex filename{ R"([^/\\]+\.tpl\.json)" };
+      if (!central["UCD_TASK"].is_string()
+         || !std::regex_match(central["UCD_TASK"].get<std::string>(), filename)) {
+         addFatalError("UCD_TASK must be a task filename in '" + path + "'.");
+         return {};
+      }
+      task_path = task_dir / central["UCD_TASK"].get<std::string>();
+   } else {
+      task_path = task_dir / ("task_" + std::to_string(task) + ".tpl.json");
+   }
+   if (!explicit_task && !std::filesystem::exists(task_path)) {
+      if (!std::filesystem::exists(task_dir)) return config;
+      static const std::regex range_name{ R"(task_([0-9]+)-([0-9]+)\.tpl\.json)" };
+      std::vector<std::filesystem::path> matches;
+      for (const auto& candidate : std::filesystem::directory_iterator(task_dir)) {
+         std::smatch bounds;
+         const auto name = candidate.path().filename().string();
+         if (!candidate.is_regular_file() || !std::regex_match(name, bounds, range_name)) continue;
+         long long first, last;
+         try {
+            first = std::stoll(bounds[1].str());
+            last = std::stoll(bounds[2].str());
+         } catch (const std::out_of_range&) {
+            addFatalError("Task config range is too large: '" + candidate.path().string() + "'.");
+            return {};
+         }
+         if (first > last) {
+            addFatalError("Task config range is reversed: '" + candidate.path().string() + "'.");
+            return {};
+         }
+         if (first <= task && task <= last) matches.push_back(candidate.path());
+      }
+      if (matches.size() > 1) {
+         addFatalError("Overlapping task config ranges for task " + std::to_string(task) + ".");
+         return {};
+      }
+      if (matches.empty()) return config;
+      task_path = matches.front();
+   }
+   using TaskLayer = std::tuple<std::filesystem::path, nlohmann::json, std::set<std::string>>;
+   std::vector<TaskLayer> chain;
+   std::set<std::filesystem::path> visited;
+   while (!task_path.empty()) {
+      if (!visited.insert(task_path).second) {
+         addFatalError("Task config inheritance cycle at '" + task_path.string() + "'.");
+         return {};
+      }
+      std::set<std::string> task_finals;
+      std::string parent;
+      auto values = load_task_values(task_path, task_finals, parent);
+      if (values.is_null()) return {};
+      chain.emplace_back(task_path, values, task_finals);
+      task_path = parent.empty() ? std::filesystem::path{} : task_dir / parent;
+   }
+   for (auto layer = chain.rbegin(); layer != chain.rend(); ++layer) {
+      const auto& [source, values, task_finals] = *layer;
+      for (const auto& name : final_fields) {
+         if (values.contains(name)) {
+            addFatalError("Task config '" + source.string() + "' cannot override final parameter '" + name + "'.");
+            return {};
+         }
+      }
+      if (values.contains("UCD_TASK")) {
+         addFatalError("Task config cannot change UCD_TASK: '" + source.string() + "'.");
+         return {};
+      }
+      if (!explicit_task && values.contains("UCD_EXP_NUM")
+         && (!values["UCD_EXP_NUM"].is_number_integer() || values["UCD_EXP_NUM"] != task)) {
+         addFatalError("Task config cannot change UCD_EXP_NUM: '" + source.string() + "'.");
+         return {};
+      }
+      central.update(values);
+      final_fields.insert(task_finals.begin(), task_finals.end());
+   }
+   if (central.contains("UCD_EXP_NUM") && (!central["UCD_EXP_NUM"].is_number_integer()
+      || central["UCD_EXP_NUM"].get<int>() < 0)) {
+      addFatalError("UCD_EXP_NUM must be a nonnegative integer in '" + path + "'.");
+      return {};
+   }
+   return config;
+}
+
 void McWorkflow::preprocessAndRewriteJSONTemplate(
    const std::string& path_template, 
    const std::string& json_tpl_filename,
@@ -452,7 +654,7 @@ void McWorkflow::preprocessAndRewriteJSONTemplate(
 
    std::string s{};
 
-   nlohmann::json j_template = getJSON(path_json_template);
+   nlohmann::json j_template = getTemplateJSON(path_json_template);
    nlohmann::json j_out = {};
    const bool is_ltl{ isLTL(JSON_TEMPLATE_DENOTER, path_template, json_tpl_filename) };
 
@@ -607,8 +809,8 @@ bool McWorkflow::putJSONIntoDataPack(const std::string& path_template, const std
    bool config_valid{ false };
 
    try {
-      nlohmann::json j = nlohmann::json::parse(
-         StaticHelper::readFile(path_template + "/" + (from_template ? filename_json_template : getJsonFileNameFromJsonTemplateFileName(filename_json_template))));
+      const auto path = path_template + "/" + (from_template ? filename_json_template : getJsonFileNameFromJsonTemplateFileName(filename_json_template));
+      nlohmann::json j = from_template ? getTemplateJSON(path) : getJSON(path);
 
       for (auto& [key_config, value_config] : j.items()) {
          if (key_config == config_name) {
@@ -775,7 +977,8 @@ std::string McWorkflow::getValueForJSONKeyAsString(
    const std::string& config_name) const
 {
    std::string json_file_name{ config_name == JSON_TEMPLATE_DENOTER ? filename_json_template : getJsonFileNameFromJsonTemplateFileName(filename_json_template) };
-   nlohmann::json json = getJSON(path_template + "/" + json_file_name);
+   const auto path = path_template + "/" + json_file_name;
+   nlohmann::json json = config_name == JSON_TEMPLATE_DENOTER ? getTemplateJSON(path) : getJSON(path);
    return getValueForJSONKeyAsStringPlain(key_to_find, json, config_name);
 }
 

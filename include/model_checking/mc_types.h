@@ -69,6 +69,7 @@ public:
    void addTraceStep(const TraceStep& step);
    VarValsFloat getDeltaFromTo(const int step_a, const int step_b, const std::set<std::string> variables) const;
    std::vector<VarValsFloat> getAllDeltas(const std::set<std::string> variables) const;
+   // DUMMY STATE TRAP: for nuXmv/MSATIC traces, `step` is a trace index; MC step k is index 2k (see postprocessTrace).
    std::string getLastValueOfVariableAtStep(const std::string& var, const int step) const; // Retrieves a value at some step, and looks in earlier steps if the current one doesn't contain it.
 
 private:

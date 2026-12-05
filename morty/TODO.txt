@@ -1,9 +1,6 @@
 (Referring to the state at commit eae819e)
 
 
-- Shortcut feature does not work on Task 11
-
-
 
 - Align --live mode with regular mode:
 Yes. --live has grown from an overhead-reduction preset into a separate execution backend. Your original intent is a cleaner boundary: same planner, optional diagnostics and reporting.

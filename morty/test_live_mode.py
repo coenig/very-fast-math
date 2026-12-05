@@ -3,17 +3,759 @@ import contextlib
 import io
 import json
 import os
+import re
+import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, mock_open, patch
+from unittest.mock import Mock, call, mock_open, patch
 
 from . import morty_helper as helper
 
 
 class LiveModeTests(unittest.TestCase):
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_success_condition_variable_mapping_is_extensible(self):
+        values = ([10.0, 5.0], [1.0, 2.0], [3.0, 4.0])
+        scalars = {'NONEGOS': 2, 'elapsed': 1e-7}
+        vehicles = {'x': values[0], 'y': values[1], 'v': values[2], 'heading': [0.0, 1.5]}
+        with patch.object(helper, 'success_condition_variables', return_value=(scalars, vehicles)):
+            self.assertTrue(helper.evaluate_success_condition(
+                'elapsed > 0 && veh_1.heading == 1.5 && veh_heading[1] == 1.5', *values, 2, live=True))
+            self.assertFalse(helper.evaluate_success_condition(
+                'veh_0.heading > veh_heading[1]', *values, 2, live=True))
+        with patch.object(helper, 'success_condition_variables', return_value=({'NONEGOS': 2, 'elapsed': float('nan')}, vehicles)):
+            with self.assertRaisesRegex(ValueError, 'out-of-range elapsed'):
+                helper.evaluate_success_condition('true', *values, 2, live=True)
+        with patch.object(helper, 'success_condition_variables', return_value=(scalars, dict(vehicles, heading=[0.0]))):
+            with self.assertRaisesRegex(ValueError, 'match NONEGOS'):
+                helper.evaluate_success_condition('true', *values, 2, live=True)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_success_condition_exposes_fixed_section_frames(self):
+        frames = helper.fixed_section_frames({
+            'FIXED_SECTION_IDs': '@(0)@@(1)@@(7)@',
+            'FIXED_SECTION_SOURCE_Xs': '@(0)@@(130)@@(115)@',
+            'FIXED_SECTION_SOURCE_Ys': '@(0)@@(0)@@(-115)@',
+            'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(90)@',
+        })
+        values = ([10.0, 5.0], [1.0, 2.0], [3.0, 4.0])
+        self.assertTrue(helper.evaluate_success_condition(
+            'fixed_section_7.source.x == 115 && fixed_section_7.source.y == -115 && fixed_section_7.angle > 1.5 && fixed_section_7.angle < 1.6',
+            *values, 2, section_frames=frames, live=True))
+        self.assertFalse(helper.evaluate_success_condition('fixed_section_1.source.x == 0',
+                                                           *values, 2, section_frames=frames, live=True))
+        with self.assertRaisesRegex(ValueError, 'fixed_section_7.source.x'):
+            helper.evaluate_success_condition('fixed_section_7.source.x == 115', *values, 2, live=True)
+        with self.assertRaisesRegex(ValueError, 'section_7.source.x'):
+            helper.evaluate_success_condition('section_7.source.x == 115', *values, 2, section_frames=frames, live=True)
+
+    def test_driver_passes_section_frames_to_success_condition(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        assignment = next(node for node in ast.walk(module) if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name) and target.id == 'successed' for target in node.targets))
+        evaluate = Mock(return_value=True)
+        frames = {2: (1.5, 115, -115)}
+        scope = {'evaluate_success_condition': evaluate, 'success_condition': 'fixed_section_2.source.x > 0',
+                 'egos_x': [1], 'egos_y': [2], 'egos_v': [3], 'nonegos': 1,
+                 'section_frames': frames, 'args': SimpleNamespace(live=True)}
+        exec(compile(ast.Module(body=[assignment], type_ignores=[]), '<success condition>', 'exec'), scope)
+        evaluate.assert_called_once_with('fixed_section_2.source.x > 0', [1], [2], [3], 1, section_frames=frames, live=True)
+        self.assertTrue(scope['successed'])
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_checked_success_condition_evaluates_and_reports_errors(self):
+        values = ([10.0, 5.0], [1.0, 2.0], [1e-7, 3.0])
+        self.assertTrue(helper.evaluate_success_condition('veh_0.v < veh_1.v && veh_v[0] > 0', *values, 2, live=True))
+        self.assertFalse(helper.evaluate_success_condition('veh_0.x < veh_1.x', *values, 2, live=True))
+        self.assertTrue(helper.evaluate_success_condition('@i = 0; @ok = 1; while(i < NONEGOS) { @ok = ok && veh_x[i] > 0; @i = i + 1 }; ok', *values, 2, live=True))
+        for expression in ('veh_0.v <', 'veh_2.x > 0', 'veh_9.v > 0', '0 / 0', '2', '@{1}@.eval'):
+            with self.subTest(expression=expression), self.assertRaises(ValueError):
+                helper.evaluate_success_condition(expression, *values, 2, live=True)
+        with self.assertRaisesRegex(ValueError, 'out-of-range'):
+            helper.evaluate_success_condition('true', [float('inf'), 5.0], *values[1:], 2, live=True)
+        with self.assertRaisesRegex(ValueError, 'match NONEGOS'):
+            helper.evaluate_success_condition('true', [10.0, 5.0, 0.0], *values[1:], 2, live=True)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_corrected_task_success_boundaries(self):
+        source = Path(__file__).parent
+        conditions = {task: json.loads((source / 'master_templates' / f'task_{task}.tpl.json').read_text())
+                      ['#TEMPLATE']['UCD_SUCCESS_CONDITION'] for task in (1, 4, 9)}
+        cases = [(1, [1, 2, 3], [50, 50.5, 49.5], True),
+                 (1, [1, 2, 3], [50, 51, 50], False),
+                 (4, [-1, -2, -3], [0, 0, 0], True),
+                 (4, [-1, -3, -2], [0, 0, 0], False),
+                 (4, [-1], [0], True),
+                 (9, [476, 500, 600], [0, 0, 0], True),
+                 (9, [476, 475, 600], [0, 0, 0], False)]
+        for task, positions, velocities, expected in cases:
+            with self.subTest(task=task, positions=positions, velocities=velocities):
+                self.assertEqual(helper.evaluate_success_condition(
+                    conditions[task], positions, [0] * len(positions), velocities, len(positions), live=True), expected)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_task_success_expressions_use_actual_vehicles(self):
+        source = Path(__file__).parent
+        cases = [([50, 40, 30, 20, 10], [1, 2, 3, 1, 2], [0, 0, 0, 0, 0]),
+             ([480, 490, 500, 510, 520], [0, 4, 0, 0, 0], [50, 50, 50, 50, 50]),
+             ([100, 110, 120, 130, 140], [1, 1, 1, 1, 1], [10, 10, 10, 10, 20]),
+             ([-1, -2, -3, -4, -5], [1, 1, 1, 1, 1], [2, 3, 4, 5, 6])]
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            shutil.copytree(source / 'master_templates', path.parent / 'master_templates')
+            central = json.loads((source / 'envmodel_config.tpl.json').read_text())
+            for task in range(12):
+                central['#TEMPLATE']['!UCD_TASK'] = f'task_{task}.tpl.json'
+                path.write_text(json.dumps(central))
+                condition = helper.load_morty_config(path)['#TEMPLATE']['UCD_SUCCESS_CONDITION']
+                for positions, laterals, velocities in cases:
+                    expected = [all(value < 1 for value in velocities),
+                                all(abs(value - 50) < 1 for value in velocities),
+                                helper.maxDifferenceArray(laterals) < 4,
+                                all(positions[index] >= positions[index + 1] - 20 for index in range(4))
+                                and all(velocities[index] <= 10 for index in range(4)) and velocities[4] >= 20,
+                                helper.inverseSortingArray(positions), True, True,
+                                positions[0] >= positions[4] and positions[1] <= positions[2], False,
+                                all(value > 475 for value in positions), False, False][task]
+                    with self.subTest(task=task, positions=positions):
+                        self.assertEqual(helper.evaluate_success_condition(condition, positions, laterals, velocities, 5, live=True), expected)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_success_expression_handles_variable_vehicle_counts(self):
+        source = Path(__file__).parent
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            shutil.copytree(source / 'master_templates', path.parent / 'master_templates')
+            central = json.loads((source / 'envmodel_config.tpl.json').read_text())
+            for task in range(12):
+                central['#TEMPLATE']['!UCD_TASK'] = f'task_{task}.tpl.json'
+                path.write_text(json.dumps(central))
+                condition = helper.load_morty_config(path)['#TEMPLATE']['UCD_SUCCESS_CONDITION']
+                for count in (0, 1, 2, 4, 6, 10):
+                    if (task == 3 and count < 5) or (task == 7 and count < 3):
+                        continue
+                    positions = [float(100 - 10 * index) for index in range(count)]
+                    laterals = [float(index % 3) for index in range(count)]
+                    velocities = [float(index % 2) for index in range(count)]
+                    expected = [lambda: all(value < 1 for value in velocities),
+                                lambda: all(abs(value - 50) < 1 for value in velocities),
+                                lambda: helper.maxDifferenceArray(laterals) < 4,
+                                lambda: all(positions[index] >= positions[index + 1] - 20 for index in range(4))
+                                and all(velocities[index] <= 10 for index in range(4)) and velocities[4] >= 20,
+                                lambda: helper.inverseSortingArray(positions), lambda: True, lambda: True,
+                                lambda: positions[0] >= positions[count - 1] and positions[1] <= positions[2],
+                                lambda: False, lambda: all(value > 475 for value in positions),
+                                lambda: False, lambda: False][task]()
+                    with self.subTest(task=task, count=count):
+                        self.assertEqual(helper.evaluate_success_condition(condition, positions, laterals, velocities, count, live=True), expected)
+
+    def test_shortcut_spec_preserves_property_kind(self):
+        self.assertEqual(helper.shortcut_spec('INVARSPEC !(x = 1);', '& x = 2'),
+                         'INVARSPEC !(TRUE & x = 2);')
+        self.assertEqual(helper.shortcut_spec('LTLSPEC NAME goal := G !(x = 1);', '& x = 2'),
+                         'LTLSPEC G !(TRUE & x = 2);')
+        with self.assertRaisesRegex(ValueError, 'INVARSPEC or LTLSPEC'):
+            helper.shortcut_spec('SPEC x;', '& x = 2')
+
+    @staticmethod
+    def junction_waypoint(*cars):
+        lines = []
+        for car, (abs_pos, lane, section, origin, target) in enumerate(cars):
+            prefix = f'env.veh___6{car}9___.'
+            lines += [f'& {prefix}abs_pos={abs_pos}', f'& {prefix}on_normalized_lane={lane}',
+                      f'& {prefix}on_straight_section={section}', f'& {prefix}traversion_from={origin}',
+                      f'& {prefix}traversion_to={target}', f'& abs({prefix}v - (40)) <= 4']
+        return '\n'.join(lines) + '\n'
+
+    def test_shortcut_waypoints_are_placed_on_their_sections_and_connectors(self):
+        frames = helper.fixed_section_frames({
+            'FIXED_SECTION_IDs': '@(0)@@(1)@@(2)@@(3)@', 'FIXED_SECTION_SOURCE_Xs': '@(0)@@(130)@@(115)@@(115)@',
+            'FIXED_SECTION_SOURCE_Ys': '@(0)@@(0)@@(-115)@@(15)@', 'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(90)@@(90)@'})
+        lengths = {section: 100.0 for section in frames}
+        # Distance scale 4, three lanes: normalized lane 2 is the road center, lane 0 lies 4 m to its left.
+        waypoint = self.junction_waypoint((60, 2, -1, 0, 1), (200, 2, 2, -1, -1), (40, 0, -1, 2, 3), (20, 4, 0, -1, -1))
+        coords = helper.future_point_world_coords(waypoint, 4, 4.0, 3, 3, 4.0,
+                                                  section_frames=frames, section_lengths=lengths)
+        expected = [[115.0, 4.0], [115.0, -61.0], [111.0, -1.0], [5.0, 0.0]]
+        for car, (actual, wanted) in enumerate(zip(coords, expected)):
+            with self.subTest(car=car):
+                self.assertAlmostEqual(actual[0], wanted[0], places=3)
+                self.assertAlmostEqual(actual[1], wanted[1], places=3)
+        self.assertIsNone(helper.future_point_world_coords(waypoint, 4, 4.0, 3, 3, 4.0, section_frames={0: frames[0]},
+                                                           section_lengths={0: 100.0}))
+
+    def test_shortcut_waypoints_without_sections_keep_the_straight_road_mapping(self):
+        waypoint = '& env.veh___609___.abs_pos=10\n& env.veh___609___.on_normalized_lane=1\n& abs(env.veh___609___.v - (8)) <= 0\n'
+        self.assertEqual(helper.future_point_world_coords(waypoint, 1, 4.0, 2, 2, 4.0), [[2.5, 2.0]])
+        self.assertIsNone(helper.future_point_world_coords(waypoint, 2, 4.0, 2, 2, 4.0))
+
+    def test_shortcut_tail_continues_after_last_occurrence_of_reached_waypoint(self):
+        reached = self.junction_waypoint((60, 2, -1, 0, 1))
+        replayed = reached.replace('(40)) <= 4', '(38)) <= 3')
+        on_other_seclet = self.junction_waypoint((60, 2, 1, -1, -1))
+        later = self.junction_waypoint((70, 2, -1, 0, 1))
+        self.assertEqual(helper.last_matching_future_point([reached, later, replayed, later], 0), 2)
+        self.assertEqual(helper.last_matching_future_point([reached, later, on_other_seclet, later], 0), 0)
+
+    @unittest.skipUnless(Path('external/win32/nuXmv.exe' if os.name == 'nt' else 'external/linux64/nuXmv').exists(),
+                         'nuXmv not available')
+    def test_ltl_shortcut_matches_invariant_reachability(self):
+        from .persistent_solver import PersistentSolverPool
+
+        pool = PersistentSolverPool('external')
+        with TemporaryDirectory() as folder:
+            package = Path(folder)
+            model = ('MODULE main\nVAR x : 0..4;\n'
+                     'ASSIGN init(x) := 0; next(x) := case x < 3 : x + 1; TRUE : x; esac;\n')
+            for target in (2, 4):
+                for kind, command in (('INVARSPEC', 'msat_check_invar_bmc -i -a falsification -k 4'),
+                                      ('LTLSPEC', 'msat_check_ltlspec_bmc -k 4')):
+                    with self.subTest(target=target, kind=kind):
+                        spec = helper.shortcut_spec(kind + ' TRUE;', f'& x = {target}')
+                        (package / 'main.smv').write_text(model + spec + '\n')
+                        (package / 'script.cmd').write_text('go_msat\n' + command + '\nquit\n')
+                        result = subprocess.run(pool.command + ['-source', 'script.cmd', 'main.smv'], cwd=package,
+                                                env=pool.env, capture_output=True, text=True, timeout=30)
+                        output = result.stdout + result.stderr
+                        self.assertEqual(result.returncode, 0, output)
+                        self.assertEqual('is false' in output, target == 2, output)
+                        if target == 4:
+                            self.assertIn('no counterexample found', output)
+
+    def test_shortcut_bmc_bound_updates_ltl_and_invariant_commands(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                        and node.name == 'write_bmc_bound')
+        with TemporaryDirectory() as folder:
+            namespace = {'Path': Path, 're': re, 'generated_path_prefix': str(Path(folder) / 'exp')}
+            exec(compile(ast.Module(body=[function], type_ignores=[]), '<bmc bound>', 'exec'), namespace)
+            package = Path(namespace['generated_path_prefix'] + '_config')
+            package.mkdir()
+            path = package / 'script.cmd'
+            for command in ('msat_check_invar_bmc -i -a falsification -k 30',
+                            'msat_check_ltlspec_bmc -N 2 -k 30'):
+                path.write_text('go_msat\n' + command + '\nquit\n')
+                namespace['write_bmc_bound']('_config', 7)
+                self.assertIn(command.replace('-k 30', '-k 7'), path.read_text())
+            path.write_text('check_ltlspec_ic3 -i\n')
+            namespace['write_bmc_bound']('_config', 7)
+            self.assertEqual(path.read_text(), 'check_ltlspec_ic3 -i\n')
+
+    def test_persistent_ltl_query_falls_back_to_native_solver(self):
+        from ctypes import create_string_buffer
+
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                        and node.name == 'run_persistent_query')
+        with TemporaryDirectory() as folder:
+            prefix = str(Path(folder) / 'generated')
+            package = Path(prefix + '_config')
+            package.mkdir()
+            (package / 'script.cmd').write_text('msat_check_ltlspec_bmc -k 30\n')
+            (package / 'debug_trace_array.txt').write_text('stale')
+            pool = SimpleNamespace(check=Mock())
+            fallback = Mock(return_value=b'native result')
+            namespace = {'Path': Path, 'generated_path_prefix': prefix, 'ucd_config_prios_str': ['_config'],
+                         'show_sim_status': Mock(), 'viz_state': helper.VizState(), 'global_counter': 0,
+                         'persistent_pool': pool, 'run_planning_script': fallback}
+            exec(compile(ast.Module(body=[function], type_ignores=[]), '<persistent ltl>', 'exec'), namespace)
+            result = namespace['run_persistent_query']('solve', 'output', create_string_buffer(100), 'full', '_config')
+            self.assertEqual(result, b'native result')
+            pool.check.assert_not_called()
+            fallback.assert_called_once()
+            self.assertEqual((package / 'debug_trace_array.txt').read_text(), '')
+
+    def test_goal_extraction_and_replacement_are_per_configuration(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
+                     and node.name in {'collapse_empty_lines', 'read_spec_from_main_smv', 'write_spec_to_main_smv'}]
+        namespace = {'Path': Path, 're': re}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<goal functions>', 'exec'), namespace)
+        with TemporaryDirectory() as folder:
+            namespace['generated_path_prefix'] = str(Path(folder) / 'exp')
+            goals = {}
+            for name, value, kind in [('_a', 1, 'INVARSPEC'), ('_b', 2, 'LTLSPEC')]:
+                package = Path(namespace['generated_path_prefix'] + name)
+                package.mkdir()
+                (package / 'main.smv').write_text(f'-- INVARSPEC in a comment;\n{kind} !(x = {value});\n')
+                goals[name] = namespace['read_spec_from_main_smv'](name)
+                namespace['write_spec_to_main_smv'](name, 'INVARSPEC FALSE;')
+                namespace['write_spec_to_main_smv'](name, goals[name])
+                self.assertEqual(namespace['read_spec_from_main_smv'](name), f'{kind} !(x = {value});')
+                self.assertIn('-- INVARSPEC in a comment;', (package / 'main.smv').read_text())
+            (Path(namespace['generated_path_prefix'] + '_a') / 'main.smv').write_text('INVARSPEC incomplete')
+            with self.assertRaisesRegex(ValueError, 'No complete INVARSPEC'):
+                namespace['read_spec_from_main_smv']('_a')
+            (Path(namespace['generated_path_prefix'] + '_a') / 'main.smv').write_text('INVARSPEC MORTY_PLACEHOLDER_SPEC;')
+            with self.assertRaisesRegex(ValueError, 'set SPEC'):
+                namespace['read_spec_from_main_smv']('_a')
+
+    def test_evaluation_records_configuration_specific_goal(self):
+        module = ast.parse(Path(__file__).with_name('evaluate_mc_selection.py').read_text())
+        evaluate = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == 'evaluate_child')
+        function = next(node for node in evaluate.body if isinstance(node, ast.FunctionDef) and node.name == 'observe_query')
+        with TemporaryDirectory() as folder:
+            records = []
+            scope = {'namespace': {'global_counter': 1, 'ucd_config_prios_str': ['first', 'second'],
+                                   'mcinput': 'input', 'spec_res': {'first': 'LTLSPEC G goal_1;', 'second': 'INVARSPEC goal_2;'},
+                                   'future_points_str': ['point']},
+                     'template': {}, 'folder': Path(folder), 'queries': records, 'json': json,
+                     'shortcut_spec': helper.shortcut_spec}
+            exec(compile(ast.Module(body=[function], type_ignores=[]), '<observe query>', 'exec'), scope)
+            scope['observe_query']({'priority': 1, 'shortcut': False})
+            scope['observe_query']({'priority': 0, 'shortcut': True, 'point_index': 0})
+            self.assertEqual(records[0]['target'], 'INVARSPEC goal_2;')
+            self.assertEqual(records[1]['target'], 'LTLSPEC G !(TRUE point);')
+
+    def test_detailed_archive_merged_template_is_standalone(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'envmodel_config.tpl.json'
+            tasks = root / 'master_templates'
+            tasks.mkdir()
+            path.write_text(json.dumps({'#TEMPLATE': {'!UCD': True, '!UCD_TASK': 'task_4.tpl.json',
+                                                      'NUMLANES': 2, 'SCALE': '#{ 4 * x }#'}}))
+            (tasks / 'task_4.tpl.json').write_text(json.dumps({
+                'EXTENDS': 'task_0-4.tpl.json', '#TEMPLATE': {'!UCD_EXP_NUM': 4, 'NUMLANES': 4}}))
+            (tasks / 'task_0-4.tpl.json').write_text(json.dumps({'#TEMPLATE': {'NONEGOS': 5}}))
+            config = helper.load_morty_config(path)
+            original = json.loads(json.dumps(config))
+            helper._save_merged_config_to_archive(3, str(root / 'exp'), config)
+            archive = root / 'exp/detailed_archive/run_3'
+            merged_path = archive / 'merged_config.tpl.json'
+            (archive / 'master_templates').mkdir()
+            (archive / 'master_templates/task_4.tpl.json').write_text('{invalid')
+            merged = helper.load_morty_config(merged_path)
+            expected = json.loads(json.dumps(config))
+            expected['#TEMPLATE']['UCD_TASK'] = ''
+            self.assertEqual(merged, expected)
+            self.assertEqual(merged['#TEMPLATE']['SCALE'], '#{ 4 * x }#')
+            self.assertEqual(config, original)
+
+    def test_empty_task_selector_uses_only_central_config(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            (tasks / 'task_4.tpl.json').write_text(json.dumps({
+                '#TEMPLATE': {'UCD_EXP_NUM': 4, 'BMC_CNT': 50, 'NUMLANES': 8}}))
+            (tasks / 'task_0-4.tpl.json').write_text('{invalid')
+            central = {'#TEMPLATE': {'!UCD': True, '!UCD_TASK': '', '!UCD_EXP_NUM': 4,
+                                     '!BMC_CNT': 30, 'NUMLANES': 2}}
+            path.write_text(json.dumps(central))
+            sources = {}
+            config = helper.load_morty_config(path, source_files=sources)
+            self.assertEqual(config['#TEMPLATE'], {'UCD': True, 'UCD_TASK': '', 'UCD_EXP_NUM': 4,
+                                                   'BMC_CNT': 30, 'NUMLANES': 2})
+            self.assertEqual(set(sources), {Path(path.name)})
+            self.assertEqual(json.loads(path.read_text()), central)
+            central['#TEMPLATE']['!UCD_EXP_NUM'] = -1
+            path.write_text(json.dumps(central))
+            with self.assertRaisesRegex(ValueError, 'UCD_EXP_NUM'):
+                helper.load_morty_config(path)
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD_TASK': '', 'UCD_EXP_NUM': 4, 'NUMLANES': 2}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['NUMLANES'], 2)
+
+    def test_detailed_archive_preserves_only_used_config_sources(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'envmodel_config.tpl.json'
+            tasks = root / 'master_templates'
+            tasks.mkdir()
+            path.write_text('{"#TEMPLATE":{"UCD":true,"UCD_TASK":"task_4.tpl.json"}}\n')
+            (tasks / 'task_4.tpl.json').write_text('{"EXTENDS":"task_0-4.tpl.json","#TEMPLATE":{"UCD_EXP_NUM":4}}\n')
+            (tasks / 'task_0-4.tpl.json').write_text('{"#TEMPLATE":{"NUMLANES":4}}\n')
+            (tasks / 'task_7.tpl.json').write_text('{"#TEMPLATE":{"UCD_EXP_NUM":7}}\n')
+            sources = {}
+            config = helper.load_morty_config(path, source_files=sources)
+            self.assertEqual(config['#TEMPLATE']['NUMLANES'], 4)
+            (tasks / 'task_0-4.tpl.json').write_text('{"#TEMPLATE":{"NUMLANES":9}}\n')
+            helper._save_source_configs_to_archive(3, str(root / 'exp'), sources)
+            archive = root / 'exp/detailed_archive/run_3/source_config'
+            self.assertEqual({item.relative_to(archive) for item in archive.rglob('*') if item.is_file()},
+                             {Path('envmodel_config.tpl.json'), Path('master_templates/task_4.tpl.json'),
+                              Path('master_templates/task_0-4.tpl.json')})
+            self.assertEqual(helper.load_morty_config(archive / path.name), config)
+            for relative_path, content in sources.items():
+                self.assertEqual((archive / relative_path).read_bytes(), content)
+
+    def test_source_capture_supports_legacy_range_and_no_task(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'envmodel_config.tpl.json'
+            tasks = root / 'master_templates'
+            tasks.mkdir()
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': 4}}))
+            (tasks / 'task_0-4.tpl.json').write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 4}}))
+            sources = {}
+            helper.load_morty_config(path, source_files=sources)
+            self.assertEqual(set(sources), {Path(path.name), Path('master_templates/task_0-4.tpl.json')})
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': 6}}))
+            helper.load_morty_config(path, source_files=sources)
+            self.assertEqual(set(sources), {Path(path.name)})
+
+    def test_real_task_leaves_and_standalone_evaluation_template(self):
+        from .evaluate_mc_selection import prepare_trial
+
+        source = Path(__file__).parent
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'envmodel_config.tpl.json'
+            shutil.copytree(source / 'master_templates', root / 'master_templates')
+            central = json.loads((source / 'envmodel_config.tpl.json').read_text())
+            for task in range(12):
+                central['#TEMPLATE']['!UCD_TASK'] = f'task_{task}.tpl.json'
+                path.write_text(json.dumps(central))
+                template = helper.load_morty_config(path)['#TEMPLATE']
+                self.assertEqual(template['UCD_EXP_NUM'], task)
+                if task <= 4:
+                    self.assertEqual(template['LATERAL_LC_GRANULARITY'], 10)
+            central['#TEMPLATE']['!UCD_TASK'] = 'task_4.tpl.json'
+            path.write_text(json.dumps(central))
+            config = helper.load_morty_config(path)
+            trial = root / 'trial'
+            prepare_trial(trial, config)
+            standalone = helper.load_morty_config(trial / 'morty/envmodel_config.tpl.json')['#TEMPLATE']
+            self.assertNotIn('UCD_TASK', standalone)
+            self.assertEqual(standalone['UCD_EXP_NUM'], 4)
+            self.assertEqual(standalone['LATERAL_LC_GRANULARITY'], 10)
+            self.assertIn('UCD_TASK', config['#TEMPLATE'])
+
+    def test_central_only_evaluation_snapshot_preserves_opt_out(self):
+        from .evaluate_mc_selection import prepare_trial
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = {'#TEMPLATE': {'UCD': True, 'UCD_TASK': '', 'UCD_EXP_NUM': 4, 'NUMLANES': 2}}
+            trial = root / 'trial'
+            prepare_trial(trial, config)
+            tasks = trial / 'morty/master_templates'
+            tasks.mkdir()
+            (tasks / 'task_4.tpl.json').write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 8}}))
+            standalone = helper.load_morty_config(trial / 'morty/envmodel_config.tpl.json')['#TEMPLATE']
+            self.assertEqual(standalone['UCD_TASK'], '')
+            self.assertEqual(standalone['NUMLANES'], 2)
+
+    def test_explicit_task_inheritance_and_final_fields(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            central = {'#TEMPLATE': {'!UCD': True, '!UCD_TASK': 'task_4.tpl.json', 'VALUE': 1}}
+            path.write_text(json.dumps(central))
+            parent = tasks / 'task_0-4.tpl.json'
+            leaf = tasks / 'task_4.tpl.json'
+            parent.write_text(json.dumps({'EXTENDS': '', '#TEMPLATE': {'VALUE': 2, '!LOCKED': 3}}))
+            leaf.write_text(json.dumps({'EXTENDS': parent.name, '#TEMPLATE': {'VALUE': 4, 'UCD_EXP_NUM': 4}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'],
+                             {'UCD': True, 'UCD_TASK': leaf.name, 'VALUE': 4, 'LOCKED': 3, 'UCD_EXP_NUM': 4})
+            leaf.write_text(json.dumps({'EXTENDS': parent.name, '#TEMPLATE': {'LOCKED': 3}}))
+            with self.assertRaisesRegex(ValueError, 'final parameter.*LOCKED'):
+                helper.load_morty_config(path)
+            parent.write_text(json.dumps({'EXTENDS': leaf.name, '#TEMPLATE': {}}))
+            with self.assertRaisesRegex(ValueError, 'cycle'):
+                helper.load_morty_config(path)
+            parent.write_text(json.dumps({'EXTENDS': 'missing.tpl.json', '#TEMPLATE': {}}))
+            with self.assertRaises(FileNotFoundError):
+                helper.load_morty_config(path)
+            parent.write_text(json.dumps({'EXTENDS': '../outside.tpl.json', '#TEMPLATE': {}}))
+            with self.assertRaisesRegex(ValueError, 'EXTENDS'):
+                helper.load_morty_config(path)
+            parent.write_text(json.dumps({'EXTENDS': 4, '#TEMPLATE': {}}))
+            with self.assertRaisesRegex(ValueError, 'EXTENDS'):
+                helper.load_morty_config(path)
+            parent.write_text(json.dumps({'#TEMPLATE': {}}))
+            leaf.write_text(json.dumps({'EXTENDS': parent.name, '#TEMPLATE': {'UCD_TASK': leaf.name}}))
+            with self.assertRaisesRegex(ValueError, 'UCD_TASK'):
+                helper.load_morty_config(path)
+            self.assertEqual(json.loads(path.read_text()), central)
+            for selector in ('../task_4.tpl.json', 4):
+                path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, 'UCD_TASK': selector}}))
+                with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, 'UCD_TASK'):
+                    helper.load_morty_config(path)
+
+    def test_task_config_overlays_are_optional_and_do_not_modify_sources(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            central = {'#TEMPLATE': {'UCD_EXP_NUM': 11, 'BMC_CNT': 30,
+                                     'UCD_START_SEED': 115, 'FIXED_SECTION_IDs': '@(0)@'}}
+            path.write_text(json.dumps(central))
+            self.assertEqual(helper.load_morty_config(path), central)
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            task_path = tasks / 'task_11.tpl.json'
+            overrides = {'#TEMPLATE': {'BMC_CNT': 50, 'FIXED_SECTION_IDs': '@(0)@@(1)@',
+                                       'UCD_VISU_SCREEN_WIDTH': 700}}
+            task_path.write_text(json.dumps(overrides))
+            config = helper.load_morty_config(path)
+            self.assertEqual(config['#TEMPLATE'], dict(central['#TEMPLATE'], **overrides['#TEMPLATE']))
+            self.assertEqual(json.loads(path.read_text()), central)
+            self.assertEqual(json.loads(task_path.read_text()), overrides)
+            for bad in ({}, {'#TEMPLATE': []}, {'#TEMPLATE': {'UCD_EXP_NUM': 7}},
+                        {'#TEMPLATE': {'UCD_EXP_NUM': True}}):
+                task_path.write_text(json.dumps(bad))
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    helper.load_morty_config(path)
+            task_path.write_text('{invalid')
+            with self.assertRaises(ValueError):
+                helper.load_morty_config(path)
+            for task in (None, -1, True, '11', 11.5):
+                path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': task}}))
+                with self.subTest(task=task), self.assertRaisesRegex(ValueError, 'UCD_EXP_NUM'):
+                    helper.load_morty_config(path)
+
+    def test_task_config_ranges_and_exact_precedence(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            shared = {'#TEMPLATE': {'BMC_CNT': 100}}
+            range_path = tasks / 'task_0-4.tpl.json'
+            range_path.write_text(json.dumps(shared))
+            for task in range(6):
+                central = {'#TEMPLATE': {'UCD_EXP_NUM': task, 'BMC_CNT': 30}}
+                path.write_text(json.dumps(central))
+                config = helper.load_morty_config(path)['#TEMPLATE']
+                self.assertEqual(config['UCD_EXP_NUM'], task)
+                self.assertEqual(config['BMC_CNT'], 100 if task <= 4 else 30)
+                self.assertEqual(json.loads(path.read_text()), central)
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': 2, 'BMC_CNT': 30}}))
+            overlap = tasks / 'task_2-6.tpl.json'
+            overlap.write_text(json.dumps({'#TEMPLATE': {'BMC_CNT': 200}}))
+            with self.assertRaisesRegex(ValueError, 'Overlapping'):
+                helper.load_morty_config(path)
+            exact = tasks / 'task_2.tpl.json'
+            exact.write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 8}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'],
+                             {'UCD_EXP_NUM': 2, 'BMC_CNT': 30, 'NUMLANES': 8})
+            exact.unlink()
+            overlap.unlink()
+            range_path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': 4}}))
+            with self.assertRaisesRegex(ValueError, 'cannot change UCD_EXP_NUM'):
+                helper.load_morty_config(path)
+            range_path.unlink()
+            (tasks / 'task_4-0.tpl.json').write_text(json.dumps(shared))
+            with self.assertRaisesRegex(ValueError, 'reversed'):
+                helper.load_morty_config(path)
+
+    def test_ucd_final_parameters_are_normalized_and_protected(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            central = {'#TEMPLATE': {'!UCD': True, '!UCD_EXP_NUM': 2,
+                                     '!BMC_CNT': 30, 'NUMLANES': 2, 'TEXT': '!literal'}}
+            path.write_text(json.dumps(central))
+            expected = {'UCD': True, 'UCD_EXP_NUM': 2, 'BMC_CNT': 30,
+                        'NUMLANES': 2, 'TEXT': '!literal'}
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], expected)
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            task_path = tasks / 'task_0-4.tpl.json'
+            task_path.write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 4, '!EXTRA': 7}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], dict(expected, NUMLANES=4, EXTRA=7))
+            for override in ({'BMC_CNT': 50}, {'BMC_CNT': 30}, {'!BMC_CNT': 50},
+                             {'UCD_EXP_NUM': 2}, {'UCD': False}):
+                task_path.write_text(json.dumps({'#TEMPLATE': override}))
+                with self.subTest(override=override), self.assertRaisesRegex(ValueError, 'final parameter'):
+                    helper.load_morty_config(path)
+            exact = tasks / 'task_2.tpl.json'
+            exact.write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 8}}))
+            with self.assertRaisesRegex(ValueError, r'task_0-4\.tpl\.json cannot override final parameter\(s\) UCD '):
+                helper.load_morty_config(path)
+            task_path.write_text(json.dumps({'#TEMPLATE': {'NUMLANES': 4}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], dict(expected, NUMLANES=8))
+            exact.write_text(json.dumps({'#TEMPLATE': {'BMC_CNT': 50}}))
+            with self.assertRaisesRegex(ValueError, 'BMC_CNT'):
+                helper.load_morty_config(path)
+            self.assertEqual(json.loads(path.read_text()), central)
+            for fields in ({'!BMC_CNT': 30, 'BMC_CNT': 30}, {'!': 1}, {'!!BMC_CNT': 30}):
+                path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, **fields}}))
+                with self.subTest(fields=fields), self.assertRaises(ValueError):
+                    helper.load_morty_config(path)
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD': False, '!BMC_CNT': 30}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], {'UCD': False, '!BMC_CNT': 30})
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, '!BMC_CNT': 30}}))
+            with self.assertRaisesRegex(ValueError, r'task_2\.tpl\.json cannot override'):
+                helper.load_morty_config(path)
+            exact.unlink()
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE'], {'UCD': True, 'BMC_CNT': 30})
+
+    def test_stitching_uses_task_priorities(self):
+        from . import stitch_gifs, stitch_pngs
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD_EXP_NUM': 10, 'UCD_CONFIG_PRIOS': 'central;'}}))
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            (tasks / 'task_10.tpl.json').write_text(json.dumps({'#TEMPLATE': {'UCD_CONFIG_PRIOS': 'task;other;'}}))
+            for module in (stitch_gifs, stitch_pngs):
+                with patch.object(module, '_TPL_JSON', path):
+                    self.assertEqual(module.load_config_prios_from_template(), ['task', 'other'])
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_addons_expand_per_configuration_during_input_preparation(self):
+        import ctypes
+
+        library = ctypes.CDLL(str(Path('lib/libvfm.so').resolve()))
+        library.expandScript.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        library.expandScript.restype = ctypes.c_char_p
+        library.setMortyLiveMode.argtypes = [ctypes.c_bool]
+        library.setMortyLiveMode(True)
+        previous_directory = os.getcwd()
+        try:
+            with TemporaryDirectory() as folder:
+                os.chdir(folder)
+                Path('morty').mkdir()
+                template = {'_GENERATED_PATH': './exp', '_ENVMODEL_PATH': './templates',
+                            'UCD_CONFIG_PRIOS': '_config_a;_config_b', 'UCD_EXP_NUM': 4}
+                Path('morty/envmodel_config.tpl.json').write_text(json.dumps({'#TEMPLATE': template}))
+                Path('morty/envmodel_config.json').write_text(json.dumps({
+                    '_config_a': {'EXAMPLE_VALUE': 0, 'UCD_JUNCTION_MIN_SPEED': 0},
+                    '_config_b': {'EXAMPLE_VALUE': 3, 'UCD_JUNCTION_MIN_SPEED': 4},
+                }))
+                for name in ['a', 'b']:
+                    package = Path('exp_config_' + name)
+                    package.mkdir()
+                    (package / 'scaling_info.txt').write_text(
+                        '-- TIMESCALING((((1))))GNILACSEMIT\n'
+                        '-- DISTANCESCALING((((1))))GNILACSECNATSID\n'
+                        '-- GEOMETRYSCALING((((1))))GNILACSYRTEMOEG\n')
+                    (package / 'main.smv').write_text(
+                        '--SPEC-STUFF\n--ADDONS\n'
+                        'INVAR x > @{UCD_JUNCTION_MIN_SPEED}@.eval[0];\n'
+                        'INVAR y = @{EXAMPLE_VALUE * 2}@.eval[0];\n'
+                        '--EO-ADDONS\nINVARSPEC TRUE;\n--EO-SPEC-STUFF\n')
+                buffer = ctypes.create_string_buffer(1000)
+                script = b'@{0,1,1,1,0,0;}@.prepareInputForMortyUCD[0,2,2,AUTO]'
+                for _ in range(2):
+                    library.expandScript(script, buffer, ctypes.sizeof(buffer))
+                    for name, speed, example in [('a', 0, 0), ('b', 4, 6)]:
+                        main = Path('exp_config_' + name, 'main.smv').read_text()
+                        self.assertIn(f'INVAR x > {speed};', main)
+                        self.assertIn(f'INVAR y = {example};', main)
+                        self.assertNotIn('@{', main)
+                        self.assertEqual(main.count('-- INIT CONSTRAINTS'), 1)
+        finally:
+            os.chdir(previous_directory)
+            library.setMortyLiveMode(False)
+
+    def test_recorded_cycle_frame_uses_post_recycling_state(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                        and node.name == '_update_recorded_cycle_frame')
+        namespace = {}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), '<recorded cycle>', 'exec'), namespace)
+        update = namespace['_update_recorded_cycle_frame']
+        for legacy in [False, True]:
+            with self.subTest(legacy=legacy):
+                frames = ['intermediate', 'before recycling']
+                renderer = SimpleNamespace(render=Mock(return_value='after recycling'))
+                env = SimpleNamespace(recording=True, env=renderer,
+                                      recorded_frames=2 if legacy else frames,
+                                      video_recorder=SimpleNamespace(recorded_frames=frames))
+                update(env)
+                self.assertEqual(frames, ['intermediate', 'after recycling'])
+                renderer.render.assert_called_once()
+                env.recording = False
+                update(env)
+                renderer.render.assert_called_once()
+
+    def test_recorded_cycle_frame_updates_real_video_buffer(self):
+        import gymnasium
+        import imageio.v2 as imageio
+        import numpy as np
+        from gymnasium.wrappers import RecordVideo
+
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ('_start_recording', '_stop_recording', '_update_recorded_cycle_frame')]
+        namespace = {'RecordVideo': RecordVideo}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<recording>', 'exec'), namespace)
+
+        class FrameEnv(gymnasium.Env):
+            metadata = {'render_fps': 2}
+            render_mode = 'rgb_array'
+
+            def __init__(self):
+                self.value = 0
+
+            def render(self):
+                return np.full((16, 16, 3), self.value, dtype=np.uint8)
+
+        with TemporaryDirectory() as folder:
+            base = FrameEnv()
+            env = RecordVideo(base, video_folder=folder, episode_trigger=lambda episode: True)
+            try:
+                namespace['_start_recording'](env, 'cycle')
+                frames = env.recorded_frames if isinstance(env.recorded_frames, list) else env.video_recorder.recorded_frames
+                self.assertEqual(len(frames), 1)
+                base.value = 127
+                namespace['_update_recorded_cycle_frame'](env)
+                self.assertEqual(len(frames), 1)
+                np.testing.assert_array_equal(frames[0], np.full((16, 16, 3), 127, dtype=np.uint8))
+            finally:
+                namespace['_stop_recording'](env)
+                env.close()
+            video = next(Path(folder).glob('*.mp4'))
+            reader = imageio.get_reader(str(video))
+            try:
+                self.assertAlmostEqual(float(np.mean(reader.get_data(0))), 127, delta=3)
+            finally:
+                reader.close()
+
+    def test_video_recording_preserves_twenty_cycle_simulation(self):
+        import gymnasium
+        import highway_env
+        import numpy as np
+        from gymnasium.wrappers import RecordVideo
+
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ('_start_recording', '_stop_recording', '_update_recorded_cycle_frame')]
+        namespace = {'RecordVideo': RecordVideo}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<recording>', 'exec'), namespace)
+        config = {
+            'controlled_vehicles': 2, 'vehicles_count': 0, 'lanes_count': 2,
+            'simulation_frequency': 60, 'policy_frequency': 2,
+            'screen_width': 160, 'screen_height': 100, 'real_time_rendering': False,
+            'offscreen_rendering': True,
+            'action': {'type': 'MultiAgentAction', 'action_config': {'type': 'ContinuousAction'}},
+        }
+        with TemporaryDirectory() as folder, patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
+            plain = gymnasium.make('highway-v0', render_mode=None, config=config)
+            visual = gymnasium.make('highway-v0', render_mode='rgb_array', config=config)
+            plain.reset(seed=12010)
+            visual.reset(seed=12010)
+            visual.render()
+            visual.unwrapped.viewer.enabled = True
+            recording = RecordVideo(visual, video_folder=folder, episode_trigger=lambda episode: True)
+            recording.unwrapped.set_record_video_wrapper(recording)
+            try:
+                namespace['_start_recording'](recording, 'cycle')
+                for cycle in range(20):
+                    action = ([0.05, 0.02], [-0.05, -0.02])
+                    plain.step(action)
+                    recording.step(action)
+                    if cycle in (0, 5, 10, 15):
+                        for env in (plain, recording):
+                            env.unwrapped.controlled_vehicles[0].position[0] += 5
+                    namespace['_update_recorded_cycle_frame'](recording)
+                    for expected, actual in zip(plain.unwrapped.controlled_vehicles,
+                                                recording.unwrapped.controlled_vehicles):
+                        np.testing.assert_array_equal(expected.position, actual.position)
+                        self.assertEqual(expected.speed, actual.speed)
+                        self.assertEqual(expected.heading, actual.heading)
+                frames = (recording.recorded_frames if isinstance(recording.recorded_frames, list)
+                          else recording.video_recorder.recorded_frames)
+                np.testing.assert_array_equal(frames[-1], visual.render())
+            finally:
+                namespace['_stop_recording'](recording)
+                recording.close()
+                plain.close()
+
     def test_junction_recycling_uses_model_scale_and_avoids_occupied_spawn(self):
         import numpy as np
         from highway_env.vehicle.kinematics import Vehicle
@@ -100,6 +842,128 @@ class LiveModeTests(unittest.TestCase):
                                                           collision_vehicles=[car, other]), [0])
         np.testing.assert_allclose(car.position, [70, 0], atol=1e-8)
 
+    def test_junction_runs_start_as_one_recycled_wave(self):
+        import numpy as np
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = helper.fixed_section_frames({
+            'FIXED_SECTION_IDs': '@(0)@@(1)@@(2)@@(3)@', 'FIXED_SECTION_SOURCE_Xs': '@(0)@@(130)@@(115)@@(115)@',
+            'FIXED_SECTION_SOURCE_Ys': '@(0)@@(0)@@(-115)@@(15)@', 'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(90)@@(90)@'})
+        lengths = {section: 100.0 for section in frames}
+        lanes = [0, 4, 4, 8, 0, 4]
+        vehicles = [Vehicle(None, [0.0, 0.0]) for _ in lanes]
+        spawn = {'speed_range': (10, 15), 'rng': np.random.default_rng(0), 'reaction_time': 0.5, 'clearance': 1.0}
+        self.assertTrue(helper.place_junction_wave(vehicles, frames, lengths, 4, 4, lanes, **spawn))
+        for index, (vehicle, lane) in enumerate(zip(vehicles, lanes)):
+            source = frames[helper.junction_route(index)[0]]
+            long_pos, lat_pos = helper.world_to_frame(source, *vehicle.position, 4)
+            latest_stop = 95 - vehicle.speed ** 2 / 6
+            self.assertAlmostEqual(lat_pos, lane)
+            self.assertEqual(vehicle.heading, source[0])
+            self.assertTrue(10 <= vehicle.speed <= 15)
+            self.assertTrue(0 <= long_pos <= latest_stop + 1e-9)
+            if index < 2:  # The first vehicle of each route is as close to the junction as possible.
+                self.assertAlmostEqual(long_pos, min(80, latest_stop))
+
+        placed = [vehicle.position.copy() for vehicle in vehicles]
+        self.assertFalse(helper.place_junction_wave(vehicles, frames, {**lengths, 0: 10.0, 2: 10.0}, 4, 4, lanes,
+                                                    **spawn))
+        for vehicle, position in zip(vehicles, placed):
+            np.testing.assert_array_equal(vehicle.position, position)
+
+    def test_junction_recycling_spawn_margins_are_configurable(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+
+        def spawn(other, **margins):
+            car = Vehicle(None, [112, 0], speed=10)
+            self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                                                              collision_vehicles=[car, other], **margins), [0])
+            return car.position[0]
+
+        # Spawning starts at 78.33 m, where a 10 m/s car can still stop 5 m before the junction.
+        # Neighboring lane: boxes enlarged by 5 m need 12.2 m between centers, by 1 m 6.7 m.
+        self.assertAlmostEqual(spawn(Vehicle(None, [80, 4])), 100 / 3 + 35)
+        self.assertAlmostEqual(spawn(Vehicle(None, [80, 4]), clearance=1), 100 / 3 + 41)
+        # Same lane, equal speed: bumper gap of 10 m/s times the reaction time.
+        self.assertAlmostEqual(spawn(Vehicle(None, [85, 0], speed=10), clearance=1), 100 / 3 + 36)
+        self.assertAlmostEqual(spawn(Vehicle(None, [85, 0], speed=10), clearance=1, reaction_time=0.5),
+                               100 / 3 + 41)
+
+    def test_junction_recycling_leaves_braking_gap_to_slower_car_ahead(self):
+        import numpy as np
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+        car = Vehicle(None, [112, 0], speed=15)
+        slow = Vehicle(None, [60, 1], speed=0)
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                                                          collision_vehicles=[car, slow]), [0])
+        # 15 m/s * 1 s reaction + 15^2 / (2 * 3) braking + half lengths of both cars.
+        self.assertLessEqual(car.position[0], 60 - 15 - 37.5 - car.LENGTH)
+        self.assertEqual(car.speed, 15)
+
+    def test_junction_recycling_keeps_gap_to_faster_follower_and_crossing_traffic(self):
+        import numpy as np
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+        car = Vehicle(None, [112, 0], speed=10)
+        fast = Vehicle(None, [0, 0], speed=20)
+        crossing = Vehicle(None, [60, 0], heading=np.pi / 2, speed=20)
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                                                          collision_vehicles=[car, fast, crossing]), [0])
+        self.assertGreaterEqual(car.position[0] - car.LENGTH, 20 + (400 - 100) / 6)
+        self.assertLessEqual(car.position[0] + 100 / 6, 95)
+
+    def test_junction_recycling_caps_speed_to_stop_before_junction(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+        car = Vehicle(None, [112, 0], speed=40)
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4), [0])
+        self.assertAlmostEqual(car.speed, (2 * 3 * 95) ** 0.5)
+        self.assertAlmostEqual(car.position[0], 0)
+
+    def test_junction_recycling_randomizes_speed_with_safety_limit(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+        car = Vehicle(None, [112, 0], speed=2)
+        rng = Mock()
+        rng.uniform.return_value = 20
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                         speed_range=(10, 70), rng=rng), [0])
+        rng.uniform.assert_called_once_with(10, 70)
+        self.assertEqual(car.speed, 20)
+
+        car.position[:] = [112, 0]
+        rng.uniform.return_value = 70
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                         speed_range=(10, 70), rng=rng), [0])
+        self.assertAlmostEqual(car.speed, (2 * 3 * 95) ** 0.5)
+
+        car.position[:] = [112, 0]
+        rng.reset_mock()
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 10}, 2, 4,
+                         speed_range=(10, 70), rng=rng), [])
+        rng.uniform.assert_not_called()
+        self.assertAlmostEqual(car.speed, (2 * 3 * 95) ** 0.5)
+
+    def test_junction_recycling_uses_randomized_speed_for_following_gap(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+        car = Vehicle(None, [112, 0], speed=2)
+        slow = Vehicle(None, [60, 1], speed=0)
+        rng = Mock()
+        rng.uniform.return_value = 15
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                         collision_vehicles=[car, slow], speed_range=(10, 70), rng=rng), [0])
+        self.assertEqual(car.speed, 15)
+        self.assertLessEqual(car.position[0], 60 - 15 - 37.5 - car.LENGTH)
+
     def test_junction_recycling_refreshes_live_window(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
         block = next(node for node in ast.walk(module) if isinstance(node, ast.If)
@@ -117,14 +981,139 @@ class LiveModeTests(unittest.TestCase):
             return [0]
 
         env.render.side_effect = lambda: self.assertEqual(vehicle.position[0], 0)
-        namespace = {'exp_num': 11, 'env': env, 'args': SimpleNamespace(force_head=True),
-                     'recycle_junction_vehicles': recycle, 'section_frames': {}, 'section_lengths': {}, 'lat_center': 0,
-                     'dist_scale': 4,
+        recycle_mock = Mock(side_effect=recycle)
+        rng = Mock()
+        namespace = {'exp_num': 11, 'env': env,
+                     'args': SimpleNamespace(force_head=True, junction_batch_recycling=False,
+                                             junction_recycle_reaction_time=0.5, junction_recycle_clearance=1.0),
+                     'junction_recycling_due': helper.junction_recycling_due, 'POLICY_FREQUENCY': 2,
+                     'recycle_junction_vehicles': recycle_mock, 'section_frames': {}, 'section_lengths': {}, 'lat_center': 0,
+                     'dist_scale': 4, 'recycle_brake_decel': 3.0, 'min_start_speed': 10, 'max_start_speed': 15,
+                     'max_speed': 70, 'np': SimpleNamespace(random=rng),
                      'viz_state': SimpleNamespace(trajectories={}), 'print': Mock()}
         exec(code, namespace)
+        self.assertEqual(recycle_mock.call_args.kwargs['speed_range'], (10, 15))
+        self.assertEqual(recycle_mock.call_args.kwargs['threshold'], 10)
+        self.assertEqual(recycle_mock.call_args.kwargs['reaction_time'], 0.5)
+        self.assertEqual(recycle_mock.call_args.kwargs['clearance'], 1.0)
+        self.assertIs(recycle_mock.call_args.kwargs['rng'], rng)
         env.render.assert_called_once_with()
         self.assertEqual(namespace['obs'], 'observed')
         self.assertTrue(namespace['recycled_last_step'])
+
+    def test_junction_batch_recycling_waits_for_replan_goal_or_exit_end(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = helper.fixed_section_frames({
+            'FIXED_SECTION_IDs': '@(0)@@(1)@@(2)@@(3)@', 'FIXED_SECTION_SOURCE_Xs': '@(0)@@(130)@@(115)@@(115)@',
+            'FIXED_SECTION_SOURCE_Ys': '@(0)@@(0)@@(-115)@@(15)@', 'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(90)@@(90)@'})
+        lengths = {section: 100.0 for section in frames}
+
+        def car(section, long_pos, speed=15):
+            return Vehicle(None, helper.frame_to_world(frames[section], long_pos, 4, 4), frames[section][0], speed)
+
+        def due(*vehicles, plan_continues=True):
+            return helper.junction_recycling_due(list(vehicles), frames, lengths, 4, 4, plan_continues=plan_continues)
+
+        approaching = car(2, 50)
+        self.assertTrue(due(car(1, 20), approaching, plan_continues=False))
+        self.assertFalse(due(car(1, 20), approaching))
+        # 15 m/s: 7.5 m during the next step + 37.5 m braking distance + 5 m margin before the 100 m exit end.
+        self.assertFalse(due(car(1, 49), approaching))
+        self.assertTrue(due(car(1, 51), approaching))
+        self.assertTrue(due(car(1, 20), car(3, 1)))
+
+    def test_junction_recycling_waits_while_stored_plan_continues(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        block = next(node for node in ast.walk(module) if isinstance(node, ast.If)
+                     and ast.unparse(node.test).startswith('exp_num == 11 and all('))
+        code = compile(ast.fix_missing_locations(ast.Module(body=[block], type_ignores=[])),
+                       '<junction recycling>', 'exec')
+        vehicle = SimpleNamespace(crashed=False, position=[100, 0])
+        env = SimpleNamespace(unwrapped=SimpleNamespace(road=SimpleNamespace(vehicles=[vehicle]),
+                                                        controlled_vehicles=[vehicle]))
+        with TemporaryDirectory() as folder:
+            prefix = str(Path(folder) / 'exp')
+            Path(prefix + '_config').mkdir()
+            (Path(prefix + '_config') / 'future_point_2.txt').write_text('waypoint')
+            for batching, waypoint, expected in ((True, True, True), (True, False, False), (False, True, False)):
+                with self.subTest(batching=batching, waypoint=waypoint):
+                    due, recycle = Mock(return_value=False), Mock()
+                    namespace = {'exp_num': 11, 'env': env, 'args': SimpleNamespace(junction_batch_recycling=batching),
+                                 'use_shortcut': True, 'selected_config': '_config' if waypoint else '_other',
+                                 'generated_path_prefix': prefix, 'os': os, 'POLICY_FREQUENCY': 2,
+                                 'junction_recycling_due': due, 'recycle_junction_vehicles': recycle,
+                                 'section_frames': {}, 'section_lengths': {}, 'lat_center': 0, 'dist_scale': 4,
+                                 'recycle_brake_decel': 3.0, 'recycled_last_step': False}
+                    exec(code, namespace)
+                    self.assertIs(due.call_args.kwargs['plan_continues'], expected)
+                    self.assertEqual(due.call_args.kwargs['step_seconds'], 0.5)
+                    self.assertEqual(due.call_args.kwargs['threshold'], 0 if batching else 10)
+                    recycle.assert_not_called()
+                    self.assertFalse(namespace['recycled_last_step'])
+
+    def test_camera_framing_hysteresis_delays_vehicle_appearances_and_disappearances(self):
+        framing = helper.CameraFramingState(
+            padding=10, transition_hold_frames=2, transition_alpha=0.15)
+        initial = framing.update({"xmin": 0, "ymin": 0, "xmax": 100, "ymax": 20})
+        self.assertEqual(initial, {"xmin": -10, "ymin": -10, "xmax": 110, "ymax": 30})
+
+        within_padding = framing.update(
+            {"xmin": -9, "ymin": -9, "xmax": 109, "ymax": 29})
+        self.assertEqual(within_padding, initial)
+
+        expanded = framing.update(
+            {"xmin": -11, "ymin": -11, "xmax": 111, "ymax": 31})
+        self.assertEqual(expanded, initial)
+        self.assertEqual(framing.update(
+            {"xmin": -11, "ymin": -11, "xmax": 111, "ymax": 31}), initial)
+        expanded = framing.update(
+            {"xmin": -11, "ymin": -11, "xmax": 111, "ymax": 31})
+        self.assertLess(expanded["xmin"], initial["xmin"])
+        self.assertGreater(expanded["xmin"], -21)
+        self.assertGreater(expanded["xmax"], initial["xmax"])
+        self.assertLess(expanded["xmax"], 121)
+        continued = framing.update(
+            {"xmin": -11, "ymin": -11, "xmax": 111, "ymax": 31})
+        self.assertLess(continued["xmin"], expanded["xmin"])
+        self.assertGreater(continued["xmax"], expanded["xmax"])
+
+        contracted = {"xmin": 20, "ymin": 2, "xmax": 80, "ymax": 18}
+        self.assertEqual(framing.update(contracted), continued)
+        self.assertEqual(framing.hold_current(), continued)
+        self.assertEqual(framing.update(contracted), continued)
+        self.assertEqual(framing.update(contracted), continued)
+        eased = framing.update(contracted)
+        self.assertLess(eased["xmin"], 10)
+        self.assertGreater(eased["xmin"], continued["xmin"])
+        self.assertGreater(eased["xmax"], 90)
+        self.assertLess(eased["xmax"], continued["xmax"])
+        self.assertTrue(eased["xmin"] <= contracted["xmin"] - 10)
+        self.assertTrue(eased["xmax"] >= contracted["xmax"] + 10)
+
+    def test_json_visualization_settings(self):
+        for task in (1, 7, 11):
+            settings = helper.load_visualization_settings({'UCD_EXP_NUM': task})
+            self.assertEqual((settings['screen_width'], settings['screen_height']),
+                             (700, 700) if task == 11 else (1500, 200))
+            self.assertEqual(settings['zoom_to_roads'], 4 if task == 11 else -1)
+        settings = helper.load_visualization_settings({
+            'UCD_VISU_ZOOM_TO_ROADS': -2, 'UCD_VISU_SCREEN_WIDTH': 900,
+            'UCD_VISU_SCREEN_HEIGHT': 300, 'UCD_VISU_CAMERA_PADDING_M': 5,
+            'UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES': 0, 'UCD_VISU_CAMERA_TRANSITION_ALPHA': 1})
+        self.assertEqual(settings, dict(zoom_to_roads=-2, screen_width=900, screen_height=300,
+                                        camera_padding=5, camera_hold_frames=0, camera_alpha=1))
+        for key, values in {
+            'UCD_VISU_ZOOM_TO_ROADS': (0, True, None, '2', float('nan'), float('inf')),
+            'UCD_VISU_SCREEN_WIDTH': (0, -1, 1.5, True),
+            'UCD_VISU_SCREEN_HEIGHT': (0, -1, 1.5, True),
+            'UCD_VISU_CAMERA_PADDING_M': (-1, False, float('inf')),
+            'UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES': (-1, 1.5, False),
+            'UCD_VISU_CAMERA_TRANSITION_ALPHA': (0, -1, 1.1, True, float('nan')),
+        }.items():
+            for value in values:
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    helper.load_visualization_settings({key: value})
 
     def test_smv_parked_specialization_requires_stationary_lane_hold(self):
         from .evaluate_smv_encodings import freeze_parked
@@ -177,7 +1166,8 @@ class LiveModeTests(unittest.TestCase):
             'start_seed': 0, 'steps_per_run': 300, 'heading_adaptation': -0.5,
             'allow_blind_steps': 1, 'allow_crashed_steps': 1, 'min_iterations': 2,
             'mc_selection': 'all', 'shortcut_bmc_slack': None, 'shortcut_probe_points': 0,
-            'persistent_solver': False,
+            'persistent_solver': False, 'junction_batch_recycling': False,
+            'junction_recycle_reaction_time': 1.0, 'junction_recycle_clearance': 5.0,
         })
         settings = helper.load_run_settings({'UCD_MC_SELECTION': 'priority', 'UCD_START_SEED': 7,
                                              'UCD_ALLOW_BLIND_STEPS': 0, 'UCD_MIN_ITERATIONS': 0})
@@ -194,7 +1184,11 @@ class LiveModeTests(unittest.TestCase):
                            ('UCD_ALLOW_BLIND_STEPS', 1.5), ('UCD_MIN_ITERATIONS', '0'),
                            ('UCD_HEADING_ADAPTATION', float('nan')),
                            ('UCD_HEADING_ADAPTATION', float('inf')),
-                           ('UCD_HEADING_ADAPTATION', False)]:
+                           ('UCD_HEADING_ADAPTATION', False),
+                           ('UCD_JUNCTION_BATCH_RECYCLING', 1),
+                           ('UCD_JUNCTION_RECYCLE_REACTION_TIME', -0.5),
+                           ('UCD_JUNCTION_RECYCLE_CLEARANCE', float('nan')),
+                           ('UCD_JUNCTION_RECYCLE_CLEARANCE', True)]:
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
                 helper.load_run_settings({key: value})
 
@@ -216,6 +1210,7 @@ class LiveModeTests(unittest.TestCase):
         with (
             patch('sys.argv', ['morty', *options]),
             patch('shutil.which', return_value='/usr/bin/timeout'),
+            patch.object(helper, 'load_morty_config', return_value={'#TEMPLATE': template or {}}),
         ):
             exec(compile(ast.Module(body=module.body[:plotting_start], type_ignores=[]),
                          '<driver options>', 'exec'), namespace)
@@ -230,13 +1225,107 @@ class LiveModeTests(unittest.TestCase):
                 self.assertFalse(args.force_snapshots)
                 self.assertEqual(args.mc_selection, 'all')
 
-    def test_adaptive_selection_is_live_only_and_opt_in(self):
+    def test_road_zoom_options(self):
+        self.assertEqual(self.parse_driver_options().zoom_to_roads, -1)
+        for value in (-2.0, -0.5, 0.5, 1.0, 2.0):
+            self.assertEqual(self.parse_driver_options(
+                template={'UCD_VISU_ZOOM_TO_ROADS': value}).zoom_to_roads, value)
+        for option in ('--fit_roads', '--fit-roads', '--zoom_to_roads=2', '--zoom-to-roads=2'):
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.parse_driver_options(option)
+
+    def test_camera_padding_options(self):
+        self.assertEqual(self.parse_driver_options().camera_padding, helper.CAMERA_PADDING_M)
+        for value in (0, 2, 2.5):
+            self.assertEqual(self.parse_driver_options(
+                template={'UCD_VISU_CAMERA_PADDING_M': value}).camera_padding, value)
+        for value in ('-1', 'nan', 'inf', '-inf', 'invalid'):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.parse_driver_options(f'--camera_padding={value}')
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.parse_driver_options('--camera_padding=2')
+
+    def test_road_zoom_preserves_center_and_scales_fit(self):
+        import numpy as np
+
+        surface = SimpleNamespace(get_width=lambda: 400, get_height=lambda: 200)
+        bounds = {'xmin': 10, 'ymin': 20, 'xmax': 110, 'ymax': 70}
+        for zoom in (0.5, 1.0, 2.0):
+            helper.set_world_surface_camera(surface, bounds, zoom)
+            self.assertAlmostEqual(surface.scaling, 4 * zoom)
+            np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [60, 45])
+
+    def test_road_zoom_applies_only_to_loaded_background(self):
+        import highway_env
+        import numpy as np
+        import pygame
+        from highway_env.road.graphics import RoadGraphics, WorldSurface
+
+        image = pygame.Surface((10, 10))
+        bg_state = {'image': image, 'converted': False}
+        road = SimpleNamespace(vehicles=[object()])
+        env = SimpleNamespace(unwrapped=SimpleNamespace(road=road))
+        scene = {'xmin': 10, 'ymin': 20, 'xmax': 110, 'ymax': 70}
+        with patch.object(WorldSurface, 'move_display_window_to', WorldSurface.move_display_window_to), \
+             patch.object(WorldSurface, '_morty_camera_patched', False, create=True), \
+             patch.object(RoadGraphics, '_morty_bg_patched', True, create=True), \
+             patch.object(highway_env, '_display_env', None, create=True), \
+             patch.object(highway_env, '_morty_bg_state', None, create=True), \
+             patch.object(highway_env, '_morty_bg_num_lanes', None, create=True), \
+             patch.object(highway_env, '_morty_bg_zoom', None, create=True), \
+             patch.object(highway_env, '_morty_camera_settings', {}, create=True), \
+             patch.object(helper, 'get_road_world_rect', return_value=(0, 0, 100, 50)), \
+             patch.object(helper, 'get_background_content_pixel_bbox', return_value=(0, 0, 10, 10)), \
+             patch.object(helper, 'get_background_content_world_rect', return_value=(0, 0, 100, 50)), \
+             patch.object(helper, 'get_scene_bounding_box', return_value=scene):
+            for zoom in (0.5, 1.0, 2.0):
+                helper.install_world_surface_patches(bg_state, 2, road_zoom=zoom)
+                highway_env._display_env = env
+                surface = WorldSurface((400, 200), 0, pygame.Surface((400, 200)))
+                surface.move_display_window_to([0, 0])
+                self.assertAlmostEqual(surface.scaling, 200 / 110 * zoom)
+                np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [50, 25])
+                road.vehicles = []
+                surface.move_display_window_to([0, 0])
+                self.assertAlmostEqual(surface.scaling, 200 / 110 * zoom)
+                road.vehicles = [object()]
+
+            bg_state['image'] = None
+            surface = WorldSurface((400, 200), 0, pygame.Surface((400, 200)))
+            surface.move_display_window_to([0, 0])
+            self.assertAlmostEqual(surface.scaling, 200 / 110)
+            np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [60, 45])
+            bg_state['image'] = image
+            surface.move_display_window_to([0, 0])
+            self.assertAlmostEqual(surface.scaling, 2 * 200 / 110)
+            np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [50, 25])
+
+            for zoom in (-0.5, -2.0):
+                helper.install_world_surface_patches(bg_state, 2, road_zoom=zoom, camera_settings={
+                    'padding': 5, 'transition_hold_frames': 0, 'transition_alpha': 0.5})
+                highway_env._display_env = env
+                surface = WorldSurface((400, 200), 0, pygame.Surface((400, 200)))
+                surface.move_display_window_to([0, 0])
+                self.assertAlmostEqual(surface.scaling, 200 / 60 * abs(zoom))
+                np.testing.assert_allclose(surface.origin + np.array([400, 200]) / (2 * surface.scaling), [60, 45])
+                self.assertEqual(surface._morty_camera_framing.transition_hold_frames, 0)
+                self.assertEqual(surface._morty_camera_framing.transition_alpha, 0.5)
+                road.vehicles = []
+                surface.move_display_window_to([0, 0])
+                self.assertAlmostEqual(surface.scaling, 200 / 60 * abs(zoom))
+                road.vehicles = [object()]
+
+    def test_selective_planning_is_available_in_both_modes(self):
         for policy in ['adaptive', 'priority']:
-            template = {'UCD_MC_SELECTION': policy}
-            with self.subTest(policy=policy):
-                self.assertEqual(self.parse_driver_options('--live', template=template).mc_selection, policy)
-                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                    self.parse_driver_options(template=template)
+            for options in [(), ('--live',), ('--record_video',)]:
+                template = {'UCD_MC_SELECTION': policy, 'UCD_PERSISTENT_SOLVER': True}
+                with self.subTest(policy=policy, options=options):
+                    args = self.parse_driver_options(*options, template=template)
+                    self.assertEqual(args.mc_selection, policy)
+                    self.assertTrue(args.persistent_solver)
+            with self.subTest(policy=policy, options='dryrun'), contextlib.redirect_stderr(io.StringIO()), \
+                 self.assertRaises(SystemExit):
+                self.parse_driver_options('--dryrun', template=template)
 
     def test_behavior_settings_cannot_be_overridden_by_cli(self):
         for option, value in [('--mc_selection', 'adaptive'), ('--start_seed', '7'),
@@ -297,13 +1386,16 @@ class LiveModeTests(unittest.TestCase):
         self.assertIsNone(state.last_mc_ms)
         state.begin_mc_cycle()
         with patch.object(helper, 'perf_counter', side_effect=[1.0, 1.025, 5.0, 5.075]):
-            with state.measure_mc_query():
+            with state.measure_mc_query(config_name='first'):
                 pass
-            with state.measure_mc_query():
+            with state.measure_mc_query(config_name='second'):
                 pass
         state.finish_mc_cycle()
         self.assertAlmostEqual(state.last_mc_ms, 100.0)
+        self.assertAlmostEqual(state.mc_config_seconds['first'], 0.025)
+        self.assertAlmostEqual(state.mc_config_seconds['second'], 0.075)
         state.begin_mc_cycle()
+        self.assertEqual(state.mc_config_seconds, {})
         self.assertAlmostEqual(state.last_mc_ms, 100.0)
         with patch.object(helper, 'perf_counter', side_effect=[10.0, 10.04]):
             with state.measure_mc_query():
@@ -324,6 +1416,41 @@ class LiveModeTests(unittest.TestCase):
                 state.set_status(env, 'MC pipeline running', mc_running=True)
                 self.assertEqual(state.status, '')
                 self.assertFalse(state.mc_running)
+
+    def test_status_shows_run_and_seed_on_redraw_and_snapshot(self):
+        import pygame
+
+        pygame.font.init()
+        try:
+            state = helper.VizState()
+            viewer = SimpleNamespace(screen=pygame.Surface((800, 180)))
+            state._status_viewer = viewer
+            state._status_font = Mock(wraps=pygame.font.Font(None, 22))
+            state.run_id, state.seed = 0, 7
+            state.status = 'Cycle 1 | Preparing inputs'
+            state._draw_status(viewer, refresh=False)
+            state._status_font.render.assert_called_with(
+                'Run 0 | Seed 7 | Cycle 1 | Preparing inputs', True, (25, 30, 35))
+
+            state.run_id, state.seed = 0, 8
+            state.status = ''
+            state._draw_status(viewer, refresh=False, surface=pygame.Surface((800, 180)))
+            state._status_font.render.assert_called_with('Run 0 | Seed 8', True, (25, 30, 35))
+        finally:
+            pygame.font.quit()
+
+    def test_run_banner_context_updates_on_retry(self):
+        tree = ast.parse(Path('morty/morty.py').read_text())
+        run_loop = next(node for node in tree.body
+                        if isinstance(node, ast.For) and ast.unparse(node.target) == '(run_id, seedo)')
+        setup = compile(ast.Module(body=run_loop.body[:4], type_ignores=[]), '<run banner setup>', 'exec')
+        state = helper.VizState()
+        for seed in (7, 8):
+            state.status = 'Previous phase'
+            state.mc_running = True
+            exec(setup, {'viz_state': state, 'run_id': 0, 'seedo': seed,
+                        'persistent_pool': None})
+            self.assertEqual((state.run_id, state.seed, state.status, state.mc_running), (0, seed, '', False))
 
     def test_status_is_painted_immediately_and_survives_redrawing(self):
         import pygame
@@ -350,7 +1477,7 @@ class LiveModeTests(unittest.TestCase):
                     self.assertEqual(tuple(screen.get_at((0, 0)))[:3], (229, 235, 239))
                     state.last_mc_ms = 123.4
                     state.set_status(env, 'Cycle 1 | Rendering road background with a very long description')
-                    timing = state._status_font.render('Last cycle MC time: 123.4 ms', True, (25, 30, 35))
+                    timing = state._status_font.render('MC time: 123.4 ms', True, (25, 30, 35))
                     expected = pygame.Surface(timing.get_size())
                     expected.fill((229, 235, 239))
                     expected.blit(timing, (0, 0))
@@ -500,6 +1627,31 @@ class LiveModeTests(unittest.TestCase):
                 self.assertEqual(clock.call_count, len(times))
                 state.finish_mc_cycle()
                 self.assertAlmostEqual(state.last_mc_ms, 50.0 if trace is not None else 40.0)
+                self.assertAlmostEqual(state.mc_config_seconds['_primary'], 0.05 if trace is not None else 0.04)
+
+    def test_selective_runtime_plots_use_current_cycle_measurements(self):
+        import numpy as np
+
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        history = next(node for node in ast.walk(module) if isinstance(node, ast.If)
+                       and any(isinstance(child, ast.Call)
+                               and ast.unparse(child.func) == 'selected_cnt_history.append'
+                               for child in ast.walk(node)))
+        state = helper.VizState()
+        state.mc_config_seconds = {'first': 0.125, 'second': 0.25}
+        scope = {'args': SimpleNamespace(live=False), 'viz_state': state, 'np': np,
+                 'config_selector': object(), 'selected_cnt': 1, 'selected_config': 'second',
+                 'selected_cnt_history': [], 'ucd_config_prios_str': ['first', 'second', 'skipped'],
+                 'mc_runtime_histories': {'first': [], 'second': [], 'skipped': []},
+                 'selected_runtime_history': []}
+        exec(compile(ast.Module(body=[history], type_ignores=[]), '<runtime histories>', 'exec'), scope)
+        self.assertEqual(scope['mc_runtime_histories']['first'], [0.125])
+        self.assertEqual(scope['mc_runtime_histories']['second'], [0.25])
+        self.assertTrue(np.isnan(scope['mc_runtime_histories']['skipped'][0]))
+        self.assertEqual(scope['selected_runtime_history'], [0.25])
+        state.begin_mc_cycle()
+        exec(compile(ast.Module(body=[history], type_ignores=[]), '<runtime histories>', 'exec'), scope)
+        self.assertTrue(all(np.isnan(values[-1]) for values in scope['mc_runtime_histories'].values()))
 
     def test_selected_query_clears_stale_traces_but_preserves_plans(self):
         from ctypes import create_string_buffer, sizeof
@@ -524,21 +1676,27 @@ class LiveModeTests(unittest.TestCase):
                 return b'fresh result'
 
             library = SimpleNamespace(expandScript=Mock(side_effect=native_call))
-            namespace = {'args': SimpleNamespace(live=True, dryrun=False), 'global_counter': 0,
+            context = Mock(side_effect=lambda **kwargs: contextlib.nullcontext(library))
+            namespace = {'args': SimpleNamespace(live=False, dryrun=False), 'global_counter': 0,
                          'show_sim_status': Mock(), 'sizeof': sizeof, 'Path': Path,
                          'viz_state': helper.VizState(),
-                         'morty_script_context': lambda **kwargs: contextlib.nullcontext(library),
+                         'morty_script_context': context,
                          'ucd_config_prios_str': configs, 'generated_path_prefix': prefix}
             exec(compile(ast.Module(body=[function], type_ignores=[]), '<selected query>', 'exec'), namespace)
             result = namespace['run_planning_script']('@{config.json}@.runMCJobs[16]',
                                                      create_string_buffer(100), 'full plan', '_fallback')
             self.assertEqual(result, b'fresh result')
             library.expandScript.assert_called_once()
+            context.assert_called_once_with(live=True)
             with self.assertRaisesRegex(ValueError, 'Invalid selective'):
                 namespace['run_planning_script']('@{config.json}@.runMCJobs[16]',
                                                  create_string_buffer(100), 'full plan', '_unknown')
             with self.assertRaisesRegex(ValueError, 'Invalid selective'):
                 namespace['run_planning_script']('@{}@.prepareInputForMortyUCD[0,2,12,AUTO]@{config.json}@.runMCJobs[16]',
+                                                 create_string_buffer(100), 'full plan', '_fallback')
+            namespace['args'].dryrun = True
+            with self.assertRaisesRegex(ValueError, 'unavailable during replay'):
+                namespace['run_planning_script']('@{config.json}@.runMCJobs[16]',
                                                  create_string_buffer(100), 'full plan', '_fallback')
 
     def test_adaptive_input_uses_previous_selected_geometry(self):
@@ -579,7 +1737,7 @@ class LiveModeTests(unittest.TestCase):
                     self.assertEqual(library.expandScript.call_args.args[0], b'prepare geometry first')
                     queries.append((config_name, targets[config_name]))
                     success = config_name == 'last' and (
-                        (winner == 'last_full' and targets[config_name] == 'original goal')
+                        (winner == 'last_full' and targets[config_name] == 'INVARSPEC goal_last;')
                         or (winner == 'last_shortcut' and targets[config_name] == 'INVARSPEC !(TRUE far point);'))
                     return b'fresh' if success or winner == 'stale' else b'empty'
 
@@ -589,7 +1747,8 @@ class LiveModeTests(unittest.TestCase):
                 namespace = {'create_string_buffer': create_string_buffer, 'sizeof': sizeof,
                              'morty_script_context': lambda **kwargs: contextlib.nullcontext(library),
                              'config_selector': helper.MCConfigSelector(3), 'ucd_config_prios_str': configs,
-                             'spec_res': 'original goal', 'run_planning_script': query,
+                             'spec_res': {name: 'INVARSPEC goal_' + name + ';' for name in configs}, 'run_planning_script': query,
+                             'shortcut_spec': helper.shortcut_spec,
                              'write_spec_to_main_smv': lambda name, target: targets.__setitem__(name, target),
                              'postprocess_selected_config': select, 'perf_counter': lambda: 1.0,
                              'args': SimpleNamespace(shortcut_bmc_slack=None), 'persistent_pool': None}
@@ -607,6 +1766,32 @@ class LiveModeTests(unittest.TestCase):
                 else:
                     self.assertEqual(result, ('|2', 2, 'fresh', 1 if winner == 'last_shortcut' else None))
                 self.assertEqual(len(queries), len(set(queries)))
+
+    def test_adaptive_ltl_uses_shortcut_then_restores_full_goal(self):
+        from ctypes import create_string_buffer, sizeof
+
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        function = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                        and node.name == 'run_adaptive_planning')
+        targets = []
+        bounds = []
+        library = SimpleNamespace(expandScript=Mock(return_value=b''))
+        namespace = {'create_string_buffer': create_string_buffer, 'sizeof': sizeof,
+                     'morty_script_context': lambda **kwargs: contextlib.nullcontext(library),
+                     'config_selector': helper.MCConfigSelector(1), 'ucd_config_prios_str': ['first'],
+                     'spec_res': {'first': 'LTLSPEC G goal;'}, 'shortcut_spec': helper.shortcut_spec,
+                     'write_spec_to_main_smv': lambda name, target: targets.append(target),
+                     'write_bmc_bound': lambda name, bound: bounds.append(bound),
+                     'shortcut_bmc_bound': helper.shortcut_bmc_bound, 'bmc_cnt': 10,
+                     'run_planning_script': Mock(return_value=b'empty'),
+                     'postprocess_selected_config': lambda *args, **kwargs: ('|X', None, 'empty'),
+                     'perf_counter': lambda: 1.0, 'args': SimpleNamespace(shortcut_bmc_slack=1),
+                     'persistent_pool': None}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), '<adaptive ltl>', 'exec'), namespace)
+        self.assertEqual(namespace['run_adaptive_planning']('input', 'solve', ['& x = 2'], 'empty', 0),
+                         ('|X', None, 'empty', None))
+        self.assertEqual(targets, ['LTLSPEC G !(TRUE & x = 2);', 'LTLSPEC G goal;'])
+        self.assertEqual(bounds, [2, 10])
 
     def test_shortcut_probes_follow_plan_waypoints_before_replanning(self):
         selector = helper.MCConfigSelector(16, policy='priority', shortcut_probe_points=3)
@@ -665,7 +1850,9 @@ class LiveModeTests(unittest.TestCase):
                 'TRANS next(x) >= x - LIMIT & next(x) <= x + LIMIT;\nTRANS next(flag) = (x > 3);\n')
             pool = ps.PersistentSolverPool('external')
             (package / 'script.cmd').write_text('go_msat\nmsat_check_invar_bmc -i -a falsification -k 6\nquit\n')
-            environment = dict(os.environ, CPP=pool.cpp[0]) if os.name == 'nt' else None
+            environment = dict(pool.env or os.environ)
+            if os.name == 'nt':
+                environment['CPP'] = pool.cpp[0]
             try:
                 for start, flag in [(-2, '!'), (4, ''), (-30, ''), (-30, '!'), (3, '')]:
                     (package / 'main.smv').write_text(
@@ -817,10 +2004,19 @@ class LiveModeTests(unittest.TestCase):
                                      (('--live', '--force_snapshots'), 'rgb_array'),
                                      (('--live', '--force_snapshots', '--headless'), 'rgb_array'),
                                      (('--live', '--force_snapshots', '--force_head'), 'human'),
-                                     ((), 'rgb_array'), (('--headless',), 'rgb_array')]:
+                                     ((), 'rgb_array'), (('--headless',), 'rgb_array'),
+                                     (('--force_head',), 'rgb_array'),
+                                     (('--force_head', '--record_video'), 'rgb_array'),
+                                     (('--force_snapshots',), 'rgb_array'),
+                                     (('--headless', '--force_snapshots'), 'rgb_array'),
+                                     (('--force_head', '--force_snapshots'), 'rgb_array')]:
             with self.subTest(options=options):
                 namespace = {
-                    'args': self.parse_driver_options(*options),
+                    'args': self.parse_driver_options(*options, template={
+                        'UCD_VISU_ZOOM_TO_ROADS': -2, 'UCD_VISU_SCREEN_WIDTH': 900,
+                        'UCD_VISU_SCREEN_HEIGHT': 300, 'UCD_VISU_CAMERA_PADDING_M': 5,
+                        'UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES': 3,
+                        'UCD_VISU_CAMERA_TRANSITION_ALPHA': 0.2}),
                     'gymnasium': SimpleNamespace(make=Mock()),
                     'ACCEL_RANGE': 6, 'maxspeed': 70, 'POLICY_FREQUENCY': 2,
                     'nonegos': 10, 'num_actual_lanes': 2, 'viz_state': helper.VizState(),
@@ -830,28 +2026,444 @@ class LiveModeTests(unittest.TestCase):
                 exec(compile(ast.Module(body=setup, type_ignores=[]), '<render setup>', 'exec'), namespace)
                 kwargs = namespace['gymnasium'].make.call_args.kwargs
                 self.assertEqual(kwargs['render_mode'], render_mode)
+                self.assertEqual(kwargs['config']['screen_width'], 900)
+                self.assertEqual(kwargs['config']['screen_height'], 300)
                 self.assertFalse(kwargs['config']['real_time_rendering'])
-                self.assertEqual(kwargs['config']['offscreen_rendering'],
-                                 namespace['args'].force_snapshots and namespace['args'].headless)
+                self.assertEqual(kwargs['config']['offscreen_rendering'], namespace['args'].headless)
                 self.assertEqual(namespace['bg_image_state'] is not None, render_mode is not None)
                 for installer in ['install_vehicle_graphics_patches', 'install_world_surface_patches']:
                     self.assertEqual(namespace[installer].call_count, int(render_mode is not None))
+                if render_mode is not None:
+                    self.assertEqual(namespace['install_world_surface_patches'].call_args.kwargs['road_zoom'],
+                                     namespace['args'].zoom_to_roads)
+                    self.assertEqual(namespace['install_world_surface_patches'].call_args.kwargs['camera_settings'],
+                                     dict(padding=5, transition_hold_frames=3, transition_alpha=0.2))
 
     def test_hidden_trajectories_do_not_collect_drawing_history(self):
         from highway_env.vehicle.graphics import VehicleGraphics
 
-        args = self.parse_driver_options('--live', '--force_head')
+        args = self.parse_driver_options('--live', '--force_head', '--legacy_car_boxes')
         state = helper.VizState()
         vehicle = SimpleNamespace(position=[0, 0], speed=10)
         surface = Mock()
         surface.is_visible.return_value = False
-        with patch.object(VehicleGraphics, 'display', classmethod(lambda *args, **kwargs: None)):
+        native_display = Mock()
+        with patch.object(VehicleGraphics, 'display', classmethod(native_display)):
             with patch.object(VehicleGraphics, 'get_color'):
                 helper.install_vehicle_graphics_patches(args, state)
                 for position in range(5):
                     vehicle.position[0] = position
                     VehicleGraphics.display(vehicle, surface)
         self.assertEqual(state.trajectories, {})
+        self.assertEqual(native_display.call_count, 5)
+
+    def test_overlay_size_options(self):
+        defaults = self.parse_driver_options()
+        self.assertEqual(defaults.vehicle_label_size, 18)
+        self.assertEqual(defaults.planned_position_marker_size, 3)
+        for label_option, marker_option in (
+            ('--vehicle_label_size', '--planned_position_marker_size'),
+            ('--vehicle-label-size', '--planned-position-marker-size'),
+        ):
+            args = self.parse_driver_options(label_option, '30', marker_option, '7')
+            self.assertEqual(args.vehicle_label_size, 30)
+            self.assertEqual(args.planned_position_marker_size, 7)
+            for option in (label_option, marker_option):
+                for value in ('0', '-1', '1.5', 'nan', 'invalid'):
+                    with self.subTest(option=option, value=value), \
+                         contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        self.parse_driver_options(option, value)
+
+    def test_overlay_sizes_are_applied_when_drawing(self):
+        import pygame
+        from highway_env.vehicle.graphics import VehicleGraphics
+
+        pygame.font.init()
+        try:
+            for label_size, marker_size, heading in ((18, 3, 0), (30, 7, helper.math.pi / 2)):
+                args = self.parse_driver_options(
+                    '--legacy_car_boxes', '--hide_trajectories', '--hide_pure_pursuit',
+                    '--vehicle_label_size', str(label_size),
+                    '--planned_position_marker_size', str(marker_size))
+                state = helper.VizState()
+                state.pos_to_draw = [((12, 8), (200, 0, 0), 9, 3.76, heading)] * 2
+                vehicle = SimpleNamespace(position=[12, 8], speed=0)
+                vehicle.road = SimpleNamespace(vehicles=[vehicle])
+                surface = Mock()
+                surface.is_visible.return_value = True
+                surface.pos2pix.return_value = (100, 80)
+                surface.pix.side_effect = lambda value: round(value * 10)
+                with patch.object(VehicleGraphics, 'display', classmethod(Mock())), \
+                     patch.object(VehicleGraphics, 'get_color'), \
+                     patch.object(VehicleGraphics, 'blit_rotate') as blit_rotate, \
+                     patch.object(pygame.draw, 'circle') as circle, \
+                     patch.object(pygame.font, 'Font', wraps=pygame.font.Font) as font:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    blit_rotate.assert_called_once()
+                    box = blit_rotate.call_args.args[1]
+                    self.assertEqual(box.get_size(), (90, 38))
+                    self.assertEqual(tuple(box.get_at((45, 19))), (200, 0, 0, 20))
+                    self.assertEqual(tuple(box.get_at((1, 1))), (200, 0, 0, 20))
+                    for edge in ((0, 19), (89, 19), (45, 0), (45, 37)):
+                        self.assertEqual(tuple(box.get_at(edge)), (200, 0, 0, 255))
+                    self.assertEqual(blit_rotate.call_args.args[2:], ((100, 80), -heading * 180 / helper.math.pi))
+                    circle.assert_called_once_with(surface, (200, 0, 0), (100, 80), marker_size)
+                    font.assert_called_once_with(None, label_size)
+                    self.assertEqual(surface.blit.call_args.args[1].midbottom, (100, 77))
+                    other = SimpleNamespace(position=[12, 8], speed=0, road=vehicle.road)
+                    vehicle.road.vehicles.append(other)
+                    VehicleGraphics.display(other, surface, offscreen=True)
+                    blit_rotate.assert_called_once()
+                    circle.assert_called_once()
+        finally:
+            pygame.font.quit()
+
+    def test_planned_points_and_boxes_have_independent_visibility(self):
+        import pygame
+        from highway_env.vehicle.graphics import VehicleGraphics
+
+        defaults = self.parse_driver_options()
+        self.assertFalse(defaults.hide_planned_positions)
+        self.assertFalse(defaults.hide_planned_boxes)
+        live = self.parse_driver_options('--live')
+        self.assertTrue(live.hide_planned_positions)
+        self.assertTrue(live.hide_planned_boxes)
+        self.assertTrue(self.parse_driver_options('--hide-planned-boxes').hide_planned_boxes)
+        for hide_points, hide_boxes in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(hide_points=hide_points, hide_boxes=hide_boxes):
+                options = ['--legacy_car_boxes', '--hide_trajectories', '--hide_pure_pursuit']
+                if hide_points:
+                    options.append('--hide_planned_positions')
+                if hide_boxes:
+                    options.append('--hide_planned_boxes')
+                args = self.parse_driver_options(*options)
+                state = helper.VizState()
+                state.pos_to_draw = [((12, 8), (200, 0, 0), 9, 3.76, 0)] * 2
+                vehicle = SimpleNamespace(position=[12, 8], speed=0)
+                vehicle.road = SimpleNamespace(vehicles=[vehicle])
+                surface = Mock()
+                surface.is_visible.return_value = False
+                surface.pos2pix.return_value = (100, 80)
+                surface.pix.side_effect = lambda value: round(value * 10)
+                with patch.object(VehicleGraphics, 'display', classmethod(Mock())), \
+                     patch.object(VehicleGraphics, 'get_color'), \
+                     patch.object(VehicleGraphics, 'blit_rotate') as blit_rotate, \
+                     patch.object(pygame.draw, 'circle') as circle:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    self.assertEqual(blit_rotate.call_count, int(not hide_boxes))
+                    self.assertEqual(circle.call_count, int(not hide_points))
+
+    def test_status_shows_priority_alongside_last_cycle_time(self):
+        import pygame
+
+        pygame.font.init()
+        try:
+            for priority, shortcut_level, last_mc_ms, expected in (
+                (0, None, 123.4, 'Prio 0 | Shortcut infinite | MC time: 123.4 ms'),
+                (5, 0, 123.4, 'Prio 5 | Shortcut 0 | MC time: 123.4 ms'),
+                (5, 3, 123.4, 'Prio 5 | Shortcut 3 | MC time: 123.4 ms'),
+                (5, None, None, 'Prio 5 | Shortcut infinite'),
+                (None, None, 123.4, 'MC time: 123.4 ms'),
+            ):
+                with self.subTest(priority=priority, shortcut_level=shortcut_level, last_mc_ms=last_mc_ms):
+                    state = helper.VizState()
+                    state.selected_cnt = priority
+                    state.shortcut_level = shortcut_level
+                    state.last_mc_ms = last_mc_ms
+                    viewer = SimpleNamespace(screen=pygame.Surface((800, 180)))
+                    state._status_viewer = viewer
+                    state._status_font = Mock(wraps=pygame.font.Font(None, 22))
+                    snapshot = pygame.Surface((800, 180))
+                    for surface in (viewer.screen, snapshot):
+                        state._status_font.reset_mock()
+                        state._draw_status(viewer, refresh=False, surface=surface)
+                        state._status_font.render.assert_any_call(expected, True, (25, 30, 35))
+                        text = pygame.font.Font(None, 22).render(expected, True, (25, 30, 35))
+                        expected_pixels = pygame.Surface(text.get_size())
+                        expected_pixels.fill((229, 235, 239))
+                        expected_pixels.blit(text, (0, 0))
+                        area = text.get_rect(topright=(surface.get_width() - 8, (30 - text.get_height()) // 2))
+                        self.assertEqual(pygame.image.tobytes(surface.subsurface(area), 'RGB'),
+                                         pygame.image.tobytes(expected_pixels, 'RGB'))
+        finally:
+            pygame.font.quit()
+
+    def test_driver_updates_banner_shortcut_level(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        update = next(node for node in ast.walk(module) if isinstance(node, ast.Assign)
+                      and any(ast.unparse(target) == 'viz_state.shortcut_level' for target in node.targets))
+        state = helper.VizState()
+        self.assertIsNone(state.shortcut_level)
+        for found_shortcut, shortcut_index, expected in ((True, 0, 0), (True, 3, 3), (False, 5, None)):
+            scope = {'viz_state': state, 'found_shortcut': found_shortcut, 'shortcut_index': shortcut_index}
+            exec(compile(ast.Module(body=[update], type_ignores=[]), '<banner shortcut>', 'exec'), scope)
+            self.assertEqual(state.shortcut_level, expected)
+
+    def test_planned_boxes_use_selected_solution_dimensions(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        collect = next(node for node in ast.walk(module) if isinstance(node, ast.If)
+                       and ast.unparse(node.test) == 'not args.hide_planned_positions or not args.hide_planned_boxes')
+        state = helper.VizState()
+        scope = {'viz_state': state, 'coord': (12, 8), 'j': 0,
+                 'args': SimpleNamespace(hide_planned_positions=False, hide_planned_boxes=False),
+                 'PLANNED_POSITION_COLORS': helper.PLANNED_POSITION_COLORS,
+                 'egos_frames': [(helper.math.pi / 2, 0, 0)],
+                 'd': {'small': {'VEHICLE_LENGTH': 6, 'VEHICLE_WIDTH': 244},
+                       'large': {'VEHICLE_LENGTH': 15, 'VEHICLE_WIDTH': 376}}}
+        for config, dimensions in [('small', (6, 2.44)), ('large', (15, 3.76))]:
+            scope['selected_config'] = config
+            exec(compile(ast.Module(body=[collect], type_ignores=[]), '<planned box>', 'exec'), scope)
+            self.assertEqual(state.pos_to_draw[-1],
+                             ((12, 8), helper.PLANNED_POSITION_COLORS[0], *dimensions, helper.math.pi / 2))
+        for hide_points, hide_boxes in ((False, False), (True, False), (False, True), (True, True)):
+            state.pos_to_draw.clear()
+            scope['args'] = SimpleNamespace(hide_planned_positions=hide_points, hide_planned_boxes=hide_boxes)
+            exec(compile(ast.Module(body=[collect], type_ignores=[]), '<planned box>', 'exec'), scope)
+            self.assertEqual(len(state.pos_to_draw), int(not hide_points or not hide_boxes))
+
+    def test_car_images_are_default_and_have_no_box(self):
+        import numpy as np
+        import pygame
+        from highway_env.road.graphics import WorldSurface
+        from highway_env.vehicle.graphics import VehicleGraphics
+        from highway_env.vehicle.kinematics import Vehicle
+
+        self.assertTrue(self.parse_driver_options().car_images)
+        for option in ('--legacy_car_boxes', '--legacy-car-boxes'):
+            self.assertFalse(self.parse_driver_options(option).car_images)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.parse_driver_options('--car_images')
+        args = self.parse_driver_options('--hide_trajectories', '--hide_pure_pursuit')
+        state = helper.VizState()
+        vehicle = Vehicle(None, [12, 8])
+        vehicle.road = SimpleNamespace(vehicles=[vehicle])
+        vehicle.color = (100, 100, 255)
+        with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
+            pygame.init()
+            try:
+                surface = WorldSurface((240, 160), 0, pygame.Surface((240, 160)))
+                surface.scaling = 10
+                surface.fill((30, 40, 50))
+                with patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
+                     patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']), \
+                     patch.object(pygame.image, 'load', wraps=pygame.image.load) as load, \
+                     patch.object(pygame.transform, 'smoothscale', wraps=pygame.transform.smoothscale) as scale, \
+                     patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    self.assertEqual(surface.get_at((85, 80))[:3], (30, 40, 50))
+                    self.assertEqual(surface.get_at((93, 65))[:3], (30, 40, 50))
+                    vehicle.crashed = True
+                    vehicle.heading = np.pi / 2
+                    VehicleGraphics.display(vehicle, surface, transparent=True, offscreen=True)
+                    self.assertEqual(load.call_count, 1)
+                    self.assertEqual(scale.call_count, 1)
+                    self.assertEqual(scale.call_args.args[1], (55, 22))
+                    image = rotate.call_args.args[1]
+                    self.assertEqual(image.get_size(), (75, 42))
+                    self.assertEqual(image.get_at((0, 0)).a, 0)
+                    self.assertEqual(image.get_alpha(), 30)
+                    self.assertAlmostEqual(rotate.call_args.args[3], -90)
+                    shadow_call = rotate.call_args_list[-2].args
+                    self.assertEqual(shadow_call[2], (117, 79))
+                    self.assertAlmostEqual(shadow_call[3], -90)
+                    self.assertEqual(shadow_call[1].get_alpha(), 30)
+                    self.assertEqual(shadow_call[1].get_at((0, 0)).a, 0)
+                    self.assertEqual(shadow_call[1].get_at((28, 11))[:3], (0, 0, 0))
+                    self.assertGreater(shadow_call[1].get_at((28, 11)).a, 0)
+                    self.assertLessEqual(shadow_call[1].get_at((28, 11)).a, 70)
+                    vehicle.action['steering'] = 0.6
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    left = pygame.surfarray.array_alpha(rotate.call_args.args[1])
+                    vehicle.action['steering'] = -0.6
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    right = pygame.surfarray.array_alpha(rotate.call_args.args[1])
+                    self.assertFalse(np.array_equal(left[:, :10], right[:, :10]))
+                    self.assertFalse(np.array_equal(left[:, 32:], right[:, 32:]))
+                    vehicle.position[:] = [1000, 1000]
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    self.assertEqual(rotate.call_count, 8)
+            finally:
+                pygame.quit()
+
+    def test_car_image_front_wheels_follow_steering_under_body(self):
+        import numpy as np
+        import pygame
+        from highway_env.road.graphics import WorldSurface
+        from highway_env.vehicle.graphics import VehicleGraphics
+        from highway_env.vehicle.kinematics import Vehicle
+
+        args = self.parse_driver_options('--hide_trajectories', '--hide_pure_pursuit')
+        vehicle = Vehicle(None, [12, 8])
+        vehicle.road = SimpleNamespace(vehicles=[vehicle])
+        state = helper.VizState()
+        state.car_colors[id(vehicle)] = (255, 0, 0)
+        with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
+            pygame.init()
+            try:
+                surface = WorldSurface((240, 160), 0, pygame.Surface((240, 160)))
+                surface.scaling = 10
+                source = pygame.Surface((100, 40))
+                source.fill((255, 255, 255))
+                pygame.draw.rect(source, (220, 30, 30), (0, 4, 100, 32))
+                with patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
+                     patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']), \
+                     patch.object(pygame.image, 'load', return_value=source), \
+                     patch.object(pygame.transform, 'rotate', wraps=pygame.transform.rotate) as turn, \
+                     patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    images = []
+                    for steering in (0, 0.6, -0.6):
+                        vehicle.action['steering'] = steering
+                        VehicleGraphics.display(vehicle, surface, offscreen=True)
+                        images.append(rotate.call_args.args[1].copy())
+                    straight, left, right = images
+                    self.assertEqual(straight.get_at((52, 10))[:3], VehicleGraphics.BLACK)
+                    self.assertEqual(straight.get_at((52, 31))[:3], VehicleGraphics.BLACK)
+                    body_color = straight.get_at((52, 13))
+                    self.assertGreater(body_color.r, 200)
+                    self.assertLess(body_color.g, 40)
+                    for call, steering in zip(turn.call_args_list[::3], (0, 0.6, -0.6)):
+                        self.assertEqual(call.args[0].get_size(), (10, 3))
+                        self.assertAlmostEqual(call.args[1], np.rad2deg(-steering))
+                    self.assertFalse(np.array_equal(pygame.surfarray.array_alpha(left)[:, :11],
+                                                    pygame.surfarray.array_alpha(right)[:, :11]))
+                    self.assertFalse(np.array_equal(pygame.surfarray.array_alpha(left)[:, 31:],
+                                                    pygame.surfarray.array_alpha(right)[:, 31:]))
+            finally:
+                pygame.quit()
+
+    def test_car_images_match_planned_position_palette(self):
+        import pygame
+        from highway_env.road.graphics import WorldSurface
+        from highway_env.vehicle.graphics import VehicleGraphics
+        from highway_env.vehicle.kinematics import Vehicle
+
+        args = self.parse_driver_options('--hide_trajectories', '--hide_pure_pursuit')
+        state = helper.VizState()
+        self.assertTrue(helper.PLANNED_POSITION_COLORS)
+        vehicles = [Vehicle(None, [12, 8]) for _ in range(len(helper.PLANNED_POSITION_COLORS) + 1)]
+        road = SimpleNamespace(vehicles=vehicles)
+        state.car_colors = {id(vehicle): helper.PLANNED_POSITION_COLORS[index % len(helper.PLANNED_POSITION_COLORS)]
+                            for index, vehicle in enumerate(vehicles)}
+        for vehicle in vehicles:
+            vehicle.road = road
+        with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
+            pygame.init()
+            try:
+                surface = WorldSurface((240, 160), 0, pygame.Surface((240, 160)))
+                surface.scaling = 10
+                source = pygame.Surface((100, 40))
+                source.fill((220, 30, 30))
+                pygame.draw.rect(source, (100, 100, 100), (40, 14, 20, 12))
+                with patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
+                     patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']), \
+                     patch.object(pygame.image, 'load', return_value=source) as load, \
+                     patch.object(pygame.transform, 'smoothscale', wraps=pygame.transform.smoothscale) as scale, \
+                     patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    for index, vehicle in enumerate(vehicles):
+                        VehicleGraphics.display(vehicle, surface, offscreen=True)
+                        image = rotate.call_args.args[1]
+                        paint = image.get_at((20, 20))
+                        expected = helper.PLANNED_POSITION_COLORS[index % len(helper.PLANNED_POSITION_COLORS)]
+                        for channel, component in enumerate(expected):
+                            shaded = (220 * component + 30 * (255 - component)) / 255
+                            self.assertAlmostEqual(paint[channel], shaded, delta=5)
+                        window = image.get_at((37, 21))
+                        self.assertLess(max(window[:3]) - min(window[:3]), 3)
+                    self.assertEqual(load.call_count, 1)
+                    self.assertEqual(scale.call_count, len(set(helper.PLANNED_POSITION_COLORS)))
+            finally:
+                pygame.quit()
+
+    def test_car_colors_follow_controlled_vehicle_order_each_run(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        assignment = next(node for node in ast.walk(module) if isinstance(node, ast.Assign)
+                          and any(ast.unparse(target) == 'viz_state.car_colors' for target in node.targets))
+        code = compile(ast.Module(body=[assignment], type_ignores=[]), '<car colors>', 'exec')
+        state = helper.VizState()
+        for count in (8, 3):
+            vehicles = [object() for _ in range(count)]
+            env = SimpleNamespace(unwrapped=SimpleNamespace(controlled_vehicles=vehicles))
+            exec(code, {'env': env, 'viz_state': state, 'PLANNED_POSITION_COLORS': helper.PLANNED_POSITION_COLORS})
+            self.assertEqual(state.car_colors, {
+                id(vehicle): helper.PLANNED_POSITION_COLORS[index % len(helper.PLANNED_POSITION_COLORS)]
+                for index, vehicle in enumerate(vehicles)
+            })
+
+    def test_real_car_image_tints_follow_palette(self):
+        import pygame
+        from highway_env.road.graphics import WorldSurface
+        from highway_env.vehicle.graphics import VehicleGraphics
+        from highway_env.vehicle.kinematics import Vehicle
+
+        args = self.parse_driver_options('--hide_trajectories', '--hide_pure_pursuit')
+        state = helper.VizState()
+        vehicle = Vehicle(None, [12, 8])
+        vehicle.road = SimpleNamespace(vehicles=[vehicle])
+        with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
+            pygame.init()
+            try:
+                surface = WorldSurface((240, 160), 0, pygame.Surface((240, 160)))
+                surface.scaling = 10
+                with patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
+                     patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']), \
+                     patch.object(VehicleGraphics, 'blit_rotate', wraps=VehicleGraphics.blit_rotate) as rotate:
+                    helper.install_vehicle_graphics_patches(args, state)
+                    for index in range(3):
+                        state.car_colors[id(vehicle)] = helper.PLANNED_POSITION_COLORS[index]
+                        VehicleGraphics.display(vehicle, surface, offscreen=True)
+                        paint = rotate.call_args.args[1].get_at((38, 21))
+                        self.assertGreater(paint[index], 180)
+                        self.assertLess(max(paint[channel] for channel in range(3) if channel != index), 80)
+                    grays = []
+                    for color in ((0, 0, 0), (15, 15, 15), (200, 200, 200), (255, 255, 255)):
+                        state.car_colors[id(vehicle)] = color
+                        VehicleGraphics.display(vehicle, surface, offscreen=True)
+                        paint = rotate.call_args.args[1].get_at((38, 21))
+                        self.assertEqual(paint.r, paint.g)
+                        self.assertEqual(paint.g, paint.b)
+                        grays.append(paint.r)
+                    self.assertGreater(grays[0], 20)
+                    self.assertTrue(all(darker < lighter for darker, lighter in zip(grays, grays[1:])))
+                    state.car_colors[id(vehicle)] = (255, 128, 0)
+                    VehicleGraphics.display(vehicle, surface, offscreen=True)
+                    orange = rotate.call_args.args[1].get_at((38, 21))
+                    self.assertGreater(orange.r, orange.g)
+                    self.assertGreater(orange.g, orange.b)
+            finally:
+                pygame.quit()
+
+    def test_car_images_render_in_highway_env_offscreen(self):
+        import gymnasium
+        import numpy as np
+        import pygame
+        from highway_env.vehicle.graphics import VehicleGraphics
+
+        config = {'controlled_vehicles': 1, 'vehicles_count': 0, 'lanes_count': 2,
+                  'screen_width': 400, 'screen_height': 160, 'offscreen_rendering': True}
+        args = self.parse_driver_options('--hide_trajectories', '--hide_pure_pursuit')
+        with patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}), \
+             patch.object(VehicleGraphics, 'display', VehicleGraphics.__dict__['display']), \
+             patch.object(VehicleGraphics, 'get_color', VehicleGraphics.__dict__['get_color']):
+            env = gymnasium.make('highway-v0', render_mode='rgb_array', config=config)
+            try:
+                env.reset(seed=1)
+                env.render()
+                env.unwrapped.viewer.enabled = True
+                boxes = env.render()
+                helper.install_vehicle_graphics_patches(args, helper.VizState())
+                cars = env.render()
+                self.assertEqual(boxes.shape, cars.shape)
+                self.assertTrue(np.any(boxes != cars))
+                self.assertTrue(np.any((cars[:, :, 0] > 180) & (cars[:, :, 1] < 60)
+                                       & (cars[:, :, 2] < 80)))
+            finally:
+                env.close()
+                pygame.quit()
 
     def test_live_viewer_draws_once_per_step_without_changing_physics(self):
         import gymnasium
@@ -897,7 +2509,7 @@ class LiveModeTests(unittest.TestCase):
                 visible.close()
                 plain.close()
 
-    def test_live_snapshots_write_one_nonblank_pdf_per_step_without_changing_physics(self):
+    def test_snapshots_write_one_nonblank_pdf_per_step_without_changing_physics(self):
         import gymnasium
         import highway_env
         import numpy as np
@@ -919,66 +2531,69 @@ class LiveModeTests(unittest.TestCase):
             'screen_width': 400, 'screen_height': 160, 'real_time_rendering': False,
             'action': {'type': 'MultiAgentAction', 'action_config': {'type': 'ContinuousAction'}},
         }
-        for force_head in [False, True]:
-            with self.subTest(force_head=force_head), TemporaryDirectory() as folder, \
+        for live in [False, True]:
+            for force_head in [False, True] if live else [False]:
+                with self.subTest(live=live, force_head=force_head), TemporaryDirectory() as folder, \
                  patch.dict('os.environ', {'SDL_VIDEODRIVER': 'dummy'}):
-                plain = gymnasium.make('highway-v0', render_mode=None, config=config)
-                capture = gymnasium.make('highway-v0', render_mode='human' if force_head else 'rgb_array',
-                                         config={**config, 'offscreen_rendering': not force_head})
-                try:
-                    plain.reset(seed=0)
-                    capture.reset(seed=0)
-                    if force_head:
-                        capture.unwrapped.viewer.enabled = True
-                    namespace = {
-                        'args': self.parse_driver_options('--live', '--force_snapshots',
-                                                          *(['--force_head'] if force_head else [])),
-                        'env': capture, 'action': ([0.1, 0.0], [-0.1, 0.0]), 'exp_num': 0,
-                        'save_simulation_snapshot': helper.save_simulation_snapshot,
-                        'viz_state': helper.VizState(),
-                    }
-                    namespace['viz_state'].last_mc_ms = 123.4
-                    for step in range(3):
-                        snapshot_path = Path(folder) / 'snapshots' / f'cycle_{step + 1:06d}.pdf'
-                        namespace['snapshot_path'] = snapshot_path
-                        viewer = capture.unwrapped.viewer
-                        drawing = (patch.object(viewer, 'display', wraps=viewer.display)
-                                   if viewer is not None else contextlib.nullcontext())
-                        with drawing as draw:
-                            exec(step_code, namespace)
-                            if draw is not None:
-                                draw.assert_called_once()
-                        plain.step(namespace['action'])
-                        pdf = snapshot_path.read_bytes()
-                        self.assertTrue(pdf.startswith(b'%PDF-'))
-                        self.assertIn(b'/Count 1', pdf)
-                        self.assertIn(b'/Width 400', pdf)
-                        self.assertIn(b'/Height 160', pdf)
-                        image = capture.unwrapped.viewer.get_image()
-                        self.assertGreater(np.ptp(image), 0)
-                        np.testing.assert_array_equal(image[0, 0], [229, 235, 239])
-                        import pygame
+                    plain = gymnasium.make('highway-v0', render_mode=None, config=config)
+                    capture = gymnasium.make('highway-v0', render_mode='human' if force_head else 'rgb_array',
+                                             config={**config, 'offscreen_rendering': not force_head})
+                    try:
+                        plain.reset(seed=0)
+                        capture.reset(seed=0)
+                        if force_head:
+                            capture.unwrapped.viewer.enabled = True
+                        options = (['--live'] if live else ['--headless']) + ['--force_snapshots']
+                        if force_head:
+                            options.append('--force_head')
+                        namespace = {
+                            'args': self.parse_driver_options(*options),
+                            'env': capture, 'action': ([0.1, 0.0], [-0.1, 0.0]), 'exp_num': 0,
+                            'save_simulation_snapshot': helper.save_simulation_snapshot,
+                            'viz_state': helper.VizState(),
+                        }
+                        namespace['viz_state'].last_mc_ms = 123.4
+                        for step in range(3):
+                            snapshot_path = Path(folder) / 'snapshots' / f'cycle_{step + 1:06d}.pdf'
+                            namespace['snapshot_path'] = snapshot_path
+                            viewer = capture.unwrapped.viewer
+                            drawing = (patch.object(viewer, 'display', wraps=viewer.display)
+                                       if viewer is not None else contextlib.nullcontext())
+                            with drawing as draw:
+                                exec(step_code, namespace)
+                                if draw is not None:
+                                    draw.assert_called_once()
+                            plain.step(namespace['action'])
+                            pdf = snapshot_path.read_bytes()
+                            self.assertTrue(pdf.startswith(b'%PDF-'))
+                            self.assertIn(b'/Count 1', pdf)
+                            self.assertIn(b'/Width 400', pdf)
+                            self.assertIn(b'/Height 160', pdf)
+                            image = capture.unwrapped.viewer.get_image()
+                            self.assertGreater(np.ptp(image), 0)
+                            np.testing.assert_array_equal(image[0, 0], [229, 235, 239])
+                            import pygame
 
-                        state = namespace['viz_state']
-                        timing = state._status_font.render('Last cycle MC time: 123.4 ms', True, (25, 30, 35))
-                        expected = pygame.Surface(timing.get_size())
-                        expected.fill((229, 235, 239))
-                        expected.blit(timing, (0, 0))
-                        left = image.shape[1] - timing.get_width() - 8
-                        top = (30 - timing.get_height()) // 2
-                        np.testing.assert_array_equal(
-                            image[top:top + timing.get_height(), left:left + timing.get_width()],
-                            np.moveaxis(pygame.surfarray.array3d(expected), 0, 1))
-                        for shown, hidden in zip(capture.unwrapped.controlled_vehicles,
-                                                 plain.unwrapped.controlled_vehicles):
-                            np.testing.assert_array_equal(shown.position, hidden.position)
-                            self.assertEqual(shown.speed, hidden.speed)
-                            self.assertEqual(shown.heading, hidden.heading)
-                    self.assertEqual(len(list(Path(folder).rglob('*.pdf'))), 3)
-                    self.assertEqual(capture.unwrapped.viewer.offscreen, not force_head)
-                finally:
-                    capture.close()
-                    plain.close()
+                            state = namespace['viz_state']
+                            timing = state._status_font.render('MC time: 123.4 ms', True, (25, 30, 35))
+                            expected = pygame.Surface(timing.get_size())
+                            expected.fill((229, 235, 239))
+                            expected.blit(timing, (0, 0))
+                            left = image.shape[1] - timing.get_width() - 8
+                            top = (30 - timing.get_height()) // 2
+                            np.testing.assert_array_equal(
+                                image[top:top + timing.get_height(), left:left + timing.get_width()],
+                                np.moveaxis(pygame.surfarray.array3d(expected), 0, 1))
+                            for shown, hidden in zip(capture.unwrapped.controlled_vehicles,
+                                                     plain.unwrapped.controlled_vehicles):
+                                np.testing.assert_array_equal(shown.position, hidden.position)
+                                self.assertEqual(shown.speed, hidden.speed)
+                                self.assertEqual(shown.heading, hidden.heading)
+                        self.assertEqual(len(list(Path(folder).rglob('*.pdf'))), 3)
+                        self.assertEqual(capture.unwrapped.viewer.offscreen, not force_head)
+                    finally:
+                        capture.close()
+                        plain.close()
 
     def test_terminal_live_cycles_save_a_snapshot_without_stepping(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
@@ -1019,12 +2634,59 @@ class LiveModeTests(unittest.TestCase):
                         snapshot.assert_not_called()
 
     def test_force_head_rejects_conflicting_modes(self):
-        for options in [('--force_head',), ('--live', '--force_head', '--headless'),
-                        ('--force_snapshots',)]:
+        for options in [('--force_head', '--headless'), ('--live', '--force_head', '--headless')]:
             with self.subTest(options=options), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as failure:
                     self.parse_driver_options(*options)
                 self.assertEqual(failure.exception.code, 2)
+
+    def test_live_visual_features_are_available_in_regular_mode(self):
+        for options in [('--force_head',), ('--force_head', '--record_video'), ('--force_snapshots',),
+                        ('--headless', '--force_snapshots'), ('--force_snapshots', '--record_video'),
+                        ('--force_head', '--force_snapshots')]:
+            with self.subTest(options=options):
+                args = self.parse_driver_options(*options)
+                self.assertFalse(args.live)
+                self.assertFalse(args.force_head)
+                self.assertEqual(args.headless, '--headless' in options)
+                self.assertEqual(args.force_snapshots, '--force_snapshots' in options)
+
+    def test_intermediate_frames_are_kept_for_regular_windows_and_videos(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        cycle = next(node for node in ast.walk(module) if isinstance(node, ast.For)
+                     and isinstance(node.target, ast.Name) and node.target.id == 'global_counter')
+        step_index = next(index for index, node in enumerate(cycle.body)
+                          if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+                          and ast.unparse(node.value.func) == 'env.step')
+        code = compile(ast.Module(body=[cycle.body[step_index - 1]], type_ignores=[]), '<auto render>', 'exec')
+        for options, kept in [(('--live',), False), (('--live', '--force_head'), False),
+                              (('--live', '--force_snapshots'), False), (('--headless', '--force_snapshots'), False),
+                              ((), True), (('--force_head',), True), (('--force_snapshots',), True),
+                              (('--headless', '--record_video'), True),
+                              (('--headless', '--force_snapshots', '--record_video'), True)]:
+            with self.subTest(options=options):
+                env = SimpleNamespace(unwrapped=SimpleNamespace(enable_auto_render=True))
+                exec(code, {'args': self.parse_driver_options(*options), 'env': env})
+                self.assertEqual(env.unwrapped.enable_auto_render, kept)
+
+    def test_runs_start_without_previous_traces_or_plans(self):
+        with TemporaryDirectory() as folder:
+            prefix = str(Path(folder) / 'generated')
+            package = Path(prefix + '_primary')
+            package.mkdir()
+            kept = ['main.smv', 'script.cmd', 'scaling_info.txt', 'debug_trace_array_FALSE.txt']
+            for name in kept + ['debug_trace_array.txt', 'future_point_0.txt', 'future_point_12.txt']:
+                (package / name).write_text(name)
+            helper.clear_previous_plans(prefix, ['_primary', '_missing'])
+            self.assertEqual(sorted(path.name for path in package.iterdir()), sorted(kept))
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        run_loop = next(node for node in module.body
+                        if isinstance(node, ast.For) and ast.unparse(node.target) == '(run_id, seedo)')
+        statements = [ast.unparse(node) for node in run_loop.body]
+        cleanup = statements.index('clear_previous_plans(generated_path_prefix, ucd_config_prios_str)')
+        cycle = next(index for index, node in enumerate(run_loop.body)
+                     if isinstance(node, ast.For) and ast.unparse(node.target) == 'global_counter')
+        self.assertLess(cleanup, cycle)
 
     def test_both_live_modes_reject_debug_recording_and_replay(self):
         for viewer_options in [(), ('--force_head',), ('--force_snapshots',),
@@ -1070,7 +2732,20 @@ class LiveModeTests(unittest.TestCase):
                 with helper.morty_script_context(live=True) as second:
                     self.assertIs(first, second)
                 loader.assert_called_once()
-                first.setMortyLiveMode.assert_called_once_with(True)
+                self.assertEqual(first.setMortyLiveMode.call_args_list, [call(True), call(True)])
+
+    def test_native_mode_switches_between_selective_planning_and_diagnostics(self):
+        library = Mock()
+        with patch.object(helper.ctypes, 'CDLL', return_value=library), \
+             patch.object(helper, '_live_morty_lib', None), \
+             patch.object(helper, 'clean_library_context', return_value=contextlib.nullcontext(library)):
+            with helper.morty_script_context(live=True):
+                pass
+            with helper.morty_script_context(live=False):
+                pass
+            with helper.morty_script_context(live=True):
+                pass
+        self.assertEqual(library.setMortyLiveMode.call_args_list, [call(True), call(False), call(True)])
 
     def test_old_library_is_rejected(self):
         with patch.object(helper.ctypes, 'CDLL', return_value=SimpleNamespace()):

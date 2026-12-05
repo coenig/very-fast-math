@@ -1,9 +1,11 @@
 #include "static_helper.h"
 #include "geometry/bezier_functions.h"
 #include "model_checking/mc_types.h"
+#include "model_checking/mc_workflow.h"
 #include "testing/test_functions.h"
 #include "vfmacro/script.h"
 #include <gtest/gtest.h>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -34,9 +36,294 @@ TEST(IntegrationTests, GeneralTerms) {
     }
 }
 
+TEST(MortyConfigTests, TaskOverlayIsUsedByTemplateConsumers) {
+    const auto folder = fs::temp_directory_path() / ("vfm-task-overlay-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const std::string source = R"({"#TEMPLATE":{"UCD_EXP_NUM":11,"BMC_CNT":30,"LTL_MODE":false,"UCD_START_SEED":115,"SECTIONS":1}})";
+    vfm::StaticHelper::writeTextToFile(source, path);
+    vfm::mc::McWorkflow workflow;
+    EXPECT_EQ(workflow.getTemplateJSON(path.string()), nlohmann::json::parse(source));
+    const auto task_path = folder / "master_templates/task_11.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":50,"SECTIONS":4}})", task_path);
+    const auto config = workflow.getTemplateJSON(path.string());
+    EXPECT_EQ(config["#TEMPLATE"]["BMC_CNT"], 50);
+    EXPECT_EQ(config["#TEMPLATE"]["UCD_START_SEED"], 115);
+    EXPECT_EQ(config["#TEMPLATE"]["SECTIONS"], 4);
+    EXPECT_EQ(workflow.getValueForJSONKeyAsString("BMC_CNT", folder.string(), path.filename().string(), vfm::JSON_TEMPLATE_DENOTER), "50");
+    EXPECT_TRUE(workflow.putJSONIntoDataPack(folder.string(), path.filename().string()));
+    workflow.preprocessAndRewriteJSONTemplate(folder.string(), path.filename().string(), nullptr);
+    const auto expanded = workflow.getJSON((folder / "envmodel_config.json").string());
+    for (const auto& [name, values] : expanded.items()) {
+        EXPECT_EQ(values["BMC_CNT"], 50);
+        EXPECT_EQ(values["SECTIONS"], 4);
+    }
+    vfm::test::setMortyLiveMode(true);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["BMC_CNT"], 50);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":100,"SECTIONS":4}})", task_path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["BMC_CNT"], 100);
+    vfm::test::setMortyLiveMode(false);
+    EXPECT_EQ(vfm::StaticHelper::readFile(path), source);
+    fs::remove_all(folder);
+}
+
+TEST(MortyConfigTests, EmptyTaskSelectorUsesOnlyCentralConfig) {
+    const auto folder = fs::temp_directory_path() / ("vfm-central-only-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const std::string source = R"({"#TEMPLATE":{"!UCD":true,"!UCD_TASK":"","!UCD_EXP_NUM":4,"!BMC_CNT":30,"NUMLANES":2,"LTL_MODE":false}})";
+    vfm::StaticHelper::writeTextToFile(source, path);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD_EXP_NUM":4,"BMC_CNT":50,"NUMLANES":8}})",
+                                       folder / "master_templates/task_4.tpl.json");
+    vfm::StaticHelper::writeTextToFile("{invalid", folder / "master_templates/task_0-4.tpl.json");
+    vfm::mc::McWorkflow workflow;
+    const auto config = workflow.getTemplateJSON(path.string());
+    EXPECT_EQ(config["#TEMPLATE"], nlohmann::json::parse(R"({"UCD":true,"UCD_TASK":"","UCD_EXP_NUM":4,"BMC_CNT":30,"NUMLANES":2,"LTL_MODE":false})"));
+    EXPECT_TRUE(workflow.putJSONIntoDataPack(folder.string(), path.filename().string()));
+    workflow.preprocessAndRewriteJSONTemplate(folder.string(), path.filename().string(), nullptr);
+    const auto expanded = workflow.getJSON((folder / "envmodel_config.json").string());
+    ASSERT_FALSE(expanded.empty());
+    for (const auto& [name, values] : expanded.items()) {
+        EXPECT_EQ(values["UCD_EXP_NUM"], 4);
+        EXPECT_EQ(values["BMC_CNT"], 30);
+        EXPECT_EQ(values["NUMLANES"], 2);
+    }
+    EXPECT_EQ(vfm::StaticHelper::readFile(path), source);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"","UCD_EXP_NUM":-1}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "UCD_EXP_NUM");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD_TASK":"","UCD_EXP_NUM":4,"NUMLANES":2}})", path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["NUMLANES"], 2);
+    fs::remove_all(folder);
+}
+
+TEST(MortyConfigTests, ExplicitTaskInheritanceProtectsFinalFields) {
+    const auto folder = fs::temp_directory_path() / ("vfm-task-inheritance-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const auto parent = folder / "master_templates/task_0-4.tpl.json";
+    const auto leaf = folder / "master_templates/task_4.tpl.json";
+    const std::string source = R"({"#TEMPLATE":{"!UCD":true,"!UCD_TASK":"task_4.tpl.json","VALUE":1}})";
+    vfm::StaticHelper::writeTextToFile(source, path);
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"","#TEMPLATE":{"VALUE":2,"!LOCKED":3}})", parent);
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"task_0-4.tpl.json","#TEMPLATE":{"VALUE":4,"UCD_EXP_NUM":4}})", leaf);
+    vfm::mc::McWorkflow workflow;
+    const auto config = workflow.getTemplateJSON(path.string());
+    EXPECT_EQ(config["#TEMPLATE"], nlohmann::json::parse(R"({"UCD":true,"UCD_TASK":"task_4.tpl.json","VALUE":4,"LOCKED":3,"UCD_EXP_NUM":4})"));
+    EXPECT_EQ(vfm::StaticHelper::readFile(path), source);
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"task_0-4.tpl.json","#TEMPLATE":{"LOCKED":3}})", leaf);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "final parameter.*LOCKED");
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"task_4.tpl.json","#TEMPLATE":{}})", parent);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "cycle");
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"missing.tpl.json","#TEMPLATE":{}})", parent);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "not found");
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"../outside.tpl.json","#TEMPLATE":{}})", parent);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "EXTENDS");
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":4,"#TEMPLATE":{}})", parent);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "EXTENDS");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"../task_4.tpl.json"}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "UCD_TASK");
+    fs::remove_all(folder);
+}
+
+TEST(MortyConfigTests, TaskRangesPreserveIdentityAndExactPrecedence) {
+    const auto folder = fs::temp_directory_path() / ("vfm-task-ranges-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const auto range_path = folder / "master_templates/task_0-4.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":100}})", range_path);
+    vfm::mc::McWorkflow workflow;
+    for (const auto task : {0, 1, 2, 3, 4, 5}) {
+        const auto central = nlohmann::json{{"#TEMPLATE", {{"UCD_EXP_NUM", task}, {"BMC_CNT", 30}}}};
+        vfm::StaticHelper::writeTextToFile(central.dump(), path);
+        const auto config = workflow.getTemplateJSON(path.string());
+        EXPECT_EQ(config["#TEMPLATE"]["UCD_EXP_NUM"], task);
+        EXPECT_EQ(config["#TEMPLATE"]["BMC_CNT"], task <= 4 ? 100 : 30);
+    }
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD_EXP_NUM":2,"BMC_CNT":30}})", path);
+    const auto overlap = folder / "master_templates/task_2-6.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":200}})", overlap);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "Overlapping");
+    const auto exact = folder / "master_templates/task_2.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"NUMLANES":8}})", exact);
+    const auto config = workflow.getTemplateJSON(path.string());
+    EXPECT_EQ(config["#TEMPLATE"]["BMC_CNT"], 30);
+    EXPECT_EQ(config["#TEMPLATE"]["NUMLANES"], 8);
+    EXPECT_EQ(config["#TEMPLATE"]["UCD_EXP_NUM"], 2);
+    fs::remove(exact);
+    fs::remove(overlap);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD_EXP_NUM":4}})", range_path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "cannot change UCD_EXP_NUM");
+    fs::remove(range_path);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":100}})", folder / "master_templates/task_4-0.tpl.json");
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "reversed");
+    fs::remove_all(folder);
+}
+
+TEST(MortyConfigTests, UcdFinalParametersAreNormalizedAndProtected) {
+    const auto folder = fs::temp_directory_path() / ("vfm-final-parameters-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const std::string source = R"({"#TEMPLATE":{"!UCD":true,"!UCD_EXP_NUM":2,"!BMC_CNT":30,"LTL_MODE":false,"NUMLANES":2,"TEXT":"!literal"}})";
+    const auto expected = nlohmann::json::parse(R"({"#TEMPLATE":{"UCD":true,"UCD_EXP_NUM":2,"BMC_CNT":30,"LTL_MODE":false,"NUMLANES":2,"TEXT":"!literal"}})");
+    vfm::StaticHelper::writeTextToFile(source, path);
+    vfm::mc::McWorkflow workflow;
+    EXPECT_EQ(workflow.getTemplateJSON(path.string()), expected);
+    const auto task_path = folder / "master_templates/task_0-4.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"NUMLANES":4,"!EXTRA":7}})", task_path);
+    const auto config = workflow.getTemplateJSON(path.string());
+    EXPECT_EQ(config["#TEMPLATE"]["BMC_CNT"], 30);
+    EXPECT_EQ(config["#TEMPLATE"]["NUMLANES"], 4);
+    EXPECT_EQ(config["#TEMPLATE"]["EXTRA"], 7);
+    EXPECT_FALSE(config["#TEMPLATE"].contains("!BMC_CNT"));
+    EXPECT_TRUE(workflow.putJSONIntoDataPack(folder.string(), path.filename().string()));
+    EXPECT_EQ(workflow.getValueForJSONKeyAsString("BMC_CNT", folder.string(), path.filename().string(), vfm::JSON_TEMPLATE_DENOTER), "30");
+    workflow.preprocessAndRewriteJSONTemplate(folder.string(), path.filename().string(), nullptr);
+    const auto expanded = workflow.getJSON((folder / "envmodel_config.json").string());
+    for (const auto& [name, values] : expanded.items()) {
+        EXPECT_EQ(values["BMC_CNT"], 30);
+        EXPECT_FALSE(values.contains("!BMC_CNT"));
+    }
+    for (const auto& override_fields : {R"({"BMC_CNT":50})", R"({"BMC_CNT":30})", R"({"!BMC_CNT":50})",
+                                       R"({"UCD_EXP_NUM":2})", R"({"UCD":false})"}) {
+        vfm::StaticHelper::writeTextToFile("{\"#TEMPLATE\":" + std::string(override_fields) + "}", task_path);
+        EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "final parameter");
+    }
+    const auto exact = folder / "master_templates/task_2.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"NUMLANES":8}})", exact);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE),
+                "task_0-4.tpl.json' cannot override final parameter 'UCD'");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"NUMLANES":4}})", task_path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["NUMLANES"], 8);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"BMC_CNT":50}})", exact);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "BMC_CNT");
+    EXPECT_EQ(vfm::StaticHelper::readFile(path), source);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"!BMC_CNT":30,"BMC_CNT":30}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "Duplicate parameter");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"!!BMC_CNT":30}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "Invalid final parameter");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":false,"!BMC_CNT":30}})", path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["!BMC_CNT"], 30);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"!BMC_CNT":30}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "task_2.tpl.json' cannot override");
+    fs::remove(exact);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["BMC_CNT"], 30);
+    fs::remove_all(folder);
+}
+
+TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
+    const auto repo = fs::absolute(fs::path(__FILE__).parent_path().parent_path());
+    const auto central_path = repo / "morty/envmodel_config.tpl.json";
+    const auto central = nlohmann::json::parse(vfm::StaticHelper::readFile(central_path));
+    const auto folder = fs::temp_directory_path() / ("vfm-task-expansion-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    fs::copy(repo / "morty/master_templates", folder / "master_templates", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    for (const auto task : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}) {
+        auto config = central;
+        const auto selector = central["#TEMPLATE"].contains("!UCD_TASK") ? "!UCD_TASK" : "UCD_TASK";
+        config["#TEMPLATE"][selector] = "task_" + std::to_string(task) + ".tpl.json";
+        if (task == 1 || task == 3) {
+            config["#TEMPLATE"]["DISTANCESCALING"] = "#{2500}#";
+            config["#TEMPLATE"]["TIMESCALING"] = "#{1300}#";
+        }
+        vfm::StaticHelper::writeTextToFile(config.dump(), folder / "envmodel_config.tpl.json");
+        vfm::mc::McWorkflow workflow;
+        const auto effective = workflow.getTemplateJSON((folder / "envmodel_config.tpl.json").string());
+        EXPECT_EQ(effective["#TEMPLATE"]["UCD_EXP_NUM"], task);
+        if (task <= 4) EXPECT_EQ(effective["#TEMPLATE"]["LATERAL_LC_GRANULARITY"], 10);
+        EXPECT_EQ(effective["#TEMPLATE"].value("UCD_COMPACT_ENCODING", false), task == 7 || task == 11);
+        const auto priorities = vfm::StaticHelper::split(effective["#TEMPLATE"]["UCD_CONFIG_PRIOS"].get<std::string>(), ";");
+        workflow.preprocessAndRewriteJSONTemplate(folder.string(), "envmodel_config.tpl.json", nullptr);
+        const auto expanded = workflow.getJSON((folder / "envmodel_config.json").string());
+        for (const auto& priority : priorities) {
+            if (priority.empty()) continue;
+            ASSERT_TRUE(expanded.contains(priority)) << task << ": " << priority;
+            EXPECT_EQ(expanded[priority]["UCD_EXP_NUM"], task);
+            EXPECT_EQ(expanded[priority]["NONEGOS"], effective["#TEMPLATE"]["NONEGOS"]);
+            {
+                ASSERT_TRUE(workflow.putJSONIntoDataPack(folder.string(), "envmodel_config.tpl.json"));
+                ASSERT_TRUE(workflow.putJSONIntoDataPack(folder.string(), "envmodel_config.tpl.json", priority));
+                const auto spec = vfm::macro::Script::processScript("@{@{SPEC}@.printHeap}@.id",
+                    vfm::macro::Script::DataPreparation::both, false, workflow.data_, workflow.parser_);
+                EXPECT_NE(spec.find("INVARSPEC"), std::string::npos) << task << ": " << spec;
+                EXPECT_EQ(spec.find("@{"), std::string::npos) << task << ": " << spec;
+                EXPECT_EQ(spec.find("PARSING_ERROR"), std::string::npos) << task << ": " << spec;
+                const int count = expanded[priority]["NONEGOS"].get<int>();
+                const double distance_scale = expanded[priority]["DISTANCESCALING"].get<double>() / 1000;
+                const double velocity_scale = expanded[priority]["DISTANCESCALING"].get<double>()
+                    / expanded[priority]["TIMESCALING"].get<double>();
+                const auto vehicle = [](int index) { return "env.veh___6" + std::to_string(index) + "9___"; };
+                std::string condition;
+                if (task == 0 || task == 1 || task == 2 || task == 9 || task == 10 || task == 11) {
+                    for (int index = task == 2 ? 1 : 0; index < count; ++index) {
+                        if (!condition.empty()) condition += " & ";
+                        const auto car = vehicle(index);
+                        if (task == 0) condition += car + ".v = 0";
+                        if (task == 1) condition += car + ".v = " + std::to_string(int(50 * velocity_scale));
+                        if (task == 2) condition += vehicle(0) + ".on_lane_max = " + car + ".on_lane_max";
+                        if (task == 9) condition += car + ".abs_pos > " + std::to_string(int(475 * distance_scale));
+                        if (task == 10) condition += car + ".is_on_sec_1 = 1 & " + car + ".abs_pos > " + std::to_string(int(40 * distance_scale));
+                        if (task == 11) condition += car + ".is_on_sec_" + std::to_string(1 + 2 * (index % 2)) + " = 1 & " + car + ".abs_pos > 5";
+                    }
+                } else if (task == 3) {
+                    for (int index = 0; index < 4; ++index) {
+                        if (!condition.empty()) condition += " & ";
+                        condition += vehicle(index) + ".abs_pos >= " + vehicle(index + 1) + ".abs_pos - " + std::to_string(int(20 * distance_scale));
+                    }
+                    for (int index = 0; index < 4; ++index) condition += " & " + vehicle(index) + ".abs_pos <= " + vehicle(index + 1) + ".abs_pos";
+                    for (int index = 0; index < 4; ++index) condition += " & " + vehicle(index) + ".v <= " + std::to_string(int(10 * velocity_scale));
+                    condition += " & " + vehicle(4) + ".v >= " + std::to_string(int(20 * velocity_scale));
+                } else if (task == 4) {
+                    condition = vehicle(0) + ".abs_pos - " + vehicle(count - 1) + ".abs_pos < " + std::to_string(int(50 * distance_scale));
+                    for (int index = 1; index < count; ++index) condition += " & " + vehicle(index - 1) + ".abs_pos > " + vehicle(index) + ".abs_pos";
+                } else if (task == 7) {
+                    condition = vehicle(0) + ".abs_pos >= " + vehicle(count - 1) + ".abs_pos & " + vehicle(1) + ".abs_pos <= " + vehicle(2) + ".abs_pos";
+                }
+                if (!condition.empty()) {
+                    const auto compact = [](std::string value) {
+                        value.erase(std::remove_if(value.begin(), value.end(), [](unsigned char ch) { return std::isspace(ch); }), value.end());
+                        return value;
+                    };
+                    EXPECT_EQ(compact(spec), compact("INVARSPEC !(" + condition + ");")) << task << ": " << spec;
+                } else if (task == 5 || task == 6) {
+                    EXPECT_NE(spec.find(task == 5 ? "TRUE" : "FALSE"), std::string::npos) << task << ": " << spec;
+                } else if (task == 8) {
+                    EXPECT_EQ(spec, "INVARSPEC !((env.veh___609___.lane_b0 & !(env.veh___609___.lane_b1)));");
+                }
+            }
+            const auto seed_key = central["#TEMPLATE"].contains("!UCD_START_SEED") ? "!UCD_START_SEED" : "UCD_START_SEED";
+            EXPECT_EQ(expanded[priority]["UCD_START_SEED"], central["#TEMPLATE"][seed_key]);
+        }
+    }
+    fs::remove_all(folder);
+}
+
 TEST(VfmacroTests, NilYieldsEmptyString) {
     const std::string result = vfm::macro::Script::processScript("@{}@.nil");
     ASSERT_EQ(result, "");
+}
+
+TEST(VfmacroTests, CheckedExpansionReportsParserErrors) {
+    char result[256];
+    EXPECT_EQ(vfm::test::expandScriptChecked("@{@veh_0.v = 7; @veh_1.v = 9; veh_0.v < veh_1.v}@.eval", result, sizeof(result)), 0);
+    EXPECT_EQ(std::string(result), "1.000000");
+    EXPECT_EQ(vfm::test::expandScriptChecked("@{@veh_0.v = 9; @veh_1.v = 7; veh_0.v < veh_1.v}@.eval", result, sizeof(result)), 0);
+    EXPECT_EQ(std::string(result), "0.000000");
+    EXPECT_NE(vfm::test::expandScriptChecked("@{0 + }@.eval", result, sizeof(result)), 0);
+    EXPECT_NE(vfm::test::expandScriptChecked("@{missing_variable > 0}@.eval", result, sizeof(result)), 0);
+    EXPECT_NE(std::string(result).find("missing_variable"), std::string::npos);
+    EXPECT_EQ(vfm::test::expandScriptChecked("@{@vel = array(2); @vel[0] = 7; @vel[1] = 9; @i = 0; @ok = 1; while(i < 2) { @ok = ok && vel[i] > 0; @i = i + 1 }; ok}@.eval", result, sizeof(result)), 0);
+    EXPECT_EQ(std::string(result), "1.000000");
+    EXPECT_EQ(vfm::test::expandScriptChecked("@{@f(foo) { 1 }; foo()}@.eval", result, sizeof(result)), 0);
+    EXPECT_NE(vfm::test::expandScriptChecked("@{foo()}@.eval", result, sizeof(result)), 0);
+    EXPECT_NE(vfm::test::expandScriptChecked("@{@a = array(1); a[0 - 100000]}@.eval", result, sizeof(result)), 0);
+    EXPECT_EQ(vfm::test::expandScriptChecked("@{1}@.eval", result, sizeof(result)), 0);
+    EXPECT_EQ(std::string(result), "1.000000");
 }
 
 TEST(VfmacroTests, ScriptVariableAnnotationsDoNotAddApostrophes) {
@@ -275,7 +562,7 @@ static std::string expandCompactUcdTemplate(const std::string& settings = "") {
     const auto template_path = fs::absolute(fs::path(__FILE__).parent_path().parent_path() / "src/templates");
     return vfm::macro::Script::processScript(
         "@{" + template_path.string() + "}@***********.stringToHeap[MY_PATH].nil\n" + R"(
-@{@UCD=true; @EGOLESS=true; @UCD_TASK7_COMPACT=true; @SIMPLE_LC=true;
+@{@UCD=true; @EGOLESS=true; @UCD_COMPACT_ENCODING=true; @SIMPLE_LC=true;
   @SECTIONS=1; @SEGMENTS=1; @NONEGOS=5; @NUMLANES=2; @LATERAL_LC_GRANULARITY=10;
   @MODEL_INTERSECTION_GEOMETRY=false; @TIMESCALING=2000; @DISTANCESCALING=4000;
   @MINACCELNONEGO=-3; @MAXACCELNONEGO=3; @MAX_JUMP_OVER_TECHNICAL_LANES=7;
@@ -286,7 +573,7 @@ static std::string expandCompactUcdTemplate(const std::string& settings = "") {
 
 TEST(SmvTemplateTests, CompactUcdKeepsTheLegacyModeAvailable) {
     const auto compact = expandCompactUcdTemplate();
-    const auto legacy = expandCompactUcdTemplate("@{@UCD_TASK7_COMPACT=false;}@***********.eval.nil");
+    const auto legacy = expandCompactUcdTemplate("@{@UCD_COMPACT_ENCODING=false;}@***********.eval.nil");
     EXPECT_EQ(compact.find("@{"), std::string::npos);
     EXPECT_EQ(compact.find("#error"), std::string::npos);
     EXPECT_NE(compact.find("lane_coordinate : integer;"), std::string::npos);
@@ -315,11 +602,11 @@ TEST(SmvTemplateTests, CompactUcdAcceptsDifferentCountsScalingAndLimits) {
 
 TEST(SmvTemplateTests, CompactOptionOffPreservesNonUcdEgoAndAcceleration) {
         const auto model = expandCompactUcdTemplate(R"(
-@{@UCD=false; @UCD_TASK7_COMPACT=false; @EGOLESS=false; @SIMPLE_LC=false;
+@{@UCD=false; @UCD_COMPACT_ENCODING=false; @EGOLESS=false; @SIMPLE_LC=false;
     @NUMLANES=3; @LATERAL_LC_GRANULARITY=0; @NONEGOS=2;}@***********.eval.nil
 )");
         EXPECT_EQ(model.find("@{"), std::string::npos);
-        EXPECT_EQ(model.find("#error UCD_TASK7_COMPACT"), std::string::npos);
+        EXPECT_EQ(model.find("#error UCD_COMPACT_ENCODING"), std::string::npos);
         EXPECT_EQ(model.find("VFM_TASK7_PARKED"), std::string::npos);
         EXPECT_EQ(model.find("lane_coordinate : integer;"), std::string::npos);
         EXPECT_NE(model.find("veh___609___.a : integer;"), std::string::npos);
@@ -332,8 +619,8 @@ TEST(SmvTemplateTests, CompactOptionOffPreservesNonUcdEgoAndAcceleration) {
 TEST(SmvTemplateTests, CompactUcdOnlyRejectsUnsupportedDynamics) {
     const auto unsupported = expandCompactUcdTemplate("@{@EGOLESS=false;}@***********.eval.nil");
     const auto zero_divisor = expandCompactUcdTemplate("@{@MIN_JUMP_FROM_VELOCITY=3;}@***********.eval.nil");
-    EXPECT_NE(unsupported.find("#error UCD_TASK7_COMPACT"), std::string::npos);
-    EXPECT_NE(zero_divisor.find("#error UCD_TASK7_COMPACT"), std::string::npos);
+    EXPECT_NE(unsupported.find("#error UCD_COMPACT_ENCODING"), std::string::npos);
+    EXPECT_NE(zero_divisor.find("#error UCD_COMPACT_ENCODING"), std::string::npos);
 }
 
 TEST(SmvTemplateTests, CompactUcdFallsBackWithoutStationaryLaneHold) {
@@ -355,9 +642,9 @@ TEST(SmvTemplateTests, Task11ConnectorOverspeedCanOnlyRecover) {
     EXPECT_EQ(model.find("next(veh___609___.is_traversing_from_sec_0_to_sec_1) = 1 -> veh___609___.lane_single;"), std::string::npos);
 }
 
-TEST(SmvTemplateTests, PerpendicularCrossingUsesVehicleBoxExtents) {
-    const auto model = expandCompactUcdTemplate(R"(
-@{@SECTIONS=4; @NONEGOS=2; @MODEL_INTERSECTION_GEOMETRY=true; @UCD_TASK7_COMPACT=false; @UCD_EXP_NUM=11;
+static std::string expandCrossingTemplate(const std::string& settings = "") {
+    return expandCompactUcdTemplate(R"(
+@{@SECTIONS=4; @NONEGOS=2; @MODEL_INTERSECTION_GEOMETRY=true; @UCD_COMPACT_ENCODING=false; @UCD_EXP_NUM=11;
   @VEHICLE_LENGTH=5; @VEHICLE_WIDTH=200; @CROSSING_SAFETY_MARGIN=20;}@***********.eval.nil
 @{@(0)@@(1)@@(2)@@(3)@}@***********.stringToHeap[FIXED_SECTION_IDs].nil
 @{@(0)@@(110)@@(100)@@(100)@}@***********.stringToHeap[FIXED_SECTION_SOURCE_Xs].nil
@@ -365,17 +652,59 @@ TEST(SmvTemplateTests, PerpendicularCrossingUsesVehicleBoxExtents) {
 @{@(0)@@(0)@@(90)@@(90)@}@***********.stringToHeap[FIXED_SECTION_ANGLEs].nil
 @{@(100)@@(100)@@(100)@@(100)@}@***********.stringToHeap[FIXED_SECTION_LENGTHs].nil
 @{@(@(0)@@(@(1)@)@)@@(@(1)@@(@(-1)@)@)@@(@(2)@@(@(3)@)@)@@(@(3)@@(@(-1)@)@)@}@***********.stringToHeap[FIXED_SECTION_CONNECTORS].nil
-)");
+)" + settings);
+}
+
+TEST(SmvTemplateTests, PerpendicularCrossingUsesVehicleBoxExtents) {
+    const auto model = expandCrossingTemplate();
     ASSERT_EQ(model.find("@{"), std::string::npos);
     ASSERT_NE(model.find("station_on_straight_route_0_to_1"), std::string::npos);
     EXPECT_NE(model.find("abs(veh___609___.station_on_straight_route_0_to_1 - -14) < 14"), std::string::npos);
     EXPECT_EQ(model.find("Swept OBB check"), std::string::npos);
 }
 
+TEST(SmvTemplateTests, StraightRouteChecksCarsOnDifferentSeclets) {
+    const auto model = expandCrossingTemplate();
+    ASSERT_EQ(model.find("@{"), std::string::npos);
+    for (const std::string route : { "0_to_1", "2_to_3" }) {
+        EXPECT_NE(model.find("INVAR cnt = 0 | !(veh___619___.on_straight_route_" + route + " & veh___609___.on_straight_route_" + route
+            + " & !veh_1_and_veh_0_on_same_seclet\n   & veh___619___.laterally_overlapping_with_veh_0\n"
+            "   & abs(veh___619___.station_on_straight_route_" + route + " - veh___609___.station_on_straight_route_" + route
+            + ") <= veh_length);"), std::string::npos) << route;
+    }
+}
+
+TEST(SmvTemplateTests, FactoredCrossingPreservesPairsAndLegacySwitch) {
+    const std::string settings = "@{@NONEGOS=8; @NUMLANES=3; @LATERAL_LC_GRANULARITY=0;}@***********.eval.nil";
+    const auto legacy = expandCrossingTemplate(settings);
+    const auto factored = expandCrossingTemplate(settings + "@{@FACTORED_CROSSING_CHECKS=true;}@***********.eval.nil");
+    ASSERT_EQ(factored.find("@{"), std::string::npos);
+    ASSERT_EQ(factored.find("#error"), std::string::npos);
+    EXPECT_EQ(legacy.find("_lane_0_first :="), std::string::npos);
+    EXPECT_NE(legacy.find("veh_0_on_0_to_1_and_veh_0_on_2_to_3_lanes_"), std::string::npos);
+    EXPECT_EQ(factored.find("_lanes_0_overlapping"), std::string::npos);
+    EXPECT_NE(factored.find("veh_0_on_0_to_1_and_veh_0_on_2_to_3_overlapping := FALSE"), std::string::npos);
+    EXPECT_NE(factored.find("INVAR cnt = 0 | !veh_7_on_0_to_1_and_veh_7_on_2_to_3_overlapping;"), std::string::npos);
+    EXPECT_NE(factored.find("veh_0_crossing_0_1_2_3_lane_0_first"), std::string::npos);
+    EXPECT_LT(factored.size(), legacy.size());
+}
+
+TEST(SmvTemplateTests, FactoredCrossingDefinesExcludedLaneCasesAsFalse) {
+    const auto model = expandCrossingTemplate(
+        "@{@NONEGOS=2; @NUMLANES=3; @LATERAL_LC_GRANULARITY=0;"
+        " @FACTORED_CROSSING_CHECKS=true;}@***********.eval.nil");
+    ASSERT_EQ(model.find("@{"), std::string::npos);
+    ASSERT_EQ(model.find("#error"), std::string::npos);
+    EXPECT_NE(model.find("DEFINE veh_0_crossing_0_1_2_3_lane_0_first := FALSE;"), std::string::npos);
+    EXPECT_NE(model.find("DEFINE veh_1_crossing_0_1_2_3_lane_0_second := FALSE;"), std::string::npos);
+    EXPECT_NE(model.find("veh_0_crossing_0_1_2_3_lane_1_first :=\n"), std::string::npos);
+    EXPECT_NE(model.find("| (veh_0_crossing_0_1_2_3_lane_0_first & veh_1_crossing_0_1_2_3_lane_0_second)"), std::string::npos);
+}
+
 TEST(SmvTemplateTests, AllVehiclesHavePositionUpdates) {
     for (const bool compact : {false, true}) {
         SCOPED_TRACE(compact ? "compact" : "legacy");
-        const auto model = expandCompactUcdTemplate(compact ? "" : "@{@UCD_TASK7_COMPACT=false;}@***********.eval.nil");
+        const auto model = expandCompactUcdTemplate(compact ? "" : "@{@UCD_COMPACT_ENCODING=false;}@***********.eval.nil");
         EXPECT_EQ(model.find("@{"), std::string::npos);
         EXPECT_EQ(model.find("#error"), std::string::npos);
         for (int vehicle_id = 0; vehicle_id < 5; ++vehicle_id) {
@@ -823,6 +1152,25 @@ TEST_F(MortyLiveTests, PreservesShortcutFilesWhenEnabled) {
     EXPECT_FALSE(fs::exists("generated_config_primary/morty_mc_results.txt"));
 }
 
+TEST_F(MortyLiveTests, StoresShortcutSecletsOnlyWithSeveralSections) {
+    config["#TEMPLATE"]["UCD_USE_SHORTCUT"] = true;
+    writeConfig();
+    vfm::StaticHelper::writeTextToFile(trace(4), "generated_config_primary/debug_trace_array.txt");
+    vfm::test::prepareOutputForMortyUCD(0, 0, 0, false);
+    EXPECT_FALSE(vfm::StaticHelper::stringContains(
+        vfm::StaticHelper::readFile("generated_config_primary/future_point_1.txt"), "on_straight_section"));
+
+    config["_config_primary"]["SECTIONS"] = 4;
+    writeConfig();
+    vfm::StaticHelper::writeTextToFile(trace(4), "generated_config_primary/debug_trace_array.txt");
+    vfm::test::prepareOutputForMortyUCD(0, 0, 0, false);
+    const std::string waypoint{ vfm::StaticHelper::readFile("generated_config_primary/future_point_1.txt") };
+    EXPECT_TRUE(vfm::StaticHelper::stringContains(waypoint, "& env.veh___609___.abs_pos=4\n"));
+    EXPECT_TRUE(vfm::StaticHelper::stringContains(waypoint, "& env.veh___609___.on_straight_section=0\n"));
+    EXPECT_TRUE(vfm::StaticHelper::stringContains(waypoint, "& env.veh___609___.traversion_from=-1\n"));
+    EXPECT_TRUE(vfm::StaticHelper::stringContains(waypoint, "& env.veh___609___.traversion_to=-1\n"));
+}
+
 TEST_F(MortyLiveTests, KeepsTheSameDrivingPoints) {
     vfm::StaticHelper::writeTextToFile(trace(5), "generated_config_primary/debug_trace_array.txt");
     const auto live_positions = positions();
@@ -897,6 +1245,39 @@ TEST_F(MortyLiveTests, RoundsObservedPositionsOnlyWhenEnabled) {
     EXPECT_NE(main.find("INIT env.veh___609___.v = 6;"), std::string::npos);
 }
 
+TEST_F(MortyLiveTests, ShiftsObservationTowardsPlannedNextStateBeforeSnapping) {
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    const std::string plan =
+        "Trace Description: test\nTrace Type: Counterexample\n -> State: 1.1 <-\n"
+        " env.veh___609___.abs_pos = 0\n env.veh___609___.v = 0\n env.veh___609___.is_on_sec_0 = TRUE\n"
+        " env.veh___609___.lane_b0 = TRUE\n env.veh___609___.lane_b1 = FALSE\n env.veh___609___.lane_b2 = FALSE\n"
+        " -> State: 1.2 <-\n env.veh___609___.abs_pos = 50\n env.veh___609___.v = 10\n"
+        " env.veh___609___.lane_b0 = FALSE\n env.veh___609___.lane_b2 = TRUE\n";
+    vfm::StaticHelper::writeTextToFile(plan, "generated_config_primary/debug_trace_array.txt");
+
+    // Unshifted: abs_pos 10.2 * 4 = 40.8 -> 40, v 3.3 * 2 = 6.6 -> 6, y = 4.6 -> technical lane 0.05 -> 0.
+    vfm::test::prepareInputForMortyUCD("0,10.2,4.6,3.3,0;", 0.0f, 2, 3, "AUTO");
+    auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(main.find("INIT env.veh___609___.abs_pos = 40;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.v = 6;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.lane_b0;"), std::string::npos);
+
+    config["#TEMPLATE"]["UCD_SHIFT_TO_PLAN_LONG_POS"] = 0.5;
+    config["#TEMPLATE"]["UCD_SHIFT_TO_PLAN_VEL"] = 1.0;
+    config["#TEMPLATE"]["UCD_SHIFT_TO_PLAN_LAT_POS"] = 0.6;
+    writeConfig();
+    vfm::test::prepareInputForMortyUCD("0,10.2,4.6,3.3,0;", 0.0f, 2, 3, "AUTO");
+    main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(main.find("INIT env.veh___609___.abs_pos = 45;"), std::string::npos);  // 40.8 + 0.5 * 9.2
+    EXPECT_NE(main.find("INIT env.veh___609___.v = 10;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.lane_b1;"), std::string::npos);       // 0.05 + 0.6 * 3.95 = 2.42 -> 2 (lane_b1).
+
+    config["#TEMPLATE"]["UCD_SHIFT_TO_PLAN_VEL"] = 1.25; // Differs in size from 1.0: the JSON cache keys on mtime and size.
+    writeConfig();
+    EXPECT_EXIT(vfm::test::prepareInputForMortyUCD("0,10.2,0,3.3,0;", 0.0f, 2, 3, "AUTO"),
+        ::testing::ExitedWithCode(EXIT_FAILURE), "UCD_SHIFT_TO_PLAN_VEL");
+}
+
 TEST_F(MortyLiveTests, Task11MapsApproachAndStraightConnectorWithoutTakingTurn) {
     config["#TEMPLATE"]["UCD_EXP_NUM"] = 11;
     writeConfig();
@@ -933,7 +1314,103 @@ TEST_F(MortyLiveTests, Task11MapsApproachAndStraightConnectorWithoutTakingTurn) 
     EXPECT_NE(main.find("INIT env.veh___609___.traversion_to = 3;"), std::string::npos);
 }
 
+TEST_F(MortyLiveTests, Task11MapsFirstObservationUsingTaskOverride) {
+    config["#TEMPLATE"]["!UCD"] = true;
+    config["#TEMPLATE"]["!UCD_EXP_NUM"] = 11;
+    writeConfig();
+    fs::create_directory("morty/master_templates");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE": {
+        "FIXED_SECTION_IDs": "@(0)@@(1)@@(2)@@(3)@",
+        "FIXED_SECTION_SOURCE_Xs": "@(0)@@(130)@@(115)@@(115)@",
+        "FIXED_SECTION_SOURCE_Ys": "@(0)@@(0)@@(-115)@@(15)@",
+        "FIXED_SECTION_ANGLEs": "@(0)@@(0)@@(90)@@(90)@",
+        "FIXED_SECTION_LENGTHs": "@(100)@@(100)@@(100)@@(100)@"
+    }})", "morty/master_templates/task_11.tpl.json");
+
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::test::prepareInputForMortyUCD("0,115,-90,0,10,1.5707963;", -0.5f, 3, 3, "AUTO");
+    const auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(main.find("INIT env.veh___609___.on_straight_section = 2;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.abs_pos = 84;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.v = 20;"), std::string::npos);
+}
+
+TEST_F(MortyLiveTests, CachedEnvModelGetsCurrentScriptAndSpec) {
+    vfm::StaticHelper::writeTextToFile("main.tpl\nscript.tpl\n", "EnvModel_IncludeFiles.txt");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--SPEC-STUFF\n-- Working in folder \"@{FULL_GEN_PATH}@.printHeap\".\n"
+                                       "@{SPEC}@.printHeap\n--EO-SPEC-STUFF\n", "main.tpl");
+    vfm::StaticHelper::writeTextToFile("check -k @{BMC_CNT}@.eval[0]\nquit\n", "script.tpl");
+    fs::create_directories("cache/cached_0");
+    for (const auto* file : {"EnvModel_IncludeFiles.txt", "main.tpl", "script.tpl"}) fs::copy_file(file, fs::path("cache") / file);
+    const std::string stale_main{ "MODULE main\nVAR env : EnvModel;\n--SPEC-STUFF\n-- Working in folder \"./old_target\".\n"
+                                  "INVARSPEC MORTY_PLACEHOLDER_SPEC;\n--EO-SPEC-STUFF\n" };
+    vfm::StaticHelper::writeTextToFile("MODULE EnvModel\n", "cache/cached_0/EnvModel.smv");
+    vfm::StaticHelper::writeTextToFile("", "cache/cached_0/planner.cpp_combined.k2");
+    vfm::StaticHelper::writeTextToFile("check -k 50\nquit\n", "cache/cached_0/script.cmd");
+    vfm::StaticHelper::writeTextToFile(stale_main, "cache/cached_0/main.smv");
+    const auto generate = [this](const bool live, const std::string& spec, const int bound) {
+        vfm::test::setMortyLiveMode(live);
+        config["_config_primary"]["SPEC"] = spec;
+        config["#TEMPLATE"]["BMC_CNT"] = bound;
+        writeConfig();
+        vfm::test::doParsingRun({"_config_primary", ""}, ".", "EnvModel.tpl", "unused", "generated", "./cache",
+                                "./morty/envmodel_config.tpl.json", ".", "test");
+        const auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+        EXPECT_NE(main.find("VAR env : EnvModel;"), std::string::npos) << main;
+        EXPECT_NE(main.find(spec), std::string::npos) << main;
+        EXPECT_NE(main.find("\"./generated_config_primary\""), std::string::npos) << main;
+        EXPECT_EQ(main.find("MORTY_PLACEHOLDER_SPEC"), std::string::npos) << main;
+        EXPECT_EQ(main.find("old_target"), std::string::npos) << main;
+        const auto script = vfm::StaticHelper::readFile("generated_config_primary/script.cmd");
+        EXPECT_NE(script.find("check -k " + std::to_string(bound) + "\n"), std::string::npos) << script;
+    };
+    generate(false, "INVARSPEC !(x = 5);", 7);
+    generate(true, "LTLSPEC G !(x = 6);", 9);
+    EXPECT_EQ(vfm::StaticHelper::readFile("cache/cached_0/main.smv"), stale_main);
+    EXPECT_EQ(vfm::StaticHelper::readFile("cache/cached_0/script.cmd"), "check -k 50\nquit\n");
+}
+
 #if defined(__linux__)
+TEST_F(MortyLiveTests, RegenerationPreservesMortyGoalAndAddons) {
+    installFakeSolvers();
+    config["#TEMPLATE"]["LTL_MODE"] = false;
+    writeConfig();
+    fs::remove("generated_config_primary/script.cmd");
+    vfm::StaticHelper::writeTextToFile("quit\n", "script.tpl");
+    vfm::StaticHelper::writeTextToFile("--SPEC-STUFF\n-- GENERATED HEADER\n--ADDONS\n--EO-ADDONS\nINVARSPEC TRUE;\n--EO-SPEC-STUFF\n", "main.tpl");
+    vfm::StaticHelper::writeTextToFile(
+        "MODULE main\n--SPEC-STUFF\n--ADDONS\n-- UCD addons --\nINVAR x = 1;\n-- EO UCD addons --\n"
+        "--EO-ADDONS\nINVARSPEC !(x = 2);\n-- INIT CONSTRAINTS\nINIT x = 3;\n-- EO INIT CONSTRAINTS\n--EO-SPEC-STUFF\n",
+        "generated_config_primary/main.smv");
+    vfm::mc::McWorkflow workflow;
+    workflow.runMCJob("generated_config_primary", "_config_DUMMYVAR=0", ".", "./morty", "envmodel_config.tpl.json", false);
+    const auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(main.find("-- GENERATED HEADER"), std::string::npos);
+    EXPECT_NE(main.find("INVAR x = 1;"), std::string::npos);
+    EXPECT_NE(main.find("INVARSPEC !(x = 2);"), std::string::npos);
+    EXPECT_NE(main.find("INIT x = 3;"), std::string::npos);
+    EXPECT_EQ(main.find("INVARSPEC TRUE;"), std::string::npos);
+    EXPECT_TRUE(fs::exists("solver_calls.txt"));
+    vfm::test::setMortyLiveMode(false);
+    vfm::StaticHelper::writeTextToFile(vfm::StaticHelper::replaceAll(main, "INVARSPEC !(x = 2);", "INVARSPEC !(x = 4);"),
+                                       "generated_config_primary/main.smv");
+    workflow.runMCJob("generated_config_primary", "_config_DUMMYVAR=0", ".", "./morty", "envmodel_config.tpl.json", false);
+    const auto normal_main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(normal_main.find("-- GENERATED HEADER"), std::string::npos);
+    EXPECT_NE(normal_main.find("INVAR x = 1;"), std::string::npos);
+    EXPECT_NE(normal_main.find("INVARSPEC !(x = 4);"), std::string::npos);
+    EXPECT_NE(normal_main.find("INIT x = 3;"), std::string::npos);
+    EXPECT_EQ(normal_main.find("INVARSPEC TRUE;"), std::string::npos);
+    vfm::StaticHelper::writeTextToFile(vfm::StaticHelper::replaceAll(normal_main, "INVARSPEC !(x = 4);", "LTLSPEC G !(x = 4);"),
+                                       "generated_config_primary/main.smv");
+    workflow.runMCJob("generated_config_primary", "_config_DUMMYVAR=0", ".", "./morty", "envmodel_config.tpl.json", false);
+    const auto ltl_main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(ltl_main.find("LTLSPEC G !(x = 4);"), std::string::npos);
+    EXPECT_NE(ltl_main.find("INVAR x = 1;"), std::string::npos);
+    EXPECT_NE(ltl_main.find("INIT x = 3;"), std::string::npos);
+    EXPECT_EQ(ltl_main.find("INVARSPEC TRUE;"), std::string::npos);
+}
+
 TEST_F(MortyLiveTests, ReusesTranslationAndRunsNoFalseSpec) {
     installFakeSolvers();
     solve();

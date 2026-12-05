@@ -1,7 +1,7 @@
 {
   "name": "vfmacro-syntax-highlighter",
   "displayName": "vfmacro Syntax Highlighter",
-  "description": "Syntax highlighting for vfmacro template files.",
+  "description": "Syntax highlighting for vfmacro templates and final parameter keys in JSON files.",
   "version": "0.0.1",
   "publisher": "vfm",
   "repository": {
@@ -28,6 +28,11 @@
         "language": "vfmacro",
         "scopeName": "source.vfmacro",
         "path": "./syntaxes/vfmacro.tmLanguage.json"
+      },
+      {
+        "scopeName": "json.final-parameter.injection",
+        "path": "./syntaxes/json-final-parameters.tmLanguage.json",
+        "injectTo": ["source.json", "source.json.comments"]
       }
     ]
   }

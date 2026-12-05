@@ -107,7 +107,7 @@ def plot_cex_lengths_cumulative(all_histories, output_path):
 
 
 def plot_mc_runtimes(mc_runtime_histories, output_path, selected_cnt_history=None):
-    """Plot per-priority nuXmv runtime evolution across iterations.
+    """Plot per-priority MC runtime evolution across iterations.
 
     Args:
         mc_runtime_histories: Dict mapping config/priority label -> list of runtime values in seconds.
@@ -149,7 +149,7 @@ def plot_mc_runtimes(mc_runtime_histories, output_path, selected_cnt_history=Non
         return
 
     ax.set_xlabel('Sim time (iteration)')
-    ax.set_ylabel('nuXmv runtime [s]')
+    ax.set_ylabel('MC runtime [s]')
     ax.set_title('MC Runtime Progression by Priority')
     ax.set_ylim(bottom=0)
     ax.legend()
@@ -200,7 +200,7 @@ def plot_mc_runtimes_cumulative(all_selected_runtime_histories, output_path, log
     ax.plot(range(max_len), avg, color='darkgreen', linewidth=2, label='Average selected runtime')
 
     ax.set_xlabel('Sim time (iteration)')
-    ax.set_ylabel('nuXmv runtime [s]')
+    ax.set_ylabel('MC runtime [s]')
     ax.set_title(f'MC Runtime Cumulative ({len(all_selected_runtime_histories)} seeds)')
     ax.set_ylim(bottom=0)
     ax.legend()

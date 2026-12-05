@@ -36,6 +36,11 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+if __package__:
+    from .morty_helper import load_morty_config
+else:
+    from morty_helper import load_morty_config
+
 # Brown background color found in preview2 images.
 _BG_COLOR = np.array([101, 67, 33], dtype=np.uint8)
 _BG_TOLERANCE = 10  # per-channel tolerance for the crop
@@ -68,8 +73,7 @@ _TPL_JSON = Path(__file__).resolve().parent / "envmodel_config.tpl.json"
 
 def load_config_prios_from_template() -> list[str]:
     """Read UCD_CONFIG_PRIOS from the template JSON next to this script."""
-    with _TPL_JSON.open() as fh:
-        data = json.load(fh)
+    data = load_morty_config(_TPL_JSON)
     raw = data["#TEMPLATE"]["UCD_CONFIG_PRIOS"]
     return parse_config_prios(raw)
 

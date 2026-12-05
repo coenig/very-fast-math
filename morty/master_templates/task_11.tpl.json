@@ -1,0 +1,33 @@
+{
+   "#TEMPLATE": {
+      "!UCD_EXP_NUM": 11,
+      "!UCD_SUCCESS_CONDITION": "false",
+      "!SPEC": "#{ !(@{env.veh___6[i]9___.is_on_sec_@{1 + 2 * ([i] - 2 * trunc([i] / 2))}@.eval[0] = 1 & env.veh___6[i]9___.abs_pos > 5}@*.for[[i], 0, @{NONEGOS - 1}@.eval[0], 1, &]) }#",
+      "#023": "range(@vehlen, 6, 9);",
+      "#024": "range(@vehwidth, 6, 9);",
+      "UCD_COMPACT_ENCODING": true,
+      "UCD_USE_SHORTCUT": true,
+      "UCD_JUNCTION_BATCH_RECYCLING": true,
+      "UCD_JUNCTION_RECYCLE_REACTION_TIME": 0.5,
+      "UCD_JUNCTION_RECYCLE_CLEARANCE": 1.0,
+      "FIXED_SECTION_IDs": "@(0)@@(1)@@(2)@@(3)@",
+      "FIXED_SECTION_SOURCE_Xs": "@(0)@@(130)@@(115)@@(115)@",
+      "FIXED_SECTION_SOURCE_Ys": "@(0)@@(0)@@(-115)@@(15)@",
+      "FIXED_SECTION_ANGLEs": "@(0)@@(0)@@(90)@@(90)@",
+      "FIXED_SECTION_LENGTHs": "@(100)@@(100)@@(100)@@(100)@",
+      "FIXED_SECTION_CONNECTORS": "@(@(0)@@(@(1)@@(3)@)@)@@(@(1)@@(@(-1)@@(-1)@)@)@@(@(2)@@(@(3)@@(1)@)@)@@(@(3)@@(@(-1)@@(-1)@)@)@",
+      "UCD_CONFIG_PRIOS": "_config_vehlen=9_vehwidth=9;_config_vehlen=8_vehwidth=9;_config_vehlen=7_vehwidth=9;_config_vehlen=6_vehwidth=9;_config_vehlen=9_vehwidth=8;_config_vehlen=8_vehwidth=8;_config_vehlen=7_vehwidth=8;_config_vehlen=6_vehwidth=8;_config_vehlen=9_vehwidth=7;_config_vehlen=8_vehwidth=7;_config_vehlen=7_vehwidth=7;_config_vehlen=6_vehwidth=7;_config_vehlen=9_vehwidth=6;_config_vehlen=8_vehwidth=6;_config_vehlen=7_vehwidth=6;_config_vehlen=6_vehwidth=6;",
+      "NONEGOS": 8,
+      "NUMLANES": 3,
+      "SECTIONS": 4,
+      "VEHICLE_WIDTH": "#{ vehwidth * 42 - 20 }#",
+      "VEHICLE_LENGTH": "#{ trunc(0.1 * vehlen * vehlen + 1.55 * vehlen - 6.75) }#",
+      "MAXSPEEDNONEGO": 20,
+      "SECTIONSMAXLENGTH": "#{100}#",
+      "SECTIONSMINLENGTH": "#{100}#",
+      "UCD_VISU_ZOOM_TO_ROADS": 4.0,
+      "UCD_VISU_SCREEN_WIDTH": 900,
+      "UCD_VISU_SCREEN_HEIGHT": 900,
+      "UCD_VISU_CAMERA_PADDING_M": 30.0
+   }
+}

@@ -6,14 +6,14 @@
 
 @{
 @{
-#error UCD_TASK7_COMPACT requires distinct scaled jump velocities
+#error UCD_COMPACT_ENCODING requires distinct scaled jump velocities
 }@.if[@{@{MIN_JUMP_FROM_VELOCITY}@.velocityWorldToEnvModelConst == @{MAX_JUMP_UNTIL_VELOCITY}@.velocityWorldToEnvModelConst}@.eval]
-}@**.if[@{UCD_TASK7_COMPACT}@.eval]
+}@**.if[@{UCD_COMPACT_ENCODING}@.eval]
 
    @{
 VAR
       ego.a : integer;  -- Mock EGO interface...
-   }@******.if[@{EGOLESS && !UCD_TASK7_COMPACT}@.eval]
+   }@******.if[@{EGOLESS && !UCD_COMPACT_ENCODING}@.eval]
 
    @{
 @{
@@ -28,8 +28,8 @@ VAR
 @(
 #define VFM_TASK7_PARKED_[i] 0
 )@
-}@**.if[@{UCD_TASK7_COMPACT && SECTIONS == 1 && @{fixed_section_length_0}@.isScriptVarDeclared && @{UCD_MIN_VELOCITY_TO_ALLOW_LC}@.velocityWorldToEnvModelConst > 0}@.eval]
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@**.if[@{UCD_COMPACT_ENCODING && SECTIONS == 1 && @{fixed_section_length_0}@.isScriptVarDeclared && @{UCD_MIN_VELOCITY_TO_ALLOW_LC}@.velocityWorldToEnvModelConst > 0}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 VAR
 @{
 @(
@@ -55,20 +55,20 @@ DEFINE
    veh___6[i]9___.lane_coordinate := VFM_TASK7_PARKED_LANE_[i];
 VAR
 #else
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
    @{veh___6[i]9___.abs_pos}@*.scalingVariable[distance] : integer; -- absolute position on current seclet
    @{veh___6[i]9___.prev_abs_pos}@*.scalingVariable[distance] : integer;
-@{#endif}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+@{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
     @{veh___6[i]9___.prev_rel_pos}@*.scalingVariable[distance] : integer;
-@{#if !VFM_TASK7_PARKED_[i]}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+@{#if !VFM_TASK7_PARKED_[i]}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 @{
     @{veh___6[i]9___.a}@*.scalingVariable[acceleration] : integer;    -- accel in m/s^2, (assume positive accel up to 6m/s^2, which is already a highly tuned sports car)
-}@******.if[@{!UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{!UCD_COMPACT_ENCODING}@.eval]
     @{veh___6[i]9___.v}@*.scalingVariable[velocity] : integer;
 @{
    veh___6[i]9___.lane_coordinate : integer;
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
-@{#endif}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
+@{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
 @{
 @(
@@ -84,7 +84,7 @@ VAR
     veh___6[i]9___.lane_b[j] : boolean;
     }@.for[[j], 0, @{NUM_TECHNICAL_LANES - 1}@.eval]
    )@
-   }@******.if[@{UCD_TASK7_COMPACT}@.eval]
+   }@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
     -- TODO: Assigning sections to cars MIGHT be more efficient the other way around,
     -- i.e., having logic for the three integer variables and calculating the bools from that.
@@ -194,7 +194,7 @@ DEFINE
     veh___6[i]9___.lane_[k] := @{@{!}@.if[@{[k] != [j]}@.eval]veh___6[i]9___.lane_b[j] }@*.for[[j], 0, @{NUM_TECHNICAL_LANES - 1}@.eval, 1, &];
     }@***.for[[k], 1, @{NUM_TECHNICAL_LANES - 1}@.eval]
 )@
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
     @{
     @{0}@**.setScriptVar[normalized_lane_counter, force].nil
@@ -237,7 +237,7 @@ DEFINE
         TRUE: 0;
     esac;
 )@
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
     veh___6[i]9___.lane_min := veh___6[i]9___.lane_0;
     veh___6[i]9___.lane_max := veh___6[i]9___.lane_@{NUM_TECHNICAL_LANES - 1}@.eval[0];
@@ -275,7 +275,7 @@ DEFINE
 
 
 )@
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
    @{################# NOTE THAT THIS PART IS CHANGED AS COMPARED TO TACAS VERSION (might be inefficient) ###################}@.nil
    @{################# FORMERLY: veh___6[i]9___.laterally_overlapping_with_veh_[j] := ((veh___6[i]9___.lane_b1 & veh___6[j]9___.lane_b1) | (veh___6[i]9___.lane_b2 & veh___6[j]9___.lane_b2) | (veh___6[i]9___.lane_b3 & veh___6[j]9___.lane_b3)); ###################}@.nil
    @{################# We now change this part again for the "smoother lane changes" feature (2026-03-13) ###################}@.nil
@@ -316,7 +316,7 @@ INVAR
 INVAR
 @{
     (a_min <= veh___6[i]9___.a & veh___6[i]9___.a <= a_max) &
-}@******.if[@{!UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{!UCD_COMPACT_ENCODING}@.eval]
     (-max_vel <= veh___6[i]9___.v & veh___6[i]9___.v <= max_vel);
 
 -- MAX/MIN velocities per lane.
@@ -364,6 +364,7 @@ INVAR -- Non-Ego cars may not "jump" over each other.
 -- Collision checks for cars on different straight connectors whose lanes cross (e.g., two roads crossing in a junction).
 -- Only fixed sections with fixed straight connectors (collinear, same angle) are considered; other connectors (turns) are ignored.
 -- The station of a car along a straight route a->b runs continuously over section a, the connector, and section b (0 = connector start).
+-- Cars on the same straight route but different seclets (e.g., section end and connector start) are checked via their stations.
 
 @{
 @{
@@ -376,6 +377,13 @@ DEFINE
       veh___6[i]9___.is_on_sec_[b] = 1 : veh___6[i]9___.abs_pos + arclength_from_sec_[a]_to_sec_[b]_on_lane_0;
       TRUE : veh___6[i]9___.abs_pos;
    esac;
+}@*.for[[i], 0, @{NONEGOS - 1}@.eval]
+@{
+@{
+INVAR cnt = 0 | !(veh___6[i]9___.on_straight_route_[a]_to_[b] & veh___6[j]9___.on_straight_route_[a]_to_[b] & !veh_[i]_and_veh_[j]_on_same_seclet
+   & veh___6[i]9___.laterally_overlapping_with_veh_[j]
+   & abs(veh___6[i]9___.station_on_straight_route_[a]_to_[b] - veh___6[j]9___.station_on_straight_route_[a]_to_[b]) <= veh_length);
+}@.for[[j], 0, @{[i]}@.sub[1]]
 }@*.for[[i], 0, @{NONEGOS - 1}@.eval]
 }@**.if[@{
    @jx_p = (@{fixed_section_angle_[a]}@.scriptVar[0]) / 180 * 3.14159265358979;
@@ -396,6 +404,8 @@ DEFINE
 @{
 @{
 @{
+@(
+@{
 @{
 @{
 DEFINE veh_[i]_on_[a]_to_[b]_and_veh_[j]_on_[c]_to_[e]_lanes_[kk]_overlapping :=
@@ -407,6 +417,28 @@ DEFINE veh_[i]_on_[a]_to_[b]_and_veh_[j]_on_[c]_to_[e]_lanes_[kk]_overlapping :=
 INVAR cnt = 0 | !veh_[i]_on_[a]_to_[b]_and_veh_[j]_on_[c]_to_[e]_lanes_[kk]_overlapping;
 }@.for[[j], 0, @{NONEGOS - 1}@.eval]
 }@.for[[i], 0, @{NONEGOS - 1}@.eval]
+}@.if[@{!jx_factor_[a]_[b]_[c]_[e]}@.eval]
+@{
+@{
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first :=
+   veh___6[i]9___.on_straight_route_[a]_to_[b]
+   & veh___6[i]9___.on_normalized_lane = @{jx_ki_[a]_[b]_[c]_[e]_[kk]}@.eval[0]
+   & abs(veh___6[i]9___.station_on_straight_route_[a]_to_[b] - @{jx_t_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst) < @{jx_t_r_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst;
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second :=
+   veh___6[i]9___.on_straight_route_[c]_to_[e]
+   & veh___6[i]9___.on_normalized_lane = @{jx_kj_[a]_[b]_[c]_[e]_[kk]}@.eval[0]
+   & abs(veh___6[i]9___.station_on_straight_route_[c]_to_[e] - @{jx_s_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst) < @{jx_s_r_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst;
+}@.for[[i], 0, @{NONEGOS - 1}@.eval]
+}@.if[@{jx_factor_[a]_[b]_[c]_[e]}@.eval]
+)@
+@(
+@{
+@{
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first := FALSE;
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second := FALSE;
+}@.for[[i], 0, @{NONEGOS - 1}@.eval]
+}@.if[@{jx_factor_[a]_[b]_[c]_[e]}@.eval]
+)@
 }@*.if[@{
    @jx_lab = sqrt(((@{fixed_section_source_x_[b]}@.scriptVar[0]) - (@{fixed_section_source_x_[a]}@.scriptVar[0]) - (@{fixed_section_length_[a]}@.scriptVar[0]) * cos((@{fixed_section_angle_[a]}@.scriptVar[0]) / 180 * 3.14159265358979)) ** 2
       + ((@{fixed_section_source_y_[b]}@.scriptVar[0]) - (@{fixed_section_source_y_[a]}@.scriptVar[0]) - (@{fixed_section_length_[a]}@.scriptVar[0]) * sin((@{fixed_section_angle_[a]}@.scriptVar[0]) / 180 * 3.14159265358979)) ** 2);
@@ -440,8 +472,20 @@ INVAR cnt = 0 | !veh_[i]_on_[a]_to_[b]_and_veh_[j]_on_[c]_to_[e]_lanes_[kk]_over
    jx_t_[a]_[b]_[c]_[e]_[kk] > 0 - jx_t_r_[a]_[b]_[c]_[e]_[kk] && jx_t_[a]_[b]_[c]_[e]_[kk] < jx_lab + jx_t_r_[a]_[b]_[c]_[e]_[kk] && jx_s_[a]_[b]_[c]_[e]_[kk] > 0 - jx_s_r_[a]_[b]_[c]_[e]_[kk] && jx_s_[a]_[b]_[c]_[e]_[kk] < jx_lce + jx_s_r_[a]_[b]_[c]_[e]_[kk]
 }@.eval]
 }@**.for[[kk], 0, @{(2 * NUM_TECHNICAL_LANES - 1) ** 2 - 1}@.eval]
+@{
+@{
+@{
+DEFINE veh_[i]_on_[a]_to_[b]_and_veh_[j]_on_[c]_to_[e]_overlapping := FALSE
+@{
+   | (veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first & veh_[j]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second)
+}@.for[[kk], 0, @{(2 * NUM_TECHNICAL_LANES - 1) ** 2 - 1}@.eval];
+INVAR cnt = 0 | !veh_[i]_on_[a]_to_[b]_and_veh_[j]_on_[c]_to_[e]_overlapping;
+}@.for[[j], 0, @{NONEGOS - 1}@.eval]
+}@.for[[i], 0, @{NONEGOS - 1}@.eval]
+}@.if[@{jx_factor_[a]_[b]_[c]_[e]}@.eval]
 }@***.if[@{
    @jx_ok = [a] < [c] && MODEL_INTERSECTION_GEOMETRY;
+   @jx_factor_[a]_[b]_[c]_[e] = (FACTORED_CROSSING_CHECKS && sin(((@{fixed_section_angle_[c]}@.scriptVar[0]) - (@{fixed_section_angle_[a]}@.scriptVar[0])) / 180 * 3.14159265358979) ** 2 > 0.999);
    @jx_p = (@{fixed_section_angle_[a]}@.scriptVar[0]) / 180 * 3.14159265358979;
    @jx_dx = (@{fixed_section_source_x_[b]}@.scriptVar[0]) - (@{fixed_section_source_x_[a]}@.scriptVar[0]) - (@{fixed_section_length_[a]}@.scriptVar[0]) * cos(jx_p);
    @jx_dy = (@{fixed_section_source_y_[b]}@.scriptVar[0]) - (@{fixed_section_source_y_[a]}@.scriptVar[0]) - (@{fixed_section_length_[a]}@.scriptVar[0]) * sin(jx_p);
@@ -489,9 +533,9 @@ ASSIGN
    INIT veh___6[i]9___.prev_abs_pos = 0;
    ASSIGN
 #else
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
     init(veh___6[i]9___.prev_abs_pos) := 0;
-@{#endif}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+@{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
     -- init(veh___6[i]9___.v) := @{MAXSPEEDNONEGO / 2}@.velocityWorldToEnvModelConst;
     @{-- init(veh___6[i]9___.a) := 0;}@******.if[@{!(EGOLESS)}@.eval]
 
@@ -576,9 +620,9 @@ ASSIGN
 #if VFM_TASK7_PARKED_[i]
    TRANS next(veh___6[i]9___.prev_abs_pos) = veh___6[i]9___.abs_pos;
 #else
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
     next(veh___6[i]9___.prev_abs_pos) := veh___6[i]9___.abs_pos;
-@{#endif}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+@{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
 DEFINE
     veh___6[i]9___.current_seclet_length := case
@@ -657,10 +701,10 @@ INVAR veh___6[i]9___.has_arrived_at_previous_seclet_in_last_cycle ->
 #if VFM_TASK7_PARKED_[i]
 TRANS next(veh___6[i]9___.abs_pos) = case
 #else
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 ASSIGN
    next(veh___6[i]9___.abs_pos) := case
-@{#endif}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+@{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
           veh___6[i]9___.will_arrive_at_next_seclet_in_next_cycle : veh___6[i]9___.next_abs_pos - veh___6[i]9___.current_seclet_length;
           veh___6[i]9___.will_arrive_at_previous_seclet_in_next_cycle : veh___6[i]9___.next_abs_pos + veh___6[i]9___.next_seclet_length;
           TRUE : veh___6[i]9___.next_abs_pos;
@@ -677,7 +721,7 @@ ASSIGN
 @(
    next(veh___6[i]9___.v) := min(max(veh___6[i]9___.v + veh___6[i]9___.a, -max_vel), max_vel);
 )@
-}@******.if[@{UCD_TASK7_COMPACT}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
     -- ############ IDEA ###########
     -- Set future road either to 1/0 if it is clear we will end or not end up there, or to {0, 1} whenever there IS a connection,

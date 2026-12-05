@@ -5,6 +5,7 @@ import json
 import math
 import hashlib
 import shutil
+from functools import lru_cache
 from pathlib import Path
 from typing import List, Dict, Optional
 import numpy as np
@@ -13,6 +14,7 @@ import ctypes
 import ctypes.util
 from contextlib import contextmanager
 from ctypes import CDLL
+from decimal import Decimal
 from time import perf_counter
 
 
@@ -51,6 +53,122 @@ def ensure_empty_file(path: str) -> None:
         pass
 
 
+def normalize_ucd_parameters(parameters, source):
+    normalized = {}
+    final_fields = set()
+    for key, value in parameters.items():
+        final = key.startswith('!')
+        name = key[1:] if final else key
+        if not name or name.startswith('!'):
+            raise ValueError(f'Invalid final parameter {key!r} in {source}')
+        if name in normalized:
+            raise ValueError(f'Duplicate parameter {name!r} after removing final markers in {source}')
+        normalized[name] = value
+        if final:
+            final_fields.add(name)
+    return normalized, final_fields
+
+
+def _load_task_overrides(task_path, is_ucd, source_files=None):
+    content = task_path.read_bytes()
+    overrides = json.loads(content)
+    if not isinstance(overrides, dict) or not isinstance(overrides.get('#TEMPLATE'), dict):
+        raise ValueError(f'{task_path} must contain a #TEMPLATE object')
+    parent = overrides.get('EXTENDS', '')
+    if not isinstance(parent, str) or (parent and not re.fullmatch(r'[^/\\]+\.tpl\.json', parent)):
+        raise ValueError(f'Invalid EXTENDS in {task_path}: expected a task filename or empty string')
+    values = overrides['#TEMPLATE']
+    final_fields = set()
+    if is_ucd:
+        values, final_fields = normalize_ucd_parameters(values, task_path)
+    if source_files is not None:
+        source_files[Path('master_templates') / task_path.name] = content
+    return values, final_fields, parent
+
+
+def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=None):
+    """Load the effective config and optionally capture its selected source files as bytes."""
+    path = Path(path)
+    content = path.read_bytes()
+    config = json.loads(content)
+    if source_files is not None:
+        source_files.clear()
+        source_files[Path(path.name)] = content
+    if not isinstance(config, dict) or not isinstance(config.get('#TEMPLATE'), dict):
+        raise ValueError(f'{path} must contain a #TEMPLATE object')
+    template = config['#TEMPLATE']
+    is_ucd = template.get('UCD') is True or template.get('!UCD') is True
+    final_fields = set()
+    if is_ucd:
+        template, final_fields = normalize_ucd_parameters(template, path)
+        config['#TEMPLATE'] = template
+    task = template.get('UCD_EXP_NUM')
+    if 'UCD_EXP_NUM' in template and (type(task) is not int or task < 0):
+        raise ValueError('UCD_EXP_NUM must be a nonnegative integer')
+    if template.get('UCD_TASK') == '':
+        return config
+    task_dir = path.parent / 'master_templates'
+    if final_fields:
+        # Check every task file, not only the selected one.
+        for candidate in sorted(task_dir.glob('task_*.tpl.json')):
+            if not re.fullmatch(r'task_[0-9]+(-[0-9]+)?\.tpl\.json', candidate.name) or not candidate.is_file():
+                continue
+            protected = final_fields.intersection(_load_task_overrides(candidate, is_ucd)[0])
+            if protected:
+                raise ValueError(f'{candidate} cannot override final parameter(s) '
+                                 f'{", ".join(sorted(protected))} declared in {path}')
+    explicit = 'UCD_TASK' in template
+    if explicit:
+        task_name = template['UCD_TASK']
+        if not isinstance(task_name, str) or not re.fullmatch(r'[^/\\]+\.tpl\.json', task_name):
+            raise ValueError('UCD_TASK must be a task filename')
+        task_path = task_dir / task_name
+    elif task is not None:
+        task_path = task_dir / f'task_{task}.tpl.json'
+        if not task_path.exists():
+            matches = []
+            for candidate in sorted(task_dir.glob('task_*-*.tpl.json')):
+                match = re.fullmatch(r'task_([0-9]+)-([0-9]+)\.tpl\.json', candidate.name)
+                if match is None or not candidate.is_file():
+                    continue
+                first, last = map(int, match.groups())
+                if first > last:
+                    raise ValueError(f'Task config range is reversed: {candidate}')
+                if first <= task <= last:
+                    matches.append(candidate)
+            if len(matches) > 1:
+                raise ValueError(f'Overlapping task config ranges for task {task}: {matches}')
+            if not matches:
+                return config
+            task_path = matches[0]
+    else:
+        return config
+
+    chain = []
+    visited = set()
+    while task_path is not None:
+        if task_path in visited:
+            raise ValueError(f'Task config inheritance cycle at {task_path}')
+        visited.add(task_path)
+        values, task_finals, parent = _load_task_overrides(task_path, is_ucd, source_files)
+        chain.append((task_path, values, task_finals))
+        task_path = task_dir / parent if parent else None
+    for task_path, values, task_finals in reversed(chain):
+        protected = final_fields.intersection(values)
+        if protected:
+            raise ValueError(f'{task_path} cannot override final parameter(s) {", ".join(sorted(protected))}')
+        if 'UCD_TASK' in values:
+            raise ValueError(f'{task_path} cannot change UCD_TASK')
+        if not explicit and 'UCD_EXP_NUM' in values and (type(values['UCD_EXP_NUM']) is not int
+                                                        or values['UCD_EXP_NUM'] != task):
+            raise ValueError(f'{task_path} cannot change UCD_EXP_NUM')
+        template.update(values)
+        final_fields.update(task_finals)
+    if 'UCD_EXP_NUM' in template and (type(template['UCD_EXP_NUM']) is not int or template['UCD_EXP_NUM'] < 0):
+        raise ValueError('UCD_EXP_NUM must be a nonnegative integer')
+    return config
+
+
 def load_run_settings(template):
     defaults = {
         'start_seed': ('UCD_START_SEED', 0),
@@ -63,15 +181,21 @@ def load_run_settings(template):
         'shortcut_bmc_slack': ('UCD_SHORTCUT_BMC_SLACK', None),
         'shortcut_probe_points': ('UCD_SHORTCUT_PROBE_POINTS', 0),
         'persistent_solver': ('UCD_PERSISTENT_SOLVER', False),
+        'junction_batch_recycling': ('UCD_JUNCTION_BATCH_RECYCLING', False),
+        'junction_recycle_reaction_time': ('UCD_JUNCTION_RECYCLE_REACTION_TIME', 1.0),
+        'junction_recycle_clearance': ('UCD_JUNCTION_RECYCLE_CLEARANCE', 5.0),
     }
     settings = {}
     for name, (key, default) in defaults.items():
         value = template.get(key, default)
         if value is None and default is None:
             pass
-        elif name == 'persistent_solver':
+        elif name in ('persistent_solver', 'junction_batch_recycling'):
             if type(value) is not bool:
                 raise ValueError(f'{key} must be true or false')
+        elif name in ('junction_recycle_reaction_time', 'junction_recycle_clearance'):
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError(f'{key} must be a finite nonnegative number')
         elif name == 'mc_selection':
             if value not in ('all', 'priority', 'adaptive'):
                 raise ValueError(f'{key} must be all, priority, or adaptive')
@@ -87,6 +211,13 @@ def load_run_settings(template):
 def shortcut_bmc_bound(point_index, slack, full_bound):
     # Waypoint `point_index` of the previous plan lies point_index + 1 steps ahead.
     return min(full_bound, point_index + 1 + slack)
+
+def shortcut_spec(specification, future_point):
+    match = re.match(r'^\s*(INVARSPEC|LTLSPEC)\b', specification)
+    if match is None:
+        raise ValueError('Shortcut requires an INVARSPEC or LTLSPEC goal')
+    prefix = 'LTLSPEC G ' if match.group(1) == 'LTLSPEC' else 'INVARSPEC '
+    return prefix + '!(TRUE ' + future_point + ');'
 
 
 class MCConfigSelector:
@@ -195,32 +326,181 @@ def world_to_frame(frame, x, y, lat_center):
     dy = y - sy - lat_center * (1.0 - ca)
     return dx * ca + dy * sa, -dx * sa + dy * ca
 
+def same_future_point(first, second):
+    """Whether two stored waypoints agree in everything but their velocity tolerance lines."""
+    def fixed_lines(point):
+        return [line.strip() for line in point.strip().splitlines() if '.v ' not in line]
+    return fixed_lines(first) == fixed_lines(second)
+
+def last_matching_future_point(future_points, index):
+    """Index of the last stored waypoint equal to future_points[index].
+
+    A connector stitch can make the stored plan replay its prefix, so a reached waypoint
+    can occur again further along; the genuine continuation follows its last occurrence."""
+    return max(i for i, point in enumerate(future_points) if same_future_point(point, future_points[index]))
+
+@lru_cache(maxsize=256)
+def _connector_curve(origin, origin_from, target, target_from, samples=1000):
+    # Same arc as extractVehPosFromNusmvFile: cubic Bezier whose inner control points lie a third of the
+    # endpoint distance along the two section directions, sampled for arc-length lookup.
+    origin, origin_from, target, target_from = (np.array(point, dtype=float)
+                                                for point in (origin, origin_from, target, target_from))
+    third = np.linalg.norm(target - origin) / 3.0
+
+    def towards(direction):
+        length = np.linalg.norm(direction)
+        return direction * (third / length) if length > 0 else direction
+
+    first_control, second_control = origin + towards(origin - origin_from), target + towards(target - target_from)
+    t = np.linspace(0.0, 1.0, samples + 1)[:, None]
+    points = ((1 - t) ** 3 * origin + 3 * (1 - t) ** 2 * t * first_control
+              + 3 * (1 - t) * t ** 2 * second_control + t ** 3 * target)
+    lengths = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(points, axis=0).T))))
+    return points, lengths
+
+def future_point_world_coords(future_point, nonegos, dist_scale, num_actual_lanes, num_technical_lanes, lane_width,
+                              section_frames=None, section_lengths=None):
+    """Global [x, y] per car for a stored waypoint (a `future_point_*.txt` body), as extractVehPosFromNusmvFile
+    places trace states. Positions are relative to the car's section or connector; waypoints without section
+    identity (single-section models) lie on section 0. Returns None if a value or connector geometry is missing."""
+    section_frames = section_frames or {}
+    section_lengths = section_lengths or {}
+    y_max_tech = lane_width * (num_actual_lanes * (1.0 - 1.0 / (2.0 * num_technical_lanes)) - 0.5)
+    lat_center = lane_width * (num_actual_lanes - 1) / 2.0
+    coords = []
+    for car in range(nonegos):
+        values = {}
+        for name in ('abs_pos', 'on_normalized_lane', 'on_straight_section', 'traversion_from', 'traversion_to'):
+            match = re.search(re.escape(f'env.veh___6{car}9___.{name}') + r'\s*=\s*(-?\d+)', future_point)
+            if match is not None:
+                values[name] = int(match.group(1))
+        if 'abs_pos' not in values or 'on_normalized_lane' not in values:
+            return None
+        long_pos = values['abs_pos'] / dist_scale
+        lat_pos = y_max_tech - values['on_normalized_lane'] * 2.0 * num_actual_lanes / num_technical_lanes
+        section = values.get('on_straight_section', 0)
+        if section >= 0:
+            coords.append(list(frame_to_world(section_frames.get(section, IDENTITY_FRAME), long_pos, lat_pos, lat_center)))
+            continue
+        origin, target = values.get('traversion_from', -1), values.get('traversion_to', -1)
+        if any(section_id not in section_frames or section_id not in section_lengths for section_id in (origin, target)):
+            return None
+        points, lengths = _connector_curve(
+            frame_to_world(section_frames[origin], section_lengths[origin], lat_pos, lat_center),
+            frame_to_world(section_frames[origin], 0.0, lat_pos, lat_center),
+            frame_to_world(section_frames[target], 0.0, lat_pos, lat_center),
+            frame_to_world(section_frames[target], section_lengths[target], lat_pos, lat_center))
+        along = min(max(long_pos, 0.0), lengths[-1])
+        coords.append([float(np.interp(along, lengths, points[:, 0])), float(np.interp(along, lengths, points[:, 1]))])
+    return coords
+
+def junction_route(index):
+    """Straight route (source section, exit section) of junction vehicle `index`: even IDs 0 -> 1, odd IDs 2 -> 3."""
+    return (0, 1) if index % 2 == 0 else (2, 3)
+
+def junction_recycling_due(vehicles, section_frames, section_lengths, lat_center, dist_scale, plan_continues=False,
+                           threshold=10, brake_decel=3.0, step_seconds=0.5, margin=5.0):
+    """Whether vehicles that crossed the junction should be recycled after this step.
+
+    Recycling discards the stored plan. While it can still be followed (`plan_continues`), crossed vehicles
+    stay on their exit roads and are recycled together once every vehicle is on its exit road (a query from
+    a goal state would end the run) or once a crossed vehicle could otherwise not stop before the end of its
+    exit road, which the model does not let it pass."""
+    if not plan_continues:
+        return True
+    exits = []
+    for index, vehicle in enumerate(vehicles):
+        exit_id = junction_route(index)[1]
+        exit_long, _ = world_to_frame(section_frames[exit_id], *vehicle.position, lat_center)
+        exits.append((exit_id, exit_long, max(float(vehicle.speed), 0.0)))
+    if all(exit_long > 0 for _, exit_long, _ in exits):
+        return True
+    return any(exit_long * dist_scale > threshold
+               and section_lengths[exit_id] - exit_long <= speed * step_seconds + speed ** 2 / (2.0 * brake_decel) + margin
+               for exit_id, exit_long, speed in exits)
+
 def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_center, dist_scale,
-                              threshold=10, collision_vehicles=None):
+                              threshold=10, collision_vehicles=None, brake_decel=3.0, reaction_time=1.0,
+                              lane_corridor=4.0, junction_margin=5.0, speed_range=None, rng=None, clearance=5.0):
+    """Teleport vehicles that crossed the junction back onto their source section.
+
+    A spawn spot keeps a static clearance (vehicle boxes enlarged by `clearance` meters in length and
+    width) to all vehicles and a speed-dependent following gap (reaction distance + braking-distance
+    difference at `brake_decel`) to same-direction vehicles within `lane_corridor` laterally, ahead
+    and behind. The recycled speed is capped so the vehicle can still stop `junction_margin` before
+    the junction from the section start."""
     recycled = []
     collision_vehicles = vehicles if collision_vehicles is None else collision_vehicles
     for index, vehicle in enumerate(vehicles):
-        source_id = 0 if index % 2 == 0 else 2
+        source_id, exit_id = junction_route(index)
         source = section_frames[source_id]
-        target = section_frames[1 if index % 2 == 0 else 3]
+        target = section_frames[exit_id]
         target_long, target_lat = world_to_frame(target, *vehicle.position, lat_center)
         if target_long * dist_scale <= threshold:
             continue
-        preferred = max(0.0, section_lengths[source_id] - 20.0)
-        vehicle_length, vehicle_width = vehicle.LENGTH + 4, vehicle.WIDTH + 3
+        section_length = section_lengths[source_id]
+        preferred = max(0.0, section_length - 20.0)
+        safe_speed = math.sqrt(2.0 * brake_decel * max(0.0, section_length - junction_margin))
+        if speed_range is not None and safe_speed < speed_range[0]:
+            continue
+        speed = min(rng.uniform(*speed_range) if speed_range is not None else abs(vehicle.speed), safe_speed)
+        vehicle_length, vehicle_width = vehicle.LENGTH + clearance, vehicle.WIDTH + clearance
         radius = math.hypot(vehicle_length, vehicle_width) / 2
-        for offset in range(math.ceil(preferred) + 1):
-            position = frame_to_world(source, max(0.0, preferred - offset), target_lat, lat_center)
+        others = []
+        for other in collision_vehicles:
+            if other is vehicle:
+                continue
+            other_long, other_lat = world_to_frame(source, *other.position, lat_center)
+            other_speed = other.speed * math.cos(other.heading - source[0])
+            others.append((other, other_long, other_lat, other_speed,
+                           math.cos(other.heading - source[0]) > 0.5 and abs(other_lat - target_lat) < lane_corridor))
+
+        def following_gap_ok(long_pos):
+            for other, other_long, _, other_speed, same_lane in others:
+                if not same_lane:
+                    continue
+                gap = abs(other_long - long_pos) - (vehicle.LENGTH + other.LENGTH) / 2
+                rear_speed, front_speed = (speed, other_speed) if other_long >= long_pos else (other_speed, speed)
+                rear_speed, front_speed = max(rear_speed, 0.0), max(front_speed, 0.0)
+                needed = rear_speed * reaction_time + max(0.0, rear_speed ** 2 - front_speed ** 2) / (2.0 * brake_decel)
+                if gap < needed:
+                    return False
+            return True
+
+        latest_stop_pos = section_length - junction_margin - speed ** 2 / (2.0 * brake_decel)
+        start = max(0.0, min(preferred, latest_stop_pos))
+        for offset in range(math.ceil(start) + 1):
+            long_pos = max(0.0, start - offset)
+            position = frame_to_world(source, long_pos, target_lat, lat_center)
             if any(math.hypot(position[0] - other.position[0], position[1] - other.position[1])
                    <= radius + math.hypot(max(other.LENGTH, vehicle_length), max(other.WIDTH, vehicle_width)) / 2
                    for other in collision_vehicles if other is not vehicle):
                 continue
+            if not following_gap_ok(long_pos):
+                continue
             vehicle.position[0], vehicle.position[1] = position
             vehicle.heading = source[0]
-            vehicle.speed = abs(vehicle.speed)
+            vehicle.speed = speed
             recycled.append(index)
             break
     return recycled
+
+def place_junction_wave(vehicles, section_frames, section_lengths, lat_center, dist_scale, laterals, **spawn):
+    """Place all junction vehicles on their approach roads like one recycled wave (`spawn` as in
+    recycle_junction_vehicles), keeping the given lateral positions. Returns False and leaves the
+    vehicles unchanged if not all of them fit."""
+    saved = [(vehicle.position.copy(), vehicle.heading, vehicle.speed) for vehicle in vehicles]
+    for index, (vehicle, lateral) in enumerate(zip(vehicles, laterals)):
+        exit_id = junction_route(index)[1]
+        # Far apart beyond the junction, so that only vehicles placed before constrain a spawn spot.
+        vehicle.position[:] = frame_to_world(section_frames[exit_id], 1000.0 + 100.0 * index, lateral, lat_center)
+    if len(recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_center, dist_scale,
+                                     threshold=0, **spawn)) == len(vehicles):
+        return True
+    for vehicle, (position, heading, speed) in zip(vehicles, saved):
+        vehicle.position[:] = position
+        vehicle.heading, vehicle.speed = heading, speed
+    return False
 
 def randomize_until_collision_free(env, base_positions, rng, y_min_tech, y_max_tech,
                                    pos_scale=10.0, lat_scale=10.0,
@@ -333,6 +613,20 @@ def _snapshot_configs(ucd_config_prios_str: List[str], generated_path_prefix: st
         snap[config_name] = file_hashes
     return snap
 
+def _save_source_configs_to_archive(run_id, generated_path_prefix, source_files):
+    archive_path = Path(f'{generated_path_prefix}/detailed_archive/run_{run_id}/source_config')
+    for relative_path, content in source_files.items():
+        destination = archive_path / relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(content)
+
+def _save_merged_config_to_archive(run_id, generated_path_prefix, config):
+    archive_path = Path(f'{generated_path_prefix}/detailed_archive/run_{run_id}/merged_config.tpl.json')
+    merged = dict(config)
+    merged['#TEMPLATE'] = dict(config['#TEMPLATE'], UCD_TASK='')
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    archive_path.write_text(json.dumps(merged, indent=3) + '\n', encoding='utf-8')
+
 def _save_configs_to_archive(seedo: int, subfolder: str, generated_path_prefix: str, ucd_config_prios_str: List[str], restrict_to: Optional[Dict[str, List[str]]] = None):
     """Copy config files into the detailed archive under the given subfolder.
     If restrict_to is given ({config_name: set_of_rel_paths}), only copy those files."""
@@ -430,6 +724,14 @@ def discard_run_files(run_id: int, generated_path_prefix: str, ucd_config_prios_
         if os.path.exists(results_path):
             with open(results_path, "r+b") as f:
                 f.truncate(offset)
+
+
+def clear_previous_plans(generated_path_prefix: str, ucd_config_prios_str: List[str]) -> None:
+    """Remove the previous run's traces and stored plans, which the native planner would otherwise reuse."""
+    for config_name in ucd_config_prios_str:
+        package = Path(generated_path_prefix + config_name)
+        for path in [package / 'debug_trace_array.txt', *package.glob('future_point_*.txt')]:
+            path.unlink(missing_ok=True)
 
 
 class RunScheduler:
@@ -577,16 +879,88 @@ def morty_script_context(live=False):
                 raise RuntimeError('--live requires rebuilding the native VFM library') from error
             morty_lib.expandScript.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
             morty_lib.expandScript.restype = ctypes.c_char_p
-            morty_lib.setMortyLiveMode(True)
             _live_morty_lib = morty_lib
+        _live_morty_lib.setMortyLiveMode(True)
         yield _live_morty_lib
         return
 
     with clean_library_context(dll_dir + '/' + dll_name) as morty_lib:
+        if _live_morty_lib is not None:
+            _live_morty_lib.setMortyLiveMode(False)
         morty_lib.expandScript.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
         morty_lib.expandScript.restype = ctypes.c_char_p
         
         yield morty_lib
+
+def success_condition_variables(positions, laterals, velocities, nonegos, section_frames=None):
+    """Define VFM scalars and per-vehicle fields exposed to success conditions.
+
+    Add inputs here and pass newly needed observations from the caller.
+    Vehicle fields become both veh_<field>[i] and veh_<i>.<field>.
+    """
+    scalars = {
+        'NONEGOS': nonegos,
+    }
+    for section_id, (angle, source_x, source_y) in (section_frames or {}).items():
+        scalars[f'fixed_section_{section_id}.source.x'] = source_x
+        scalars[f'fixed_section_{section_id}.source.y'] = source_y
+        scalars[f'fixed_section_{section_id}.angle'] = angle
+    vehicles = {
+        'x': positions,
+        'y': laterals,
+        'v': velocities,
+    }
+    return scalars, vehicles
+
+
+def evaluate_success_condition(condition, positions, laterals, velocities, nonegos, *, section_frames=None, live=False):
+    if not isinstance(condition, str) or not condition.strip() or '@{' in condition or '}@' in condition:
+        raise ValueError('UCD_SUCCESS_CONDITION must be a nonempty VFM expression without script tags')
+    scalars, vehicles = success_condition_variables(positions, laterals, velocities, nonegos, section_frames)
+    if any(len(values) != nonegos for values in vehicles.values()):
+        raise ValueError('Success-condition vehicle arrays must match NONEGOS')
+    normalized_scalars = []
+    for name, value in scalars.items():
+        value = float(value)
+        if not math.isfinite(value) or not math.isfinite(ctypes.c_float(value).value):
+            raise ValueError(f'Non-finite or out-of-range {name} in success condition')
+        normalized_scalars.append((name, value))
+    normalized = []
+    for field, values in vehicles.items():
+        numbers = []
+        for index, value in enumerate(values):
+            value = float(value)
+            if not math.isfinite(value) or not math.isfinite(ctypes.c_float(value).value):
+                raise ValueError(f'Non-finite or out-of-range veh_{index}.{field} in success condition')
+            numbers.append(value)
+        normalized.append((field, numbers))
+    if condition.strip() in ('true', 'false', '1', '0'):
+        return condition.strip() in ('true', '1')
+    assignments = [f'@{name} = {format(Decimal(repr(value)), "f")}' for name, value in normalized_scalars]
+    for field, values in normalized:
+        assignments.append(f'@veh_{field} = array({len(values)})')
+        for index, value in enumerate(values):
+            number = format(Decimal(repr(value)), 'f')
+            assignments.append(f'@veh_{field}[{index}] = {number}')
+            assignments.append(f'@veh_{index}.{field} = {number}')
+    script = '@{' + '; '.join(assignments) + '; ' + condition + '}@.eval'
+    result = ctypes.create_string_buffer(4096)
+    with morty_script_context(live=live) as library:
+        try:
+            checked = library.expandScriptChecked
+        except AttributeError as error:
+            raise RuntimeError('Success conditions require rebuilding the native VFM library') from error
+        checked.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        checked.restype = ctypes.c_int
+        if checked(script.encode('utf-8'), result, ctypes.sizeof(result)):
+            raise ValueError(f'Invalid UCD_SUCCESS_CONDITION: {result.value.decode("utf-8", errors="replace")}')
+    try:
+        value = float(result.value.decode('utf-8'))
+    except ValueError as error:
+        raise ValueError('UCD_SUCCESS_CONDITION did not produce a boolean result') from error
+    if value not in (0.0, 1.0):
+        raise ValueError('UCD_SUCCESS_CONDITION must evaluate to 0 or 1')
+    return bool(value)
 
 # --- How to use
 # for item in [...]:
@@ -624,6 +998,146 @@ def morty_script_context(live=False):
 BG_PIXELS_PER_METER = 12.0
 BG_ZERO_PIXEL_X = 0.0
 BG_ZERO_PIXEL_Y = 961.0
+CAMERA_PADDING_M = 30.0
+CAMERA_TRANSITION_HOLD_FRAMES = 20
+CAMERA_TRANSITION_ALPHA = 0.01
+
+
+def load_visualization_settings(template):
+    junction = template.get('UCD_EXP_NUM') == 11
+    defaults = {
+        'zoom_to_roads': ('UCD_VISU_ZOOM_TO_ROADS', 4.0 if junction else -1.0),
+        'screen_width': ('UCD_VISU_SCREEN_WIDTH', 700 if junction else 1500),
+        'screen_height': ('UCD_VISU_SCREEN_HEIGHT', 700 if junction else 200),
+        'camera_padding': ('UCD_VISU_CAMERA_PADDING_M', CAMERA_PADDING_M),
+        'camera_hold_frames': ('UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES', CAMERA_TRANSITION_HOLD_FRAMES),
+        'camera_alpha': ('UCD_VISU_CAMERA_TRANSITION_ALPHA', CAMERA_TRANSITION_ALPHA),
+    }
+    settings = {}
+    for name, (key, default) in defaults.items():
+        value = template.get(key, default)
+        if name in ('screen_width', 'screen_height', 'camera_hold_frames'):
+            valid = type(value) is int and value >= (0 if name == 'camera_hold_frames' else 1)
+        else:
+            valid = type(value) in (int, float) and math.isfinite(value)
+            if valid:
+                valid = (value != 0 if name == 'zoom_to_roads' else
+                         0 < value <= 1 if name == 'camera_alpha' else value >= 0)
+        if not valid:
+            raise ValueError(f'{key} has an invalid value: {value!r}')
+        settings[name] = value
+    return settings
+
+
+class CameraFramingState:
+    """Keep a padded camera frame stable while the scene changes.
+
+    Frame edges wait for a few stable frames and then ease toward their targets,
+    avoiding jumps when vehicles appear or disappear.
+    """
+
+    def __init__(self, padding=CAMERA_PADDING_M,
+                 transition_hold_frames=CAMERA_TRANSITION_HOLD_FRAMES,
+                 transition_alpha=CAMERA_TRANSITION_ALPHA):
+        if not math.isfinite(padding) or padding < 0:
+            raise ValueError("Camera padding must be a finite nonnegative number")
+        if type(transition_hold_frames) is not int or transition_hold_frames < 0:
+            raise ValueError("Camera transition hold must be a nonnegative integer")
+        if not math.isfinite(transition_alpha) or not 0 < transition_alpha <= 1:
+            raise ValueError("Camera transition alpha must be in (0, 1]")
+        self.padding = float(padding)
+        self.transition_hold_frames = transition_hold_frames
+        self.transition_alpha = float(transition_alpha)
+        self._frame = None
+        self._transition_frames = [0, 0, 0, 0]
+        self._transition_directions = [0, 0, 0, 0]
+
+    @property
+    def bounding_box(self):
+        if self._frame is None:
+            return None
+        return dict(zip(("xmin", "ymin", "xmax", "ymax"), self._frame))
+
+    def hold_current(self):
+        self._reset_transitions()
+        return self.bounding_box
+
+    def _reset_transitions(self, index=None):
+        if index is None:
+            self._transition_frames = [0, 0, 0, 0]
+            self._transition_directions = [0, 0, 0, 0]
+            return
+        self._transition_frames[index] = 0
+        self._transition_directions[index] = 0
+
+    def _ease_edge(self, index, target):
+        delta = target - self._frame[index]
+        if math.isclose(delta, 0.0, abs_tol=1e-9):
+            self._reset_transitions(index)
+            return
+
+        direction = 1 if delta > 0 else -1
+        if self._transition_directions[index] != direction:
+            self._reset_transitions(index)
+            self._transition_directions[index] = direction
+        self._transition_frames[index] += 1
+        if self._transition_frames[index] > self.transition_hold_frames:
+            self._frame[index] += self.transition_alpha * delta
+
+    def update(self, scene_bbox):
+        scene = np.array([scene_bbox["xmin"], scene_bbox["ymin"],
+                          scene_bbox["xmax"], scene_bbox["ymax"]], dtype=float)
+        if not np.all(np.isfinite(scene)):
+            raise ValueError("Scene bounding box must contain finite coordinates")
+        if scene[0] > scene[2] or scene[1] > scene[3]:
+            raise ValueError("Scene bounding box coordinates are reversed")
+
+        desired = scene + np.array([-self.padding, -self.padding,
+                                    self.padding, self.padding])
+        if self._frame is None:
+            self._frame = desired
+            return self.bounding_box
+
+        for index, lower_edge in ((0, True), (1, True), (2, False), (3, False)):
+            current = self._frame[index]
+            outside = scene[index] < current if lower_edge else scene[index] > current
+            shrinking = desired[index] > current if lower_edge else desired[index] < current
+            target_direction = 1 if desired[index] > current else -1 if desired[index] < current else 0
+            continuing = target_direction == self._transition_directions[index] != 0
+            if outside or shrinking or continuing:
+                self._ease_edge(index, desired[index])
+            else:
+                self._reset_transitions(index)
+
+        return self.bounding_box
+
+
+def set_world_surface_camera(surface, bounding_box, zoom=1.0):
+    """Apply a world-coordinate bounding box to a highway-env WorldSurface."""
+    target_width_m = max(1.0, bounding_box["xmax"] - bounding_box["xmin"])
+    target_height_m = max(1.0, bounding_box["ymax"] - bounding_box["ymin"])
+    scale_x = surface.get_width() / target_width_m
+    scale_y = surface.get_height() / target_height_m
+    surface.scaling = min(scale_x, scale_y) * zoom
+    surface.origin = np.array([
+        (bounding_box["xmin"] + bounding_box["xmax"]) / 2.0,
+        (bounding_box["ymin"] + bounding_box["ymax"]) / 2.0,
+    ]) - np.array([
+        surface.get_width() / (2.0 * surface.scaling),
+        surface.get_height() / (2.0 * surface.scaling),
+    ])
+
+
+def reset_world_surface_camera(env):
+    """Discard camera history so a manually initialized scene is framed anew."""
+    viewer = env.unwrapped.viewer
+    if viewer is not None:
+        viewer.sim_surface._morty_camera_framing = None
+
+
+PLANNED_POSITION_COLORS = ((200, 0, 0), (0, 200, 0), (0, 0, 255),
+                           (255, 255, 0), (255, 0, 255), (0, 150, 150),
+                           (255, 255, 255), (100, 100, 100), (200, 200, 200))
 
 
 class VizState:
@@ -637,20 +1151,26 @@ class VizState:
     def __init__(self):
         self.trajectories = {}    # vehicle id -> list of [x, y, priority]
         self.pp_targets = {}      # vehicle id -> [x, y] pure-pursuit target
+        self.car_colors = {}      # vehicle id -> planned-position color
         self.selected_cnt = None  # currently active CEX priority (for coloring)
-        self.pos_to_draw = []     # list of [coord, color] planned MC positions
+        self.shortcut_level = None
+        self.pos_to_draw = []     # (coord, color, length_m, width_m, heading) planned MC boxes
         self.status = ""
+        self.run_id = None
+        self.seed = None
         self.mc_running = False
         self._status_font = None
         self._status_viewer = None
         self.mc_cycle_seconds = 0.0
+        self.mc_config_seconds = {}
         self.last_mc_ms = None
 
     def begin_mc_cycle(self):
         self.mc_cycle_seconds = 0.0
+        self.mc_config_seconds.clear()
 
     @contextmanager
-    def measure_mc_query(self, enabled=True):
+    def measure_mc_query(self, enabled=True, config_name=None):
         if not enabled:
             yield
             return
@@ -658,7 +1178,10 @@ class VizState:
         try:
             yield
         finally:
-            self.mc_cycle_seconds += perf_counter() - started
+            elapsed = perf_counter() - started
+            self.mc_cycle_seconds += elapsed
+            if config_name is not None:
+                self.mc_config_seconds[config_name] = self.mc_config_seconds.get(config_name, 0.0) + elapsed
 
     def finish_mc_cycle(self):
         self.last_mc_ms = self.mc_cycle_seconds * 1000
@@ -669,8 +1192,15 @@ class VizState:
             return
         self._status_font = None
         original_display = viewer.display
+        window_size = viewer.screen.get_size()
 
         def display_with_status():
+            import pygame
+
+            # Undo user resizes (some WMs ignore SDL's fixed-size hint); video frames must keep one size.
+            surface = pygame.display.get_surface()
+            if surface is not None and surface.get_size() != window_size:
+                viewer.screen = pygame.display.set_mode(window_size)
             original_display()
             self._draw_status(viewer)
 
@@ -685,7 +1215,7 @@ class VizState:
         self._draw_status(viewer)
 
     def _draw_status(self, viewer, refresh=True, surface=None):
-        if not self.status and self.last_mc_ms is None:
+        if not self.status and self.last_mc_ms is None and self.run_id is None and self.selected_cnt is None:
             return
         import pygame
 
@@ -701,9 +1231,17 @@ class VizState:
         background = (255, 221, 92) if self.mc_running else (229, 235, 239)
         pygame.draw.rect(surface, background, strip)
         text = self.status
+        if self.run_id is not None:
+            text = f"Run {self.run_id} | Seed {self.seed}" + (f" | {text}" if text else "")
         available_width = max(0, strip.width - 16)
+        summary = []
+        if self.selected_cnt is not None:
+            summary.append(f"Prio {self.selected_cnt}")
+            summary.append(f"Shortcut {self.shortcut_level if self.shortcut_level is not None else 'infinite'}")
         if self.last_mc_ms is not None:
-            timing = self._status_font.render(f"Last cycle MC time: {self.last_mc_ms:.1f} ms", True, (25, 30, 35))
+            summary.append(f"MC time: {self.last_mc_ms:.1f} ms")
+        if summary:
+            timing = self._status_font.render(" | ".join(summary), True, (25, 30, 35))
             surface.blit(timing, (strip.width - timing.get_width() - 8,
                                  (strip.height - timing.get_height()) // 2))
             available_width = max(0, available_width - timing.get_width() - 16)
@@ -911,6 +1449,54 @@ def get_background_content_world_rect(image, world_ref_x_m, world_ref_y_m, num_l
     return x_min, y_min, x_max - x_min, y_max - y_min
 
 
+class SimulationWindowClosed(SystemExit):
+    pass
+
+
+def install_window_close_handler():
+    """Exit cleanly (running atexit hooks) when the window gets a quit event.
+
+    highway-env would call env.close() and then crash in render() on the dropped viewer.
+    SDL also posts a quit event when the Wayland connection is lost.
+    """
+    import pygame
+    from highway_env.envs.common.graphics import EnvViewer
+
+    original_handle_events = EnvViewer.handle_events
+
+    def handle_events(self):
+        if pygame.event.peek(pygame.QUIT):
+            pygame.display.quit()
+            raise SimulationWindowClosed("Simulation window closed (by the user or a lost display connection).")
+        original_handle_events(self)
+
+    EnvViewer.handle_events = handle_events
+
+
+_x11_io_error_hook = None
+
+
+def install_x11_io_error_hook(callback):
+    """Run callback before Xlib terminates the process (bypassing atexit) on a lost X server connection."""
+    global _x11_io_error_hook
+    library = ctypes.util.find_library('X11')
+    if _x11_io_error_hook is not None or library is None:
+        return
+    xlib = CDLL(library)
+    xlib.XSetIOErrorHandler.restype = ctypes.c_void_p
+    xlib.XSetIOErrorHandler.argtypes = [ctypes.c_void_p]
+    handler_type = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)
+    previous = None
+
+    def on_io_error(display):
+        callback()
+        return previous(display) if previous else 0
+
+    _x11_io_error_hook = handler_type(on_io_error)
+    address = xlib.XSetIOErrorHandler(ctypes.cast(_x11_io_error_hook, ctypes.c_void_p))
+    previous = handler_type(address) if address else None
+
+
 def install_vehicle_graphics_patches(args, viz_state):
     """Patch highway-env's VehicleGraphics for morty's rendering.
 
@@ -942,9 +1528,14 @@ def install_vehicle_graphics_patches(args, viz_state):
     # Important: Draw trajectories from inside VehicleGraphics.display so lines are rendered
     # before the frame blit/flip done by EnvViewer.display.
     _original_display = VehicleGraphics.display.__func__
+    car_image = None
+    colored_car_images = {}
+    scaled_car_images = {}
+    shadow_car_images = {}
 
     @classmethod
     def _patched_display(cls, vehicle, surface, transparent=False, offscreen=False, label=False, draw_roof=False):
+        nonlocal car_image
         try:
             import pygame
 
@@ -1017,14 +1608,80 @@ def install_vehicle_graphics_patches(args, viz_state):
             print(f"Warning: Error drawing trajectories: {e}")
             input("Press Enter to continue..." + str(e))
 
-        _original_display(cls, vehicle, surface, transparent=transparent, offscreen=offscreen, label=False, draw_roof=draw_roof)
+        if args.car_images and surface.is_visible(vehicle.position):
+            if car_image is None:
+                source = pygame.image.load(str(Path(__file__).resolve().parent.parent / 'parking' / 'ego_car.png'))
+                source.set_colorkey((255, 255, 255))
+                car_image = pygame.Surface(source.get_size(), pygame.SRCALPHA)
+                car_image.blit(source, (0, 0))
+            color = viz_state.car_colors.get(vehicle_id, PLANNED_POSITION_COLORS[0])
+            if color not in colored_car_images:
+                colored = car_image.copy()
+                if color != (255, 0, 0):
+                    pixels = pygame.surfarray.pixels3d(colored)
+                    original = pixels.copy()
+                    red = original[:, :, 0].astype(np.int32)
+                    mask = (red > original[:, :, 1].astype(np.int16) + 15) & (red > original[:, :, 2].astype(np.int16) + 15)
+                    highlights = np.maximum(red - 160, 0) // 2
+                    for channel in range(3):
+                        component = color[channel]
+                        pixels[:, :, channel][mask] = ((red * component + highlights * (255 - component)) // 255)[mask]
+                    del pixels
+                colored_car_images[color] = colored
+            vehicle_size = (max(1, surface.pix(vehicle.LENGTH)), max(1, surface.pix(vehicle.WIDTH)))
+            size = (max(1, surface.pix(vehicle.LENGTH * 1.1)), max(1, surface.pix(vehicle.WIDTH * 1.1)))
+            cache_key = (size, color)
+            if cache_key not in scaled_car_images:
+                if len(scaled_car_images) >= 64:
+                    scaled_car_images.clear()
+                    shadow_car_images.clear()
+                scaled_car_images[cache_key] = pygame.transform.smoothscale(colored_car_images[color], size)
+            if size not in shadow_car_images:
+                shadow = pygame.Surface(size, pygame.SRCALPHA)
+                alpha = pygame.surfarray.pixels_alpha(shadow)
+                alpha[:] = pygame.surfarray.array_alpha(scaled_car_images[cache_key]).astype(np.uint16) * 70 // 255
+                del alpha
+                shadow_car_images[size] = shadow
+            tire_length = max(1, surface.pix(1))
+            tire_width = max(1, surface.pix(0.3))
+            image = pygame.Surface((size[0] + 2 * tire_length, size[1] + 2 * tire_length), pygame.SRCALPHA)
+            tire = pygame.Surface((tire_length, tire_width), pygame.SRCALPHA)
+            tire.fill(cls.BLACK)
+            tire = pygame.transform.rotate(tire, np.rad2deg(-vehicle.action.get('steering', 0)))
+            wheel_x = round(image.get_width() / 2 + vehicle_size[0] * 0.3)
+            for lateral in (-vehicle_size[1] / 2, vehicle_size[1] / 2):
+                wheel_y = round(image.get_height() / 2 + lateral)
+                image.blit(tire, tire.get_rect(center=(wheel_x, wheel_y)))
+            image.blit(scaled_car_images[cache_key], (tire_length, tire_length))
+            if transparent:
+                image.set_alpha(30)
+            heading = vehicle.heading if abs(vehicle.heading) > 2 * np.pi / 180 else 0
+            position = surface.pos2pix(*vehicle.position)
+            shadow = shadow_car_images[size]
+            if transparent:
+                shadow = shadow.copy()
+                shadow.set_alpha(30)
+            cls.blit_rotate(surface, shadow,
+                            (position[0] - max(1, surface.pix(0.35)), position[1] - max(1, surface.pix(0.1))),
+                            np.rad2deg(-heading))
+            cls.blit_rotate(surface, image, position, np.rad2deg(-heading))
+        elif not args.car_images:
+            _original_display(cls, vehicle, surface, transparent=transparent, offscreen=offscreen, label=False, draw_roof=draw_roof)
 
         try:
             import pygame
 
-            for pos in viz_state.pos_to_draw:
-                pixx = surface.pos2pix(pos[0][0], pos[0][1])
-                pygame.draw.circle(surface, pos[1], pixx, 3)
+            if viz_state.pos_to_draw and vehicle is vehicle.road.vehicles[0]:
+                for coord, color, length, width, heading in dict.fromkeys(viz_state.pos_to_draw):
+                    if not args.hide_planned_boxes:
+                        box = pygame.Surface((max(1, surface.pix(length)), max(1, surface.pix(width))),
+                                             pygame.SRCALPHA)
+                        box.fill((*color, 20))
+                        pygame.draw.rect(box, (*color, 255), box.get_rect(), width=1)
+                        cls.blit_rotate(surface, box, surface.pos2pix(*coord), np.rad2deg(-heading))
+                if not args.hide_planned_positions:
+                    for coord, color in dict.fromkeys((pos[0], pos[1]) for pos in viz_state.pos_to_draw):
+                        pygame.draw.circle(surface, color, surface.pos2pix(*coord), args.planned_position_marker_size)
 
         except Exception as e:
             raise RuntimeError(f"Error drawing global positions: {e}")
@@ -1034,20 +1691,21 @@ def install_vehicle_graphics_patches(args, viz_state):
         try:
             import pygame
             idx = vehicle.road.vehicles.index(vehicle)
-            font = pygame.font.Font(None, 18)
+            font = pygame.font.Font(None, args.vehicle_label_size)
             text = font.render(str(idx), True, (0, 0, 0), (255, 255, 255))
             position = [*surface.pos2pix(vehicle.position[0], vehicle.position[1])]
-            surface.blit(text, (position[0] - 5, position[1] - 15))
+            surface.blit(text, text.get_rect(midbottom=(position[0], position[1] - 3)))
         except (ValueError, AttributeError):
             pass
     VehicleGraphics.display = _patched_display
 
 
-def install_world_surface_patches(bg_image_state, num_lanes, fit_background=False):
+def install_world_surface_patches(bg_image_state, num_lanes, road_zoom=None, camera_settings=None):
     """Patch highway-env's WorldSurface/RoadGraphics for morty's camera + road.
 
     - WorldSurface.move_display_window_to: frame the camera on ALL vehicles
-      (instead of a single ego) using the scene bounding box.
+      (instead of a single ego), retaining padded bounds briefly and easing
+      inward so disappearing vehicles do not make the camera jump.
     - RoadGraphics.display: after the native HE road (grey fill + lane markings),
       blit the generated "background" road on top of it, so the HE road sits
       UNDERNEATH the generated road while vehicles (drawn later) stay on top.
@@ -1066,73 +1724,69 @@ def install_world_surface_patches(bg_image_state, num_lanes, fit_background=Fals
     # the patch to an empty dict and suppressed the background for all later runs.
     _he._morty_bg_state = bg_image_state
     _he._morty_bg_num_lanes = num_lanes
-    _he._morty_bg_fit = fit_background
+    _he._morty_bg_zoom = road_zoom
+    _he._morty_camera_settings = camera_settings or {}
 
-    _orig_move_display_window_to = WorldSurface.move_display_window_to
+    if not getattr(WorldSurface, "_morty_camera_patched", False):
+        _orig_move_display_window_to = WorldSurface.move_display_window_to
 
-    def _move_display_window_to_all(self, position):
-        try:
-            env_ref = getattr(_he, '_display_env', None)
-            if env_ref is None:
-                return _orig_move_display_window_to(self, position)
+        def _move_display_window_to_all(self, position):
+            try:
+                env_ref = getattr(_he, '_display_env', None)
+                if env_ref is None:
+                    return _orig_move_display_window_to(self, position)
 
-            vehicles = getattr(env_ref.unwrapped, 'road').vehicles
-            if not vehicles:
-                return _orig_move_display_window_to(self, position)
+                framing = getattr(self, "_morty_camera_framing", None)
+                bg_state = getattr(_he, '_morty_bg_state', None)
+                road_zoom = getattr(_he, '_morty_bg_zoom', None)
+                fit = road_zoom is not None and road_zoom > 0 and bg_state is not None and bg_state["image"] is not None
+                zoom = abs(road_zoom) if road_zoom is not None and (fit or road_zoom < 0) else 1.0
+                vehicles = getattr(env_ref.unwrapped, 'road').vehicles
+                if not vehicles:
+                    if framing is None or framing.bounding_box is None:
+                        return _orig_move_display_window_to(self, position)
+                    set_world_surface_camera(self, framing.hold_current(), zoom)
+                    return
 
-            bg_state = getattr(_he, '_morty_bg_state', None)
-            nlanes = getattr(_he, '_morty_bg_num_lanes', num_lanes)
-            fit = getattr(_he, '_morty_bg_fit', False)
+                if fit != getattr(self, '_morty_camera_using_road_fit', False):
+                    framing = None
+                    self._morty_camera_using_road_fit = fit
 
-            if fit and bg_state is not None and bg_state["image"] is not None:
-                image = bg_state["image"]
-                road_x, road_y, road_w, road_h = get_road_world_rect(env_ref)
-                # Cache the (expensive) non-black content scan per image object.
-                if bg_state.get("content_bbox_for") != id(image):
-                    bg_state["content_bbox"] = get_background_content_pixel_bbox(image)
-                    bg_state["content_bbox_for"] = id(image)
-                bbox_x, bbox_y, bbox_w, bbox_h = get_background_content_world_rect(
-                    image,
-                    world_ref_x_m=0.0,
-                    world_ref_y_m=road_y + road_h / 2.0,
-                    num_lanes=nlanes,
-                    content_px_bbox=bg_state["content_bbox"],
-                )
-                bbox = {
-                    "xmin": bbox_x,
-                    "ymin": bbox_y,
-                    "xmax": bbox_x + bbox_w,
-                    "ymax": bbox_y + bbox_h,
-                }
-            else:
-                bbox = get_scene_bounding_box(env_ref, [i for i in range(1000)])
+                nlanes = getattr(_he, '_morty_bg_num_lanes', num_lanes)
 
-            # World-space margin (in meters) kept around the framed content on
-            # every side, so nothing sits flush against the screen edge.
-            margin_m = 10
-            target_width_m = (bbox["xmax"] - bbox["xmin"]) + (margin_m * 2)
-            target_height_m = (bbox["ymax"] - bbox["ymin"]) + (margin_m * 2)
-            screen_width, screen_height = self.get_width(), self.get_height()
-            scale_x = screen_width / max(1.0, target_width_m)
-            scale_y = screen_height / max(1.0, target_height_m)
-            self.scaling = min(scale_x, scale_y)
+                if fit:
+                    image = bg_state["image"]
+                    road_x, road_y, road_w, road_h = get_road_world_rect(env_ref)
+                    # Cache the (expensive) non-black content scan per image object.
+                    if bg_state.get("content_bbox_for") != id(image):
+                        bg_state["content_bbox"] = get_background_content_pixel_bbox(image)
+                        bg_state["content_bbox_for"] = id(image)
+                    bbox_x, bbox_y, bbox_w, bbox_h = get_background_content_world_rect(
+                        image,
+                        world_ref_x_m=0.0,
+                        world_ref_y_m=road_y + road_h / 2.0,
+                        num_lanes=nlanes,
+                        content_px_bbox=bg_state["content_bbox"],
+                    )
+                    bbox = {
+                        "xmin": bbox_x,
+                        "ymin": bbox_y,
+                        "xmax": bbox_x + bbox_w,
+                        "ymax": bbox_y + bbox_h,
+                    }
+                else:
+                    bbox = get_scene_bounding_box(env_ref, range(1000))
 
-            # Center the bounding box exactly in the middle of the screen,
-            # independent of `self.centering_position` (which highway-env may set
-            # to an off-center value and would otherwise shift content off-screen).
-            center = np.array([
-                (bbox["xmin"] + bbox["xmax"]) / 2.0,
-                (bbox["ymin"] + bbox["ymax"]) / 2.0,
-            ])
-            self.origin = center - np.array([
-                self.get_width() / (2.0 * self.scaling),
-                self.get_height() / (2.0 * self.scaling),
-            ])
-        except Exception as e:
-            _orig_move_display_window_to(self, position)
-            raise e
+                if framing is None:
+                    framing = CameraFramingState(**getattr(_he, '_morty_camera_settings', {}))
+                    self._morty_camera_framing = framing
+                set_world_surface_camera(self, framing.update(bbox), zoom)
+            except Exception:
+                _orig_move_display_window_to(self, position)
+                raise
 
-    WorldSurface.move_display_window_to = _move_display_window_to_all
+        WorldSurface.move_display_window_to = _move_display_window_to_all
+        WorldSurface._morty_camera_patched = True
     # Provide a hook so the patched function can find the current env.
     _he._display_env = None
 
