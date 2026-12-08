@@ -891,6 +891,52 @@ class LiveModeTests(unittest.TestCase):
         self.assertAlmostEqual(spawn(Vehicle(None, [85, 0], speed=10), clearance=1, reaction_time=0.5),
                                100 / 3 + 41)
 
+    def test_junction_recycling_configurable_position_and_junction_margin(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+        car = Vehicle(None, [112, 0], speed=0)
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                                                          preferred_offset=20), [0])
+        self.assertAlmostEqual(car.position[0], 80)
+        car.position[:] = [112, 0]
+        car.speed = 10
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                                                          junction_margin=5), [0])
+        self.assertAlmostEqual(car.position[0], 95 - 100 / 6)
+
+    def test_junction_initial_wave_uses_configurable_position(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+        car = Vehicle(None, [0, 0], speed=10)
+        self.assertTrue(helper.place_junction_wave([car], frames, {0: 100}, 2, 4, [0],
+                                                   junction_margin=5, preferred_offset=30))
+        self.assertAlmostEqual(car.position[0], 70)
+
+    def test_task_11_exposes_junction_position_settings(self):
+        task = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())
+        self.assertIn('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', task['#TEMPLATE'])
+        self.assertIn('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', task['#TEMPLATE'])
+        settings = helper.load_run_settings(task['#TEMPLATE'])
+        self.assertEqual(settings['junction_recycle_junction_margin'], -8.0)
+        self.assertEqual(settings['junction_recycle_preferred_offset'], 0.0)
+
+    def test_driver_passes_junction_position_settings_to_initial_wave(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        wave_call = next(node for node in ast.walk(module) if isinstance(node, ast.Call)
+                         and isinstance(node.func, ast.Name) and node.func.id == 'place_junction_wave')
+        wave = Mock()
+        args = SimpleNamespace(junction_recycle_reaction_time=0, junction_recycle_clearance=0,
+                               junction_recycle_junction_margin=-3, junction_recycle_preferred_offset=20)
+        env = SimpleNamespace(unwrapped=SimpleNamespace(controlled_vehicles=[], road=SimpleNamespace(vehicles=[])))
+        scope = {'place_junction_wave': wave, 'args': args, 'env': env, 'section_frames': {},
+                 'section_lengths': {}, 'lat_center': 0, 'dist_scale': 4, 'base_positions': [],
+                 'recycle_brake_decel': 3, 'min_start_speed': 10, 'max_start_speed': 15, 'rng': Mock()}
+        eval(compile(ast.Expression(wave_call), '<initial wave>', 'eval'), scope)
+        self.assertEqual(wave.call_args.kwargs['junction_margin'], -3)
+        self.assertEqual(wave.call_args.kwargs['preferred_offset'], 20)
+
     def test_junction_recycling_leaves_braking_gap_to_slower_car_ahead(self):
         import numpy as np
         from highway_env.vehicle.kinematics import Vehicle
@@ -985,7 +1031,9 @@ class LiveModeTests(unittest.TestCase):
         rng = Mock()
         namespace = {'exp_num': 11, 'env': env,
                      'args': SimpleNamespace(force_head=True, junction_batch_recycling=False,
-                                             junction_recycle_reaction_time=0.5, junction_recycle_clearance=1.0),
+                                             junction_recycle_reaction_time=0.5, junction_recycle_clearance=1.0,
+                                             junction_recycle_junction_margin=-3.0,
+                                             junction_recycle_preferred_offset=20.0),
                      'junction_recycling_due': helper.junction_recycling_due, 'POLICY_FREQUENCY': 2,
                      'recycle_junction_vehicles': recycle_mock, 'section_frames': {}, 'section_lengths': {}, 'lat_center': 0,
                      'dist_scale': 4, 'recycle_brake_decel': 3.0, 'min_start_speed': 10, 'max_start_speed': 15,
@@ -996,6 +1044,8 @@ class LiveModeTests(unittest.TestCase):
         self.assertEqual(recycle_mock.call_args.kwargs['threshold'], 10)
         self.assertEqual(recycle_mock.call_args.kwargs['reaction_time'], 0.5)
         self.assertEqual(recycle_mock.call_args.kwargs['clearance'], 1.0)
+        self.assertEqual(recycle_mock.call_args.kwargs['junction_margin'], -3.0)
+        self.assertEqual(recycle_mock.call_args.kwargs['preferred_offset'], 20.0)
         self.assertIs(recycle_mock.call_args.kwargs['rng'], rng)
         env.render.assert_called_once_with()
         self.assertEqual(namespace['obs'], 'observed')
@@ -1168,6 +1218,7 @@ class LiveModeTests(unittest.TestCase):
             'mc_selection': 'all', 'shortcut_bmc_slack': None, 'shortcut_probe_points': 0,
             'persistent_solver': False, 'junction_batch_recycling': False,
             'junction_recycle_reaction_time': 1.0, 'junction_recycle_clearance': 5.0,
+            'junction_recycle_junction_margin': -8.0, 'junction_recycle_preferred_offset': 0.0,
         })
         settings = helper.load_run_settings({'UCD_MC_SELECTION': 'priority', 'UCD_START_SEED': 7,
                                              'UCD_ALLOW_BLIND_STEPS': 0, 'UCD_MIN_ITERATIONS': 0})
@@ -1175,6 +1226,10 @@ class LiveModeTests(unittest.TestCase):
         self.assertEqual(settings['start_seed'], 7)
         self.assertEqual(settings['allow_blind_steps'], 0)
         self.assertEqual(settings['min_iterations'], 0)
+        settings = helper.load_run_settings({'UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN': -3.0,
+                             'UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET': 20.0})
+        self.assertEqual(settings['junction_recycle_junction_margin'], -3.0)
+        self.assertEqual(settings['junction_recycle_preferred_offset'], 20.0)
 
     def test_json_run_settings_reject_invalid_values(self):
         for key, value in [('UCD_MC_SELECTION', 'unknown'), ('UCD_MC_SELECTION', None),
@@ -1188,7 +1243,11 @@ class LiveModeTests(unittest.TestCase):
                            ('UCD_JUNCTION_BATCH_RECYCLING', 1),
                            ('UCD_JUNCTION_RECYCLE_REACTION_TIME', -0.5),
                            ('UCD_JUNCTION_RECYCLE_CLEARANCE', float('nan')),
-                           ('UCD_JUNCTION_RECYCLE_CLEARANCE', True)]:
+                           ('UCD_JUNCTION_RECYCLE_CLEARANCE', True),
+                           ('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', float('inf')),
+                           ('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', True),
+                           ('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', -1),
+                           ('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', float('nan'))]:
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
                 helper.load_run_settings({key: value})
 

@@ -756,7 +756,9 @@ for run_id, seedo in scheduler:
             env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
             [base[1] for base in base_positions], collision_vehicles=env.unwrapped.road.vehicles,
             brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=rng,
-            reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance)):
+            reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance,
+            junction_margin=args.junction_recycle_junction_margin,
+            preferred_offset=args.junction_recycle_preferred_offset)):
         randomize_until_collision_free(env, base_positions, rng, y_min_tech, y_max_tech,
                                        frames=egos_frames, lat_center=lat_center)
     reset_world_surface_camera(env)
@@ -1355,7 +1357,9 @@ for run_id, seedo in scheduler:
                     env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
                     threshold=recycle_threshold, collision_vehicles=env.unwrapped.road.vehicles,
                     brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=np.random,
-                    reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance)
+                    reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance,
+                    junction_margin=args.junction_recycle_junction_margin,
+                    preferred_offset=args.junction_recycle_preferred_offset)
             if recycled:
                 recycled_last_step = True
                 selected_config = None

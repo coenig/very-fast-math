@@ -31,6 +31,15 @@ Tasks 0-4 extend [master_templates/task_0-4.tpl.json](master_templates/task_0-4.
 and each leaf supplies its own `UCD_EXP_NUM` for existing task-specific behavior.
 Source files are never rewritten. Rebuild the native library after updating the loader.
 
+#### Junction Recycling
+
+Task 11 uses `UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN` as the stopping margin before
+the end of the source section, in meters. It may be negative; the default is
+`5.0`. `UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET` is the desired distance in meters
+before that section's end, with a nonnegative default of `20.0`. Stopping and
+collision constraints can move a vehicle farther back. Both settings apply to
+the initial wave and subsequent recycling.
+
 #### Single Central Template
 
 To keep the complete configuration in the central file, set the selector to an
