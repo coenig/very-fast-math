@@ -36,9 +36,10 @@ Source files are never rewritten. Rebuild the native library after updating the 
 Task 11 uses `UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN` as the stopping margin before
 the end of the source section, in meters. It may be negative; the default is
 `5.0`. `UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET` is the desired distance in meters
-before that section's end, with a nonnegative default of `20.0`. Stopping and
-collision constraints can move a vehicle farther back. Both settings apply to
-the initial wave and subsequent recycling.
+before that section's end, with a default of `20.0`. Negative values prefer a
+position past the section end; stopping and collision constraints still limit
+the actual spawn position. Both settings apply to the initial wave and
+subsequent recycling.
 
 #### Single Central Template
 

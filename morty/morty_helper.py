@@ -195,14 +195,14 @@ def load_run_settings(template):
         elif name in ('persistent_solver', 'junction_batch_recycling'):
             if type(value) is not bool:
                 raise ValueError(f'{key} must be true or false')
-        elif name in ('junction_recycle_reaction_time', 'junction_recycle_clearance',
-                  'junction_recycle_preferred_offset'):
+        elif name in ('junction_recycle_reaction_time', 'junction_recycle_clearance'):
             if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                 raise ValueError(f'{key} must be a finite nonnegative number')
         elif name == 'mc_selection':
             if value not in ('all', 'priority', 'adaptive'):
                 raise ValueError(f'{key} must be all, priority, or adaptive')
-        elif name in ('heading_adaptation', 'junction_recycle_junction_margin'):
+        elif name in ('heading_adaptation', 'junction_recycle_junction_margin',
+                  'junction_recycle_preferred_offset'):
             if type(value) not in (int, float) or not math.isfinite(value):
                 raise ValueError(f'{key} must be a finite number')
         elif type(value) is not int or value < 0:

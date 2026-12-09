@@ -919,8 +919,8 @@ class LiveModeTests(unittest.TestCase):
         self.assertIn('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', task['#TEMPLATE'])
         self.assertIn('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', task['#TEMPLATE'])
         settings = helper.load_run_settings(task['#TEMPLATE'])
-        self.assertEqual(settings['junction_recycle_junction_margin'], -8.0)
-        self.assertEqual(settings['junction_recycle_preferred_offset'], 0.0)
+        self.assertEqual(settings['junction_recycle_junction_margin'], -12.0)
+        self.assertEqual(settings['junction_recycle_preferred_offset'], -5.0)
 
     def test_driver_passes_junction_position_settings_to_initial_wave(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
@@ -1218,7 +1218,7 @@ class LiveModeTests(unittest.TestCase):
             'mc_selection': 'all', 'shortcut_bmc_slack': None, 'shortcut_probe_points': 0,
             'persistent_solver': False, 'junction_batch_recycling': False,
             'junction_recycle_reaction_time': 1.0, 'junction_recycle_clearance': 5.0,
-            'junction_recycle_junction_margin': -8.0, 'junction_recycle_preferred_offset': 0.0,
+            'junction_recycle_junction_margin': 5.0, 'junction_recycle_preferred_offset': 20.0,
         })
         settings = helper.load_run_settings({'UCD_MC_SELECTION': 'priority', 'UCD_START_SEED': 7,
                                              'UCD_ALLOW_BLIND_STEPS': 0, 'UCD_MIN_ITERATIONS': 0})
@@ -1227,9 +1227,9 @@ class LiveModeTests(unittest.TestCase):
         self.assertEqual(settings['allow_blind_steps'], 0)
         self.assertEqual(settings['min_iterations'], 0)
         settings = helper.load_run_settings({'UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN': -3.0,
-                             'UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET': 20.0})
+                             'UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET': -5.0})
         self.assertEqual(settings['junction_recycle_junction_margin'], -3.0)
-        self.assertEqual(settings['junction_recycle_preferred_offset'], 20.0)
+        self.assertEqual(settings['junction_recycle_preferred_offset'], -5.0)
 
     def test_json_run_settings_reject_invalid_values(self):
         for key, value in [('UCD_MC_SELECTION', 'unknown'), ('UCD_MC_SELECTION', None),
@@ -1246,7 +1246,6 @@ class LiveModeTests(unittest.TestCase):
                            ('UCD_JUNCTION_RECYCLE_CLEARANCE', True),
                            ('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', float('inf')),
                            ('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', True),
-                           ('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', -1),
                            ('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', float('nan'))]:
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
                 helper.load_run_settings({key: value})
