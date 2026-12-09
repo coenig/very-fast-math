@@ -99,9 +99,37 @@ The persistent solver currently optimizes invariants only; LTL queries fall back
 to the native solver even when `UCD_PERSISTENT_SOLVER` is enabled. Bounded LTL
 shortcuts use the configured BMC bound and slack.
 
-Task add-ons are still selected by `UCD_EXP_NUM`. Changing `SPEC` does not
-automatically change `UCD_SUCCESS_CONDITION`, so keep the two consistent when
-customizing a goal.
+Changing `SPEC` does not automatically change `UCD_SUCCESS_CONDITION`, so keep
+the two consistent when customizing a goal.
+
+#### Task Add-ons
+
+`UCD_ADDONS` is an optional string of nuXmv statements inserted into `main.smv`
+before each planning query. It may contain `INIT`, `INVAR`, `TRANS`, and other
+statements valid in `MODULE main`, as well as VFM script macros. For example:
+
+```json
+"UCD_ADDONS": "@{INVAR env.veh___6[i]9___.v >= @{UCD_JUNCTION_MIN_SPEED}@.eval[0];\n}@*.for[[i], 0, @{NONEGOS - 1}@.eval[0]]",
+"UCD_JUNCTION_MIN_SPEED": 0
+```
+
+The native input-preparation step expands the string separately for each
+generated configuration, using its generated configuration keys such as
+`NONEGOS` and `DISTANCESCALING`. Sweep variables must first be exposed as
+configuration keys. Raw SMV positions and speeds use model units; convert
+physical values with the configured scaling. `UCD_JUNCTION_MIN_SPEED` is in
+model velocity units. Only use trusted templates: VFM scripts can invoke
+operations beyond expression evaluation. Avoid the reserved model markers
+`--ADDONS` and `--EO-ADDONS` inside the string.
+
+The field follows normal whole-field inheritance and final-marker rules, and
+is retained in source and merged detailed archives. An absent or empty field
+means no add-ons; it replaces any stale add-ons from a cached model. Tasks
+7-11 contain their previous constraints in their task files. For an older
+central-only template, copy the appropriate `UCD_ADDONS` and any referenced
+parameters into the central file; `UCD_EXP_NUM` alone no longer supplies them.
+`UCD_EXP_NUM` still controls other task-specific behavior. Rebuild the native
+library after updating.
 
 #### Success Conditions
 

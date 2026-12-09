@@ -1244,10 +1244,12 @@ TEST_F(MortyLiveTests, ConvertsConnectorGeometryToWorldCoordinates) {
 }
 
 TEST_F(MortyLiveTests, CompactInputConstantsTrackObservationsAndStationaryConstraints) {
+    config["#TEMPLATE"]["UCD_ADDONS"] = "INVAR env.veh___629___.v = 0;\n";
+    writeConfig();
     const std::string main = "-- TASK7 INPUT CONSTANTS\n-- EO TASK7 INPUT CONSTANTS\n"
-        "MODULE main\nINVAR env.veh___629___.v = 0;\n--EO-SPEC-STUFF\n";
+        "MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n";
     vfm::StaticHelper::writeTextToFile(main, "generated_config_primary/main.smv");
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
     vfm::test::prepareInputForMortyUCD("0,10,0,5,0;1,20,4,-5,0;2,42,2,0,0;", -0.5f, 2, 12, "AUTO");
     auto updated = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
     EXPECT_NE(updated.find("#define VFM_TASK7_PARKED_POS_2 168\n"), std::string::npos);
@@ -1262,14 +1264,15 @@ TEST_F(MortyLiveTests, CompactInputConstantsTrackObservationsAndStationaryConstr
     EXPECT_NE(updated.find("INIT env.veh___629___.abs_pos = -4;"), std::string::npos);
     EXPECT_EQ(updated.find("VFM_TASK7_PARKED_POS_2"), updated.rfind("VFM_TASK7_PARKED_POS_2"));
 
-    vfm::StaticHelper::writeTextToFile(vfm::StaticHelper::replaceAll(updated,
-        "INVAR env.veh___629___.v = 0;", "INVAR env.veh___629___.v >= 0;"), "generated_config_primary/main.smv");
+    config["#TEMPLATE"]["UCD_ADDONS"] = "INVAR env.veh___629___.v >= 0;\n";
+    writeConfig();
     vfm::test::prepareInputForMortyUCD("0,10,0,5,0;1,20,4,-5,0;2,43,4,0,0;", -0.5f, 2, 12, "AUTO");
     EXPECT_EQ(vfm::StaticHelper::readFile("generated_config_primary/main.smv").find("VFM_TASK7_PARKED_POS_2"), std::string::npos);
 }
 
 TEST_F(MortyLiveTests, RoundsObservedPositionsOnlyWhenEnabled) {
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
     vfm::test::prepareInputForMortyUCD("0,10.2,0,3.3,0;", -0.5f, 2, 12, "AUTO");
     auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
     EXPECT_NE(main.find("INIT env.veh___609___.abs_pos = 40;"), std::string::npos);
@@ -1283,7 +1286,8 @@ TEST_F(MortyLiveTests, RoundsObservedPositionsOnlyWhenEnabled) {
 }
 
 TEST_F(MortyLiveTests, ShiftsObservationTowardsPlannedNextStateBeforeSnapping) {
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
     const std::string plan =
         "Trace Description: test\nTrace Type: Counterexample\n -> State: 1.1 <-\n"
         " env.veh___609___.abs_pos = 0\n env.veh___609___.v = 0\n env.veh___609___.is_on_sec_0 = TRUE\n"
@@ -1318,8 +1322,8 @@ TEST_F(MortyLiveTests, ShiftsObservationTowardsPlannedNextStateBeforeSnapping) {
 TEST_F(MortyLiveTests, Task11MapsApproachAndStraightConnectorWithoutTakingTurn) {
     config["#TEMPLATE"]["UCD_EXP_NUM"] = 11;
     writeConfig();
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
     const std::string geometry =
         "Trace Description: test\nTrace Type: Counterexample\n -> State: 1.1 <-\n"
         " env.section_0.angle = 0\n env.section_0.source.x = 0\n env.section_0.source.y = 0\n env.section_0_end = 400\n"
@@ -1364,7 +1368,8 @@ TEST_F(MortyLiveTests, Task11MapsFirstObservationUsingTaskOverride) {
         "FIXED_SECTION_LENGTHs": "@(100)@@(100)@@(100)@@(100)@"
     }})", "morty/master_templates/task_11.tpl.json");
 
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
     vfm::test::prepareInputForMortyUCD("0,115,-90,0,10,1.5707963;", -0.5f, 3, 3, "AUTO");
     const auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
     EXPECT_NE(main.find("INIT env.veh___609___.on_straight_section = 2;"), std::string::npos);

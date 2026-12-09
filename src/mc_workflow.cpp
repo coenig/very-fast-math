@@ -63,6 +63,15 @@ void vfm::mc::McWorkflow::generateEnvmodels(
    const auto path_envmodel{ path_envmodel_folder / envmodel_entrance_filename };
    preprocessAndRewriteJSONTemplate(path_template, json_tpl_filename, formula_evaluation_mutex);
 
+   const auto template_root = getTemplateJSON(path_template + "/" + json_tpl_filename);
+   const auto template_values = template_root.value(JSON_TEMPLATE_DENOTER, nlohmann::json::object());
+   const bool is_ucd{ template_values.contains("UCD") && template_values["UCD"] == true };
+   if (is_ucd && template_values.contains("UCD_ADDONS") && !template_values["UCD_ADDONS"].is_string()) {
+      addFatalError("UCD_ADDONS must be a string.");
+      return;
+   }
+   const std::string ucd_addons{ is_ucd ? template_values.value("UCD_ADDONS", std::string{}) : std::string{} };
+
    auto envmodeldefs{ test::retrieveEnvModelDefinitionFromJSON(path_json, test::EnvModelCachedMode::always_regenerate) };
 
    std::map<test::EnvModelConfig, std::string> env_model_configs{};
@@ -93,10 +102,31 @@ void vfm::mc::McWorkflow::generateEnvmodels(
             path_template + "/" + json_tpl_filename,
             path_envmodel_folder,
             GUI_NAME + "_Related");
+         if (is_ucd) {
+            const auto main_path{ std::filesystem::path(path_generated.string() + envmodeldef.first) / "main.smv" };
+            auto main_smv{ StaticHelper::readFile(main_path) };
+            if (!replaceUCDAddons(main_smv, ucd_addons, envmodeldef.first)) return;
+            StaticHelper::writeTextToFile(main_smv, main_path);
+         }
       }
    }
 
    if (!test::isMortyLiveMode()) StaticHelper::removeFileSafe(path_generated.string() + "/progress.morty");
+}
+
+bool vfm::mc::McWorkflow::replaceUCDAddons(std::string& main_smv, const std::string& addons, const std::string& config_name) const
+{
+   const std::string begin{ "--ADDONS" };
+   const std::string end{ "--EO-ADDONS" };
+   const auto begin_pos{ main_smv.find(begin) };
+   const auto end_pos{ main_smv.find(end, begin_pos) };
+   if (begin_pos == std::string::npos || end_pos == std::string::npos) {
+      addFatalError("Missing add-on markers in " + config_name);
+      return false;
+   }
+   const auto offset{ begin_pos + begin.size() };
+   main_smv.replace(offset, end_pos - offset, "\n-- UCD addons --\n" + addons + "\n-- EO UCD addons --\n");
+   return true;
 }
 
 std::vector<std::string> vfm::mc::McWorkflow::runMCJobs(

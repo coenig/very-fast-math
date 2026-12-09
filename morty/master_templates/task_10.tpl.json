@@ -2,6 +2,7 @@
    "#TEMPLATE": {
       "!UCD_EXP_NUM": 10,
       "UCD_SUCCESS_CONDITION": "false",
+      "UCD_ADDONS": "INIT env.section_1.source.x = 165;\nINIT env.section_1.source.y = 35;\nINIT env.section_1.angle_raw = 1;\nINIT env.outgoing_connection_0_of_section_0 = 1;\n@{INVAR env.cnt > 3 -> !env.veh___6[i]9___.lane_b0;\n}@*.for[[i], 0, @{NONEGOS - 1}@.eval[0]]",
       "SPEC": "#{ !(@{env.veh___6[i]9___.is_on_sec_1 = 1 & env.veh___6[i]9___.abs_pos > @{trunc(40 * DISTANCESCALING / 1000)}@.eval[0]}@*.for[[i], 0, @{NONEGOS - 1}@.eval[0], 1, &]) }#",
       "UCD_COMPACT_ENCODING": false,
       "#023": "range(@vehlen, 9, 9);",

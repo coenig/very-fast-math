@@ -609,9 +609,15 @@ class LiveModeTests(unittest.TestCase):
             with TemporaryDirectory() as folder:
                 os.chdir(folder)
                 Path('morty').mkdir()
-                template = {'_GENERATED_PATH': './exp', '_ENVMODEL_PATH': './templates',
+                Path('morty/master_templates').mkdir()
+                template = {'UCD': True, 'UCD_TASK': 'task_custom.tpl.json',
+                            '_GENERATED_PATH': './exp', '_ENVMODEL_PATH': './templates',
                             'UCD_CONFIG_PRIOS': '_config_a;_config_b', 'UCD_EXP_NUM': 4}
                 Path('morty/envmodel_config.tpl.json').write_text(json.dumps({'#TEMPLATE': template}))
+                task_path = Path('morty/master_templates/task_custom.tpl.json')
+                task_path.write_text(json.dumps({'#TEMPLATE': {
+                    'UCD_ADDONS': 'INVAR x > @{UCD_JUNCTION_MIN_SPEED}@.eval[0];\n'
+                                  'INVAR y = @{EXAMPLE_VALUE * 2}@.eval[0];\n'}}))
                 Path('morty/envmodel_config.json').write_text(json.dumps({
                     '_config_a': {'EXAMPLE_VALUE': 0, 'UCD_JUNCTION_MIN_SPEED': 0},
                     '_config_b': {'EXAMPLE_VALUE': 3, 'UCD_JUNCTION_MIN_SPEED': 4},
@@ -625,8 +631,7 @@ class LiveModeTests(unittest.TestCase):
                         '-- GEOMETRYSCALING((((1))))GNILACSYRTEMOEG\n')
                     (package / 'main.smv').write_text(
                         '--SPEC-STUFF\n--ADDONS\n'
-                        'INVAR x > @{UCD_JUNCTION_MIN_SPEED}@.eval[0];\n'
-                        'INVAR y = @{EXAMPLE_VALUE * 2}@.eval[0];\n'
+                        '-- UCD addons --\nINVAR stale = 1;\n-- EO UCD addons --\n'
                         '--EO-ADDONS\nINVARSPEC TRUE;\n--EO-SPEC-STUFF\n')
                 buffer = ctypes.create_string_buffer(1000)
                 script = b'@{0,1,1,1,0,0;}@.prepareInputForMortyUCD[0,2,2,AUTO]'
@@ -636,11 +641,120 @@ class LiveModeTests(unittest.TestCase):
                         main = Path('exp_config_' + name, 'main.smv').read_text()
                         self.assertIn(f'INVAR x > {speed};', main)
                         self.assertIn(f'INVAR y = {example};', main)
+                        self.assertNotIn('INVAR stale', main)
                         self.assertNotIn('@{', main)
                         self.assertEqual(main.count('-- INIT CONSTRAINTS'), 1)
+                for values in ({'UCD_ADDONS': ''}, {}):
+                    task_path.write_text(json.dumps({'#TEMPLATE': values}))
+                    library.expandScript(script, buffer, ctypes.sizeof(buffer))
+                    for name in ('a', 'b'):
+                        main = Path('exp_config_' + name, 'main.smv').read_text()
+                        self.assertNotIn('INVAR x >', main)
+                        self.assertNotIn('INVAR y =', main)
+                        self.assertEqual(main.count('-- UCD addons --'), 1)
         finally:
             os.chdir(previous_directory)
             library.setMortyLiveMode(False)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_task_addons_expand_and_replace_cached_constraints(self):
+        import ctypes
+
+        task_addons = {task: json.loads(Path(f'morty/master_templates/task_{task}.tpl.json').read_text())
+                       ['#TEMPLATE']['UCD_ADDONS'] for task in range(7, 12)}
+        library = ctypes.CDLL(str(Path('lib/libvfm.so').resolve()))
+        library.expandScript.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        library.expandScript.restype = ctypes.c_char_p
+        library.setMortyLiveMode.argtypes = [ctypes.c_bool]
+        library.setMortyLiveMode(True)
+        previous_directory = os.getcwd()
+        try:
+            with TemporaryDirectory() as folder:
+                os.chdir(folder)
+                Path('morty').mkdir()
+                package = Path('exp_config_a')
+                package.mkdir()
+                (package / 'scaling_info.txt').write_text(
+                    '-- TIMESCALING((((2))))GNILACSEMIT\n'
+                    '-- DISTANCESCALING((((4))))GNILACSECNATSID\n'
+                    '-- GEOMETRYSCALING((((1))))GNILACSYRTEMOEG\n')
+                generated = {'NONEGOS': 4, 'DISTANCESCALING': 4000, 'TIMESCALING': 2000,
+                             'UCD_JUNCTION_MIN_SPEED': 3}
+                Path('morty/envmodel_config.json').write_text(json.dumps({'_config_a': generated}))
+                script = (b'@{0,10,0,1,0,0;0,20,0,1,0,0;0,30,0,0,0,0;0,40,0,0,0,0;}'
+                          b'@.prepareInputForMortyUCD[0,2,2,AUTO]')
+                for task, addons in task_addons.items():
+                    with self.subTest(task=task):
+                        template = {'UCD': True, 'UCD_TASK': '', 'UCD_EXP_NUM': task,
+                                    '_GENERATED_PATH': './exp', '_ENVMODEL_PATH': './templates',
+                                    'UCD_CONFIG_PRIOS': '_config_a;', 'UCD_ADDONS': addons}
+                        Path('morty/envmodel_config.tpl.json').write_text(json.dumps({'#TEMPLATE': template}))
+                        (package / 'main.smv').write_text(
+                            '-- TASK7 INPUT CONSTANTS\n-- EO TASK7 INPUT CONSTANTS\n'
+                            '--SPEC-STUFF\n--ADDONS\n-- UCD addons --\nINVAR stale = 1;\n'
+                            '-- EO UCD addons --\n--EO-ADDONS\nINVARSPEC TRUE;\n--EO-SPEC-STUFF\n')
+                        buffer = ctypes.create_string_buffer(1000)
+                        library.expandScript(script, buffer, ctypes.sizeof(buffer))
+                        main = (package / 'main.smv').read_text()
+                        self.assertNotIn('INVAR stale', main)
+                        self.assertNotIn('@{', main)
+                        self.assertEqual(main.count('-- UCD addons --'), 1)
+                        if task == 7:
+                            self.assertIn('TRANS (((env.veh___619___.abs_pos', main)
+                            for index in (2, 3):
+                                self.assertIn(f'INVAR env.veh___6{index}9___.v = 0;', main)
+                                self.assertIn(f'#define VFM_TASK7_PARKED_POS_{index}', main)
+                            self.assertNotIn('INVAR env.veh___619___.v = 0;', main)
+                        elif task == 8:
+                            self.assertIn('INVAR env.veh___609___.v >= 20;', main)
+                            for index in (1, 2, 3):
+                                self.assertIn(f'INVAR env.veh___6{index}9___.v = 0;', main)
+                        elif task == 9:
+                            for index, position in enumerate((0, 1000, 1140, 1240, 1360)):
+                                self.assertRegex(main, rf'INIT env\.section_0_segment_{index}_pos_begin = {position}(?:\.0+)?;')
+                        elif task == 10:
+                            self.assertIn('INIT env.section_1.source.x = 165;', main)
+                            self.assertIn('INIT env.outgoing_connection_0_of_section_0 = 1;', main)
+                            for index in range(4):
+                                self.assertIn(f'INVAR env.cnt > 3 -> !env.veh___6{index}9___.lane_b0;', main)
+                        else:
+                            for index in range(4):
+                                self.assertIn(f'INVAR env.veh___6{index}9___.v >= 3;', main)
+                                self.assertIn(f'env.veh___6{index}9___.is_traversing_from_sec_0_to_sec_3 = 0', main)
+        finally:
+            os.chdir(previous_directory)
+            library.setMortyLiveMode(False)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_generated_and_cached_models_contain_current_addons(self):
+        import sys
+        from .evaluate_mc_selection import prepare_trial
+
+        root = Path(__file__).resolve().parent.parent
+        config = helper.load_morty_config(root / 'morty/envmodel_config.tpl.json')
+        template = config['#TEMPLATE']
+        template.update({'UCD_TASK': '', '#023': 'range(@vehlen, 9, 9);',
+                         '#024': 'range(@vehwidth, 9, 9);', 'UCD_CONFIG_PRIOS': '_config;',
+                         'UCD_MC_SELECTION': 'priority', 'UCD_SUCCESS_CONDITION': 'false'})
+        with TemporaryDirectory() as folder:
+            trial = Path(folder) / 'trial'
+            prepare_trial(trial, config)
+            path = trial / 'morty/envmodel_config.tpl.json'
+            isolated = json.loads(path.read_text())
+            for value in (7, 8):
+                isolated['#TEMPLATE']['UCD_ADDONS'] = f'INVAR env.veh___609___.v >= {value};'
+                path.write_text(json.dumps(isolated))
+                result = subprocess.run([sys.executable, '-m', 'morty.morty', '--headless', '--press', '-n', '0'],
+                                        cwd=trial, env=dict(os.environ, PYTHONPATH=str(root)),
+                                        capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if value == 8:
+                    self.assertIn('Using cached EnvModel', result.stdout + result.stderr)
+                main = (trial / 'generated_config/main.smv').read_text()
+                self.assertIn(f'INVAR env.veh___609___.v >= {value};', main)
+                self.assertEqual(main.count('-- UCD addons --'), 1)
+                if value == 8:
+                    self.assertNotIn('INVAR env.veh___609___.v >= 7;', main)
 
     def test_recorded_cycle_frame_uses_post_recycling_state(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
