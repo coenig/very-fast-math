@@ -642,6 +642,43 @@ TEST(SmvTemplateTests, Task11ConnectorOverspeedCanOnlyRecover) {
     EXPECT_EQ(model.find("next(veh___609___.is_traversing_from_sec_0_to_sec_1) = 1 -> veh___609___.lane_single;"), std::string::npos);
 }
 
+TEST(SmvTemplateTests, SecletBoundaryOrderingRequiresLateralOverlap) {
+    for (const bool compact : {false, true}) {
+        SCOPED_TRACE(compact ? "compact" : "legacy");
+        const auto model = expandCompactUcdTemplate(compact ? "" : "@{@UCD_COMPACT_ENCODING=false;}@***********.eval.nil");
+        ASSERT_EQ(model.find("@{"), std::string::npos);
+        ASSERT_EQ(model.find("#error"), std::string::npos);
+        EXPECT_NE(model.find("DEFINE veh_1_and_veh_0_laterally_overlapping := veh___619___.laterally_overlapping_with_veh_0;"), std::string::npos);
+        EXPECT_NE(model.find("DEFINE veh_0_and_veh_1_laterally_overlapping := veh_1_and_veh_0_laterally_overlapping;"), std::string::npos);
+        for (const std::string relation : {"<", ">"}) {
+            EXPECT_NE(model.find("(veh_1_and_veh_0_on_same_seclet & veh_1_and_veh_0_laterally_overlapping -> veh___609___.abs_pos "
+                + relation + " veh___619___.abs_pos)"), std::string::npos);
+            EXPECT_EQ(model.find("(veh_1_and_veh_0_on_same_seclet -> veh___609___.abs_pos "
+                + relation + " veh___619___.abs_pos)"), std::string::npos);
+        }
+    }
+}
+
+TEST(SmvTemplateTests, OvertakingChecksRequireUnchangedSecletCoordinates) {
+    for (const bool compact : {false, true}) {
+        SCOPED_TRACE(compact ? "compact" : "legacy");
+        const auto model = expandCompactUcdTemplate(compact ? "" : "@{@UCD_COMPACT_ENCODING=false;}@***********.eval.nil");
+        ASSERT_EQ(model.find("@{"), std::string::npos);
+        ASSERT_EQ(model.find("#error"), std::string::npos);
+        std::string normalized;
+        for (const unsigned char character : model) {
+            if (!std::isspace(character)) normalized += character;
+        }
+        EXPECT_NE(normalized.find("veh_1_and_veh_0_on_same_seclet"
+            "&!veh___619___.has_arrived_at_next_seclet_in_last_cycle"
+            "&!veh___619___.has_arrived_at_previous_seclet_in_last_cycle"
+            "&!veh___609___.has_arrived_at_next_seclet_in_last_cycle"
+            "&!veh___609___.has_arrived_at_previous_seclet_in_last_cycle->("), std::string::npos);
+        EXPECT_NE(model.find("veh___609___.prev_abs_pos < veh___619___.prev_abs_pos"), std::string::npos);
+        EXPECT_NE(model.find("veh___619___.prev_abs_pos < veh___609___.prev_abs_pos"), std::string::npos);
+    }
+}
+
 static std::string expandCrossingTemplate(const std::string& settings = "") {
     return expandCompactUcdTemplate(R"(
 @{@SECTIONS=4; @NONEGOS=2; @MODEL_INTERSECTION_GEOMETRY=true; @UCD_COMPACT_ENCODING=false; @UCD_EXP_NUM=11;
