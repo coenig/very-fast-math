@@ -25,7 +25,8 @@ visualization defaults in the central config. Task files contain only fields
 that add to or differ from those defaults: layout, lane/vehicle counts, task
 tuning, configuration ranges/priorities, and task-specific framing.
 Fields are replaced whole (including arrays and formula strings); no recursive
-merge or deletion syntax is used. Task files must contain a #TEMPLATE object
+merge or deletion syntax is used. Task files must contain a #TEMPLATE or
+!#TEMPLATE object
 and cannot change UCD_TASK. Each leaf supplies UCD_EXP_NUM for task-specific
 Python and native behavior. Source files are never rewritten during loading.
 
@@ -41,6 +42,13 @@ names, empty names and repeated !! prefixes are errors. Values are untouched,
 source files retain markers, and non-UCD configs are not normalized.
 All central fields untouched by current task templates are marked final. Their
 values can still be edited directly in the central config; ! only blocks task overrides.
+
+In UCD mode, !#TEMPLATE makes the entire template final: no task file may extend
+it, even if the child is unselected or custom-named. The final template may still
+extend a non-final parent and can be edited directly. All task_0 through task_11
+leaves are final; task_0-4 remains extendable. An empty UCD_TASK skips task-file
+checks, including final-template checks. Effective configs use #TEMPLATE, while
+source files and source archives retain !#TEMPLATE.
 
   Task 0  (Brake to 0)
   Task 1  (Accelerate to 50)

@@ -69,21 +69,31 @@ def normalize_ucd_parameters(parameters, source):
     return normalized, final_fields
 
 
+def _template_object(config, source, allow_final):
+    if not isinstance(config, dict):
+        raise ValueError(f'{source} must contain a #TEMPLATE object')
+    final = '!#TEMPLATE' in config
+    if final and '#TEMPLATE' in config:
+        raise ValueError(f'{source} contains duplicate #TEMPLATE objects')
+    key = '!#TEMPLATE' if final and allow_final else '#TEMPLATE'
+    if not isinstance(config.get(key), dict):
+        raise ValueError(f'{source} must contain a #TEMPLATE object')
+    return config[key], final and allow_final
+
+
 def _load_task_overrides(task_path, is_ucd, source_files=None):
     content = task_path.read_bytes()
     overrides = json.loads(content)
-    if not isinstance(overrides, dict) or not isinstance(overrides.get('#TEMPLATE'), dict):
-        raise ValueError(f'{task_path} must contain a #TEMPLATE object')
+    values, final_template = _template_object(overrides, task_path, is_ucd)
     parent = overrides.get('EXTENDS', '')
     if not isinstance(parent, str) or (parent and not re.fullmatch(r'[^/\\]+\.tpl\.json', parent)):
         raise ValueError(f'Invalid EXTENDS in {task_path}: expected a task filename or empty string')
-    values = overrides['#TEMPLATE']
     final_fields = set()
     if is_ucd:
         values, final_fields = normalize_ucd_parameters(values, task_path)
     if source_files is not None:
         source_files[Path('master_templates') / task_path.name] = content
-    return values, final_fields, parent
+    return values, final_fields, parent, final_template
 
 
 def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=None):
@@ -94,13 +104,13 @@ def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=Non
     if source_files is not None:
         source_files.clear()
         source_files[Path(path.name)] = content
-    if not isinstance(config, dict) or not isinstance(config.get('#TEMPLATE'), dict):
-        raise ValueError(f'{path} must contain a #TEMPLATE object')
-    template = config['#TEMPLATE']
-    is_ucd = template.get('UCD') is True or template.get('!UCD') is True
+    raw_template = config.get('#TEMPLATE', config.get('!#TEMPLATE')) if isinstance(config, dict) else None
+    is_ucd = isinstance(raw_template, dict) and (raw_template.get('UCD') is True or raw_template.get('!UCD') is True)
+    template, central_final = _template_object(config, path, is_ucd)
     final_fields = set()
     if is_ucd:
         template, final_fields = normalize_ucd_parameters(template, path)
+        config.pop('!#TEMPLATE', None)
         config['#TEMPLATE'] = template
     task = template.get('UCD_EXP_NUM')
     if 'UCD_EXP_NUM' in template and (type(task) is not int or task < 0):
@@ -108,12 +118,15 @@ def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=Non
     if template.get('UCD_TASK') == '':
         return config
     task_dir = path.parent / 'master_templates'
-    if final_fields:
-        # Check every task file, not only the selected one.
-        for candidate in sorted(task_dir.glob('task_*.tpl.json')):
-            if not re.fullmatch(r'task_[0-9]+(-[0-9]+)?\.tpl\.json', candidate.name) or not candidate.is_file():
-                continue
-            protected = final_fields.intersection(_load_task_overrides(candidate, is_ucd)[0])
+    if is_ucd:
+        tasks = {candidate.name: (candidate, _load_task_overrides(candidate, is_ucd))
+                 for candidate in sorted(task_dir.glob('*.tpl.json')) if candidate.is_file()}
+        for candidate, (values, _, parent, _) in tasks.values():
+            if central_final:
+                raise ValueError(f'{candidate} cannot extend final template {path}')
+            if parent in tasks and tasks[parent][1][3]:
+                raise ValueError(f'{candidate} cannot extend final template {tasks[parent][0]}')
+            protected = final_fields.intersection(values)
             if protected:
                 raise ValueError(f'{candidate} cannot override final parameter(s) '
                                  f'{", ".join(sorted(protected))} declared in {path}')
@@ -150,7 +163,7 @@ def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=Non
         if task_path in visited:
             raise ValueError(f'Task config inheritance cycle at {task_path}')
         visited.add(task_path)
-        values, task_finals, parent = _load_task_overrides(task_path, is_ucd, source_files)
+        values, task_finals, parent, _ = _load_task_overrides(task_path, is_ucd, source_files)
         chain.append((task_path, values, task_finals))
         task_path = task_dir / parent if parent else None
     for task_path, values, task_finals in reversed(chain):

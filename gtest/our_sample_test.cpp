@@ -123,8 +123,39 @@ TEST(MortyConfigTests, ExplicitTaskInheritanceProtectsFinalFields) {
     EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "EXTENDS");
     vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":4,"#TEMPLATE":{}})", parent);
     EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "EXTENDS");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{}})", parent);
     vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"../task_4.tpl.json"}})", path);
     EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "UCD_TASK");
+    fs::remove_all(folder);
+}
+
+TEST(MortyConfigTests, FinalTemplatesRejectUnselectedChildren) {
+    const auto folder = fs::temp_directory_path() / ("vfm-final-template-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const auto first = folder / "master_templates/task_0.tpl.json";
+    const auto second = folder / "master_templates/task_1.tpl.json";
+    const auto child = folder / "master_templates/custom.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"task_0.tpl.json"}})", path);
+    vfm::StaticHelper::writeTextToFile(R"({"!#TEMPLATE":{"UCD_EXP_NUM":0}})", first);
+    vfm::StaticHelper::writeTextToFile(R"({"!#TEMPLATE":{"UCD_EXP_NUM":1}})", second);
+    vfm::mc::McWorkflow workflow;
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["UCD_EXP_NUM"], 0);
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"task_1.tpl.json","#TEMPLATE":{}})", child);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE),
+                "custom.tpl.json.*final template.*task_1.tpl.json");
+    fs::remove(child);
+    vfm::StaticHelper::writeTextToFile(R"({"!#TEMPLATE":{"UCD":true,"UCD_TASK":"task_0.tpl.json"}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE),
+                "task_0.tpl.json.*final template.*envmodel_config");
+    vfm::StaticHelper::writeTextToFile(R"({"!#TEMPLATE":{"UCD":true,"UCD_TASK":"","UCD_EXP_NUM":0}})", path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["UCD_EXP_NUM"], 0);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true},"!#TEMPLATE":{"UCD":true}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "Duplicate #TEMPLATE");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"task_0.tpl.json"}})", path);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{},"!#TEMPLATE":{}})", first);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "Duplicate #TEMPLATE");
     fs::remove_all(folder);
 }
 
@@ -228,8 +259,10 @@ TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
         const auto selector = central["#TEMPLATE"].contains("!UCD_TASK") ? "!UCD_TASK" : "UCD_TASK";
         config["#TEMPLATE"][selector] = "task_" + std::to_string(task) + ".tpl.json";
         if (task == 1 || task == 3) {
-            config["#TEMPLATE"]["DISTANCESCALING"] = "#{2500}#";
-            config["#TEMPLATE"]["TIMESCALING"] = "#{1300}#";
+            const auto distance = central["#TEMPLATE"].contains("!DISTANCESCALING") ? "!DISTANCESCALING" : "DISTANCESCALING";
+            const auto time = central["#TEMPLATE"].contains("!TIMESCALING") ? "!TIMESCALING" : "TIMESCALING";
+            config["#TEMPLATE"][distance] = "#{2500}#";
+            config["#TEMPLATE"][time] = "#{1300}#";
         }
         vfm::StaticHelper::writeTextToFile(config.dump(), folder / "envmodel_config.tpl.json");
         vfm::mc::McWorkflow workflow;

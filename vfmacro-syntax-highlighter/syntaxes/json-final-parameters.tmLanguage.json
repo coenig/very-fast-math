@@ -1,10 +1,45 @@
 {
   "scopeName": "json.final-parameter.injection",
-  "injectionSelector": "L:source.json support.type.property-name.json, L:source.json.comments support.type.property-name.json",
+  "injectionSelector": "L:source.json, L:source.json.comments",
   "patterns": [
     {
       "name": "storage.modifier.final-parameter.json",
-      "match": "(?<=\")![^\"\\\\]*(?:\\\\.[^\"\\\\]*)*"
+      "begin": "(?<!\\\\)\"!#TEMPLATE\"\\s*:",
+      "end": "(?<=\\})(?:\\s*,)?",
+      "patterns": [
+        { "include": "#final-template-content" }
+      ]
+    },
+    {
+      "name": "storage.modifier.final-parameter.json",
+      "match": "(?<=\")![^\"\\\\]*(?:\\\\.[^\"\\\\]*)*(?=\"\\s*:)"
     }
-  ]
+  ],
+  "repository": {
+    "final-template-content": {
+      "patterns": [
+        {
+          "name": "storage.modifier.final-parameter.json",
+          "match": "\"(?:\\\\.|[^\"\\\\])*\""
+        },
+        {
+          "name": "storage.modifier.final-parameter.json",
+          "begin": "\\{",
+          "end": "\\}",
+          "patterns": [
+            { "include": "#final-template-content" }
+          ]
+        },
+        {
+          "name": "storage.modifier.final-parameter.json",
+          "match": "//.*$"
+        },
+        {
+          "name": "storage.modifier.final-parameter.json",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    }
+  }
 }

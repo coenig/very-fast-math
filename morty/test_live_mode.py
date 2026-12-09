@@ -83,7 +83,7 @@ class LiveModeTests(unittest.TestCase):
     def test_corrected_task_success_boundaries(self):
         source = Path(__file__).parent
         conditions = {task: json.loads((source / 'master_templates' / f'task_{task}.tpl.json').read_text())
-                      ['#TEMPLATE']['UCD_SUCCESS_CONDITION'] for task in (1, 4, 9)}
+                      ['!#TEMPLATE']['UCD_SUCCESS_CONDITION'] for task in (1, 4, 9)}
         cases = [(1, [1, 2, 3], [50, 50.5, 49.5], True),
                  (1, [1, 2, 3], [50, 51, 50], False),
                  (4, [-1, -2, -3], [0, 0, 0], True),
@@ -406,7 +406,14 @@ class LiveModeTests(unittest.TestCase):
             path = root / 'envmodel_config.tpl.json'
             shutil.copytree(source / 'master_templates', root / 'master_templates')
             central = json.loads((source / 'envmodel_config.tpl.json').read_text())
+            shared = json.loads((root / 'master_templates/task_0-4.tpl.json').read_text())
+            self.assertIn('#TEMPLATE', shared)
+            self.assertNotIn('!#TEMPLATE', shared)
             for task in range(12):
+                leaf = json.loads((root / f'master_templates/task_{task}.tpl.json').read_text())
+                self.assertIn('!#TEMPLATE', leaf)
+                self.assertNotIn('#TEMPLATE', leaf)
+                self.assertFalse(any(key.startswith('!') for key in leaf['!#TEMPLATE']))
                 central['#TEMPLATE']['!UCD_TASK'] = f'task_{task}.tpl.json'
                 path.write_text(json.dumps(central))
                 template = helper.load_morty_config(path)['#TEMPLATE']
@@ -476,6 +483,38 @@ class LiveModeTests(unittest.TestCase):
                 path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, 'UCD_TASK': selector}}))
                 with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, 'UCD_TASK'):
                     helper.load_morty_config(path)
+
+    def test_final_task_template_rejects_unselected_children(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, 'UCD_TASK': 'task_0.tpl.json'}}))
+            (tasks / 'task_0.tpl.json').write_text(json.dumps({'!#TEMPLATE': {'UCD_EXP_NUM': 0}}))
+            (tasks / 'task_1.tpl.json').write_text(json.dumps({'!#TEMPLATE': {'UCD_EXP_NUM': 1}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_EXP_NUM'], 0)
+            (tasks / 'task_2.tpl.json').write_text(json.dumps({
+                'EXTENDS': 'task_1.tpl.json', '#TEMPLATE': {'UCD_EXP_NUM': 2}}))
+            with self.assertRaisesRegex(ValueError, r'task_2\.tpl\.json.*final.*task_1\.tpl\.json'):
+                helper.load_morty_config(path)
+            (tasks / 'task_2.tpl.json').unlink()
+            custom = tasks / 'custom.tpl.json'
+            custom.write_text(json.dumps({'EXTENDS': 'task_1.tpl.json', '#TEMPLATE': {}}))
+            with self.assertRaisesRegex(ValueError, r'custom\.tpl\.json.*final.*task_1\.tpl\.json'):
+                helper.load_morty_config(path)
+            custom.unlink()
+            path.write_text(json.dumps({'!#TEMPLATE': {'UCD': True, 'UCD_TASK': 'task_0.tpl.json'}}))
+            with self.assertRaisesRegex(ValueError, r'task_0\.tpl\.json.*final.*envmodel_config'):
+                helper.load_morty_config(path)
+            path.write_text(json.dumps({'!#TEMPLATE': {'UCD': True, 'UCD_TASK': '', 'UCD_EXP_NUM': 0}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_EXP_NUM'], 0)
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD': True}, '!#TEMPLATE': {'UCD': True}}))
+            with self.assertRaisesRegex(ValueError, 'duplicate #TEMPLATE'):
+                helper.load_morty_config(path)
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, 'UCD_TASK': 'task_0.tpl.json'}}))
+            (tasks / 'task_0.tpl.json').write_text(json.dumps({'#TEMPLATE': {}, '!#TEMPLATE': {}}))
+            with self.assertRaisesRegex(ValueError, 'duplicate #TEMPLATE'):
+                helper.load_morty_config(path)
 
     def test_task_config_overlays_are_optional_and_do_not_modify_sources(self):
         with TemporaryDirectory() as folder:
@@ -661,7 +700,7 @@ class LiveModeTests(unittest.TestCase):
         import ctypes
 
         task_addons = {task: json.loads(Path(f'morty/master_templates/task_{task}.tpl.json').read_text())
-                       ['#TEMPLATE']['UCD_ADDONS'] for task in range(7, 12)}
+                       ['!#TEMPLATE']['UCD_ADDONS'] for task in range(7, 12)}
         library = ctypes.CDLL(str(Path('lib/libvfm.so').resolve()))
         library.expandScript.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
         library.expandScript.restype = ctypes.c_char_p
@@ -1030,9 +1069,9 @@ class LiveModeTests(unittest.TestCase):
 
     def test_task_11_exposes_junction_position_settings(self):
         task = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())
-        self.assertIn('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', task['#TEMPLATE'])
-        self.assertIn('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', task['#TEMPLATE'])
-        settings = helper.load_run_settings(task['#TEMPLATE'])
+        self.assertIn('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', task['!#TEMPLATE'])
+        self.assertIn('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', task['!#TEMPLATE'])
+        settings = helper.load_run_settings(task['!#TEMPLATE'])
         self.assertEqual(settings['junction_recycle_junction_margin'], -12.0)
         self.assertEqual(settings['junction_recycle_preferred_offset'], -5.0)
 

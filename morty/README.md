@@ -190,8 +190,8 @@ The central config owns shared macros, formulas, paths, run/solver settings, and
 generic road and visualization defaults. Task files contain only task-specific
 differences: layout, lane/vehicle counts, model tuning, ranges/priorities, and
 framing. Overrides replace whole field values, not individual array elements or
-parts of formula strings. Each task file contains a partial `#TEMPLATE` object
-and cannot change `UCD_TASK`; matching values need not be repeated.
+parts of formula strings. Each task file contains a partial `#TEMPLATE` or
+`!#TEMPLATE` object and cannot change `UCD_TASK`; matching values need not be repeated.
 Task fields take precedence, so edit the task file when changing an overridden
 value. Files in this folder are no longer standalone configurations.
 
@@ -221,7 +221,7 @@ When the central `#TEMPLATE` has `"UCD": true`, prefix a parameter name with
 ```
 
 Python and the native workflow remove the leading marker before using the
-configuration. Except in central-only mode, no exact or range task template in `master_templates/` may
+configuration. Except in central-only mode, no `.tpl.json` task template in `master_templates/` may
 redeclare that parameter, whether it is selected or not, even with the same value
 or a `!` prefix; an error names the parameter and source files and stops the run.
 Unmarked central parameters remain overridable.
@@ -237,6 +237,28 @@ Defining both `PARAMETER` and `!PARAMETER`, empty names, or repeated `!!` marker
 is an error. Only parameter names are normalized: `!` in string values or formulas
 is untouched. Source JSON files retain their markers; effective, generated and
 archived configurations use ordinary names. Non-UCD configs are not normalized.
+
+#### Final UCD Templates
+
+In a UCD config, write `"!#TEMPLATE"` instead of `"#TEMPLATE"` to prohibit
+other files from extending that template. The template can still extend a
+non-final parent and can be selected and edited directly. For example:
+
+```json
+{
+  "EXTENDS": "task_0-4.tpl.json",
+  "!#TEMPLATE": { "UCD_EXP_NUM": 4 }
+}
+```
+
+Python and native loading check all `.tpl.json` files in `master_templates/`,
+including unselected and custom-named files, for extensions of a final task.
+A final central template cannot have task files extending it. As with individual
+final-field checks, `UCD_TASK: ""` skips all task-file checks for a standalone
+central template. Defining both `#TEMPLATE` and `!#TEMPLATE` in one file is an
+error. The marker is removed from effective configurations and retained in source
+archives. The individual task files 0-11 are final; their shared `task_0-4`
+parent remains extendable. To extend an individual task, first remove its marker.
 
 Task-specific framing is configured in the central/task `#TEMPLATE` fields,
 not on the command line.

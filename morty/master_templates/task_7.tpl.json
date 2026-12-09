@@ -1,7 +1,7 @@
 {
-   "#TEMPLATE": {
-      "!UCD_EXP_NUM": 7,
-      "!UCD_SUCCESS_CONDITION": "veh_0.x >= veh_x[NONEGOS - 1] && veh_1.x <= veh_2.x",
+   "!#TEMPLATE": {
+      "UCD_EXP_NUM": 7,
+      "UCD_SUCCESS_CONDITION": "veh_0.x >= veh_x[NONEGOS - 1] && veh_1.x <= veh_2.x",
       "UCD_ADDONS": "TRANS (((env.veh___619___.abs_pos - env.veh___609___.abs_pos) < 0) != ((next(env.veh___619___.abs_pos) - next(env.veh___609___.abs_pos)) < 0)) -> ((env.veh___609___.on_normalized_lane = next(env.veh___609___.on_normalized_lane)) & (env.veh___619___.on_normalized_lane = next(env.veh___619___.on_normalized_lane)));\n@{INVAR env.veh___6[i]9___.v = 0;\n}@*.for[[i], 2, @{NONEGOS - 1}@.eval[0]]",
       "UCD_COMPACT_ENCODING": true,
       "FIXED_SECTION_IDs": "@(0)@",
@@ -10,7 +10,7 @@
       "FIXED_SECTION_ANGLEs": "@(0)@",
       "FIXED_SECTION_LENGTHs": "@(10000)@",
       "NONEGOS": 10,
-      "!SPEC": "#{ !(env.veh___609___.abs_pos >= env.veh___6@{NONEGOS - 1}@.eval[0]9___.abs_pos & env.veh___619___.abs_pos <= env.veh___629___.abs_pos) }#",
+      "SPEC": "#{ !(env.veh___609___.abs_pos >= env.veh___6@{NONEGOS - 1}@.eval[0]9___.abs_pos & env.veh___619___.abs_pos <= env.veh___629___.abs_pos) }#",
       "LATERAL_LC_GRANULARITY": 10,
       "MAX_JUMP_OVER_TECHNICAL_LANES": 7,
       "FORWARD_DRIVING_CAR_IDS": "@(0)@",

@@ -1,6 +1,6 @@
 {
-   "#TEMPLATE": { 
-      "!UCD_EXP_NUM": 5, 
+   "!#TEMPLATE": {
+      "UCD_EXP_NUM": 5,
       "SPEC": "#{ TRUE }#", 
       "UCD_SUCCESS_CONDITION": "true" 
    }
