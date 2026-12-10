@@ -130,6 +130,14 @@ def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=Non
             if protected:
                 raise ValueError(f'{candidate} cannot override final parameter(s) '
                                  f'{", ".join(sorted(protected))} declared in {path}')
+            visited = {candidate.name}
+            while parent in tasks and parent not in visited:
+                visited.add(parent)
+                ancestor, (_, ancestor_finals, parent, _) = tasks[parent]
+                protected = ancestor_finals.intersection(values)
+                if protected:
+                    raise ValueError(f'{candidate} cannot override final parameter(s) '
+                                     f'{", ".join(sorted(protected))} declared in {ancestor}')
     explicit = 'UCD_TASK' in template
     if explicit:
         task_name = template['UCD_TASK']

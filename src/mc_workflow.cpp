@@ -595,6 +595,7 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
       std::sort(task_paths.begin(), task_paths.end());
       std::map<std::string, bool> final_templates;
       std::vector<std::pair<std::filesystem::path, std::string>> parents;
+      std::map<std::string, std::tuple<nlohmann::json, std::set<std::string>, std::string>> task_layers;
       for (const auto& task_path : task_paths) {
          std::set<std::string> task_finals;
          std::string parent;
@@ -607,6 +608,7 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
          }
          final_templates[task_path.filename().string()] = final_template;
          parents.emplace_back(task_path, parent);
+         task_layers.emplace(task_path.filename().string(), std::make_tuple(values, task_finals, parent));
          for (const auto& name : final_fields) {
             if (values.contains(name)) {
                addFatalError("Task config '" + task_path.string() + "' cannot override final parameter '"
@@ -619,6 +621,20 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
          if (!parent.empty() && final_templates.count(parent) && final_templates.at(parent)) {
             addFatalError("Task config '" + child.string() + "' cannot extend final template '" + (task_dir / parent).string() + "'.");
             return {};
+         }
+         const auto& values = std::get<0>(task_layers.at(child.filename().string()));
+         std::set<std::string> visited{ child.filename().string() };
+         auto ancestor = parent;
+         while (task_layers.count(ancestor) && visited.insert(ancestor).second) {
+            const auto& [ancestor_values, ancestor_finals, ancestor_parent] = task_layers.at(ancestor);
+            for (const auto& name : ancestor_finals) {
+               if (values.contains(name)) {
+                  addFatalError("Task config '" + child.string() + "' cannot override final parameter '" + name
+                     + "' declared in '" + (task_dir / ancestor).string() + "'.");
+                  return {};
+               }
+            }
+            ancestor = ancestor_parent;
          }
       }
    }

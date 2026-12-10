@@ -37,7 +37,7 @@ whether it is selected or not, even with the same value or a ! prefix.
 Python and native loading stop with an error on such overrides, then otherwise
 strip markers from effective parameter names before using the config. This also
 runs without a matching task file. Final declarations in task files protect
-their values from descendants in the selected inheritance chain. Duplicate normalized
+their values from all direct or indirect descendants, selected or not. Duplicate normalized
 names, empty names and repeated !! prefixes are errors. Values are untouched,
 source files retain markers, and non-UCD configs are not normalized.
 All central fields untouched by current task templates are marked final. Their

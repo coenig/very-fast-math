@@ -490,6 +490,26 @@ class LiveModeTests(unittest.TestCase):
                 with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, 'UCD_TASK'):
                     helper.load_morty_config(path)
 
+    def test_final_task_fields_reject_unselected_descendants(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            central = {'#TEMPLATE': {'UCD': True, 'UCD_TASK': 'task_7.tpl.json'}}
+            path.write_text(json.dumps(central))
+            (tasks / 'task_7.tpl.json').write_text(json.dumps({'#TEMPLATE': {}}))
+            (tasks / 'base.tpl.json').write_text(json.dumps({'#TEMPLATE': {'!LOCKED': 30}}))
+            (tasks / 'middle.tpl.json').write_text(json.dumps({'EXTENDS': 'base.tpl.json', '#TEMPLATE': {}}))
+            leaf = tasks / 'leaf.tpl.json'
+            for key in ('LOCKED', '!LOCKED'):
+                leaf.write_text(json.dumps({'EXTENDS': 'middle.tpl.json', '#TEMPLATE': {key: 30}}))
+                with self.subTest(key=key), self.assertRaisesRegex(
+                        ValueError, r'leaf\.tpl\.json.*final parameter.*LOCKED.*base\.tpl\.json'):
+                    helper.load_morty_config(path)
+            central['#TEMPLATE']['UCD_TASK'] = ''
+            path.write_text(json.dumps(central))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_TASK'], '')
+
     def test_final_task_template_rejects_unselected_children(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'envmodel_config.tpl.json'

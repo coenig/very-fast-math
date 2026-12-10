@@ -129,6 +129,28 @@ TEST(MortyConfigTests, ExplicitTaskInheritanceProtectsFinalFields) {
     fs::remove_all(folder);
 }
 
+TEST(MortyConfigTests, FinalTaskFieldsRejectUnselectedDescendants) {
+    const auto folder = fs::temp_directory_path() / ("vfm-final-task-fields-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const auto leaf = folder / "master_templates/leaf.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"task_7.tpl.json"}})", path);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{}})", folder / "master_templates/task_7.tpl.json");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"!LOCKED":30}})", folder / "master_templates/base.tpl.json");
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"base.tpl.json","#TEMPLATE":{}})", folder / "master_templates/middle.tpl.json");
+    vfm::mc::McWorkflow workflow;
+    for (const auto& source : {R"({"EXTENDS":"middle.tpl.json","#TEMPLATE":{"LOCKED":30}})",
+                               R"({"EXTENDS":"middle.tpl.json","#TEMPLATE":{"!LOCKED":30}})"}) {
+        vfm::StaticHelper::writeTextToFile(source, leaf);
+        EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE),
+                    "leaf.tpl.json.*final parameter.*LOCKED.*base.tpl.json");
+    }
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":""}})", path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["UCD_TASK"], "");
+    fs::remove_all(folder);
+}
+
 TEST(MortyConfigTests, FinalTemplatesRejectUnselectedChildren) {
     const auto folder = fs::temp_directory_path() / ("vfm-final-template-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));

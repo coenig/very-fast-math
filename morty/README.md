@@ -232,7 +232,8 @@ change their values directly in the central file; `!` only prohibits task overri
 Normalization and the task-file check run even without a matching task template or
 task selector, except that an explicitly empty `UCD_TASK` skips the task-file check.
 `"!UCD": true` also enables this UCD-only preprocessing. Markers in task parameter
-names are stripped too; a final task parameter cannot be changed by descendants.
+names are stripped too; a final task parameter cannot be redeclared by any direct
+or indirect descendant, even in an unselected task file or with the same value.
 Defining both `PARAMETER` and `!PARAMETER`, empty names, or repeated `!!` markers
 is an error. Only parameter names are normalized: `!` in string values or formulas
 is untouched. Source JSON files retain their markers; effective, generated and
