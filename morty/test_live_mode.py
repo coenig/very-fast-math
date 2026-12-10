@@ -397,6 +397,7 @@ class LiveModeTests(unittest.TestCase):
             helper.load_morty_config(path, source_files=sources)
             self.assertEqual(set(sources), {Path(path.name)})
 
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
     def test_real_task_leaves_and_standalone_evaluation_template(self):
         from .evaluate_mc_selection import prepare_trial
 
@@ -506,6 +507,42 @@ class LiveModeTests(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaisesRegex(
                         ValueError, r'leaf\.tpl\.json.*final parameter.*LOCKED.*base\.tpl\.json'):
                     helper.load_morty_config(path)
+            central['#TEMPLATE']['UCD_TASK'] = ''
+            path.write_text(json.dumps(central))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_TASK'], '')
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_final_formula_variables_reject_semantic_changes(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            central = {'#TEMPLATE': {
+                'UCD': True, 'UCD_TASK': 'task_7.tpl.json', '!#001': '@f(nan) { 0/0 }',
+                '!#004': '@f(range, x, a, b) { x = array(b - a + 2); @i = get(x); '
+                         'while(i - get(x) < b - a + 1) { i = a + i - get(x); @i = i + 1 }; i = nan() }',
+                '!#017': 'range(@maxaccel, 3, 3);', '#023': 'range(@vehlen, 6, 9);'}}
+            path.write_text(json.dumps(central))
+            (tasks / 'task_7.tpl.json').write_text(json.dumps({'#TEMPLATE': {}}))
+            (tasks / 'base.tpl.json').write_text(json.dumps({'#TEMPLATE': {
+                '#023': 'range(@vehlen, 7, 7);', '!#030': 'range(@locked, 1, 1);'}}))
+            leaf = tasks / 'leaf.tpl.json'
+            for formulas, error in (({'#117': 'range(@maxaccel, 3, 4);'},
+                                     r'leaf\.tpl\.json changes final formula variable\(s\) maxaccel: \[3\] -> \[3, 4\] '
+                                     r'\(declared in .*envmodel_config\.tpl\.json\)'),
+                                    ({'#117': 'range(@locked, 1, 2);'}, r'locked: \[1\] -> \[1, 2\].*base\.tpl\.json'),
+                                    ({'#117': '@f(range, x, a, b) { 0 }'},
+                                     r'cannot redefine final function\(s\) range declared in .*envmodel_config'),
+                                    ({'#010': 'range(@maxaccel, 3, 4);'}, None),
+                                    ({'#117': 'range(@maxaccel, 3, 3); range(@vehlen, 8, 8);'}, None)):
+                leaf.write_text(json.dumps({'EXTENDS': 'base.tpl.json', '#TEMPLATE': formulas}))
+                with self.subTest(formulas=formulas):
+                    if error is None:
+                        self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_TASK'], 'task_7.tpl.json')
+                    else:
+                        with self.assertRaisesRegex(ValueError, error):
+                            helper.load_morty_config(path)
+            leaf.write_text(json.dumps({'EXTENDS': 'base.tpl.json', '#TEMPLATE': {'#117': 'range(@maxaccel, 3, 4);'}}))
             central['#TEMPLATE']['UCD_TASK'] = ''
             path.write_text(json.dumps(central))
             self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_TASK'], '')

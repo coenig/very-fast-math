@@ -40,6 +40,9 @@ runs without a matching task file. Final declarations in task files protect
 their values from all direct or indirect descendants, selected or not. Duplicate normalized
 names, empty names and repeated !! prefixes are errors. Values are untouched,
 source files retain markers, and non-UCD configs are not normalized.
+Python also evaluates # formulas via the VFM script interface: variables passed
+as @name in final non-function formulas must keep their values (or pointed-to
+arrays) in all descendants, and final function names cannot be redefined.
 All central fields untouched by current task templates are marked final. Their
 values can still be edited directly in the central config; ! only blocks task overrides.
 

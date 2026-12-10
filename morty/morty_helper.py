@@ -96,6 +96,125 @@ def _load_task_overrides(task_path, is_ucd, source_files=None):
     return values, final_fields, parent, final_template
 
 
+_FUNCTION_DEFINITION = re.compile(r'\s*@f\(\s*([A-Za-z_]\w*)')
+_FUNCTION_CALL = re.compile(r'\b([A-Za-z_]\w*)\s*\(')
+_FORMULA_VARIABLE = re.compile(r'@([A-Za-z_]\w*)\b(?!\s*\()')
+
+
+def _formula_text(value):
+    return json.dumps(value, ensure_ascii=False).replace('"', '')
+
+
+def _formula_script(formulas):
+    """Evaluate '#' formulas in template-preprocessing order, then dump the VFM heap."""
+    keys = sorted(formulas)
+    texts = {key: _formula_text(formulas[key]) for key in keys}
+    defined = {key: match[1] for key in keys if (match := _FUNCTION_DEFINITION.match(texts[key]))}
+    # The script parser rejects some unused LTL helpers, so only evaluate definitions reachable from calls.
+    needed, pending = set(), [texts[key] for key in keys if key not in defined]
+    while pending:
+        for function in set(_FUNCTION_CALL.findall(pending.pop())) - needed:
+            if function in defined.values():
+                needed.add(function)
+                pending += [texts[key] for key in keys if defined.get(key) == function]
+    return ''.join(f'@{{{texts[key]}}}@.eval\n' for key in keys
+                   if key not in defined or defined[key] in needed) + '@{0}@.vfmheap'
+
+
+@lru_cache(maxsize=64)
+def _formula_heap(script):
+    """Run a checked VFM script and parse its heap dump as {address: (value, label)}."""
+    size = 1 << 16
+    with morty_script_context() as library:
+        checked = library.expandScriptChecked
+        checked.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        checked.restype = ctypes.c_int
+        while True:
+            result = ctypes.create_string_buffer(size)
+            failed = checked(script.encode('utf-8'), result, size)
+            if not failed or len(result.value) < size - 1:
+                break
+            size *= 4
+    output = result.value.decode('utf-8', errors='replace')
+    if failed:
+        raise ValueError(output)
+    heap = {}
+    dump = output.split('address\tvalue\t\tlabel', 1)[-1].split('--- end of used part of heap ---', 1)[0]
+    for line in dump.splitlines():
+        if line.strip():
+            address, value, label = line.split('\t')[:3]
+            heap[int(address.rstrip('*'))] = value, label.removesuffix(' (const)')
+    return heap
+
+
+def _heap_values(heap, names):
+    """Map names to their heap value, the NaN-terminated array it points to, or None if undeclared."""
+    addresses = {label: address for address, (_, label) in heap.items() if label}
+    values = {}
+    for name in names:
+        value = heap[addresses[name]][0] if name in addresses else None
+        pointer = math.nan if value is None else float(value)
+        if pointer.is_integer() and int(pointer) in heap and not heap[int(pointer)][1]:
+            value, address = [], int(pointer)
+            while address in heap and not heap[address][1] and 'nan' not in heap[address][0]:
+                value.append(heap[address][0])
+                address += 1
+        values[name] = value
+    return values
+
+
+def _heap_text(value):
+    if value is None:
+        return 'undeclared'
+    if isinstance(value, list):
+        return '[' + ', '.join(map(_heap_text, value)) + ']'
+    return value.rstrip('0').rstrip('.') if '.' in value else value
+
+
+def _check_final_formula_state(path, template, final_fields, tasks):
+    """Reject task files that change @-variables or redefine functions of final ancestor formulas."""
+    for name, (task_path, (values, _, parent, _)) in tasks.items():
+        own = [_formula_text(value) for key, value in values.items() if key.startswith('#')]
+        if not own:
+            continue
+        chain = [name]
+        while parent in tasks and parent not in chain:
+            chain.insert(0, parent)
+            parent = tasks[parent][1][2]
+        if parent:
+            continue  # Missing parents and cycles are reported once the task is selected.
+        layers = [(path, template, final_fields)] + [(tasks[item][0], *tasks[item][1][:2]) for item in chain]
+        variables, functions = {}, {}
+        for source, layer, finals in layers[:-1]:
+            for key in sorted(key for key in finals if key.startswith('#')):
+                text = _formula_text(layer[key])
+                definition = _FUNCTION_DEFINITION.match(text)
+                if definition:
+                    functions.setdefault(definition[1], source)
+                else:
+                    for variable in _FORMULA_VARIABLE.findall(text):
+                        variables.setdefault(variable, source)
+        redefined = sorted({match[1] for text in own
+                            if (match := _FUNCTION_DEFINITION.match(text)) and match[1] in functions})
+        if redefined:
+            raise ValueError(f'{task_path} cannot redefine final function(s) '
+                             + ', '.join(f'{function} declared in {functions[function]}' for function in redefined))
+        if not variables:
+            continue
+        states = []
+        for count in (len(layers) - 1, len(layers)):
+            formulas = {key: value for _, layer, _ in layers[:count] for key, value in layer.items() if key.startswith('#')}
+            try:
+                states.append(_heap_values(_formula_heap(_formula_script(formulas)), variables))
+            except ValueError as error:
+                raise ValueError(f'Cannot evaluate VFM formulas up to {layers[count - 1][0]}: {error}') from None
+        changes = [f'{variable}: {_heap_text(states[0][variable])} -> {_heap_text(states[1][variable])} '
+                   f'(declared in {variables[variable]})'
+                   for variable in sorted(variables) if states[0][variable] != states[1][variable]]
+        if changes:
+            raise ValueError(f'{task_path} changes final formula variable(s) ' + '; '.join(changes))
+
+
 def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=None):
     """Load the effective config and optionally capture its selected source files as bytes."""
     path = Path(path)
@@ -138,6 +257,7 @@ def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=Non
                 if protected:
                     raise ValueError(f'{candidate} cannot override final parameter(s) '
                                      f'{", ".join(sorted(protected))} declared in {ancestor}')
+        _check_final_formula_state(path, template, final_fields, tasks)
     explicit = 'UCD_TASK' in template
     if explicit:
         task_name = template['UCD_TASK']

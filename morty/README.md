@@ -239,6 +239,16 @@ is an error. Only parameter names are normalized: `!` in string values or formul
 is untouched. Source JSON files retain their markers; effective, generated and
 archived configurations use ordinary names. Non-UCD configs are not normalized.
 
+Final `#` formulas are also checked by value. For each task file with its own `#`
+formulas, Python evaluates the inherited formulas with and without the task's
+formulas via the native VFM script interface (`lib/libvfm.so`), in template
+preprocessing order. Every variable passed as `@name` in a final non-function
+formula of an ancestor must keep its scalar value or the NaN-terminated array it
+points to; for example, a task adding `"#117": "range(@maxaccel, 3, 4);"` is rejected
+if `range(@maxaccel, 3, 3);` is final. Temporary rewrites that restore the value
+are allowed. Functions defined by final formulas are protected by name only.
+Scratch variables set in function bodies, such as `i`, are not checked.
+
 #### Final UCD Templates
 
 In a UCD config, write `"!#TEMPLATE"` instead of `"#TEMPLATE"` to prohibit
