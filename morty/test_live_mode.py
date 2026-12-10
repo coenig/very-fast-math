@@ -420,6 +420,12 @@ class LiveModeTests(unittest.TestCase):
                 self.assertEqual(template['UCD_EXP_NUM'], task)
                 if task <= 4:
                     self.assertEqual(template['LATERAL_LC_GRANULARITY'], 10)
+                if task in (7, 10, 11):
+                    settings = helper.load_visualization_settings(template)
+                    self.assertEqual((settings['zoom_to_roads'], settings['screen_width'], settings['screen_height']),
+                                     {7: (-1, 1500, 200), 10: (-1, 900, 900), 11: (4, 900, 900)}[task])
+                    self.assertEqual(settings, helper.load_visualization_settings(
+                        {key: value for key, value in template.items() if key != 'UCD_EXP_NUM'}))
             central['#TEMPLATE']['!UCD_TASK'] = 'task_4.tpl.json'
             path.write_text(json.dumps(central))
             config = helper.load_morty_config(path)
@@ -1297,9 +1303,8 @@ class LiveModeTests(unittest.TestCase):
     def test_json_visualization_settings(self):
         for task in (1, 7, 11):
             settings = helper.load_visualization_settings({'UCD_EXP_NUM': task})
-            self.assertEqual((settings['screen_width'], settings['screen_height']),
-                             (700, 700) if task == 11 else (1500, 200))
-            self.assertEqual(settings['zoom_to_roads'], 4 if task == 11 else -1)
+            self.assertEqual((settings['screen_width'], settings['screen_height']), (1500, 200))
+            self.assertEqual(settings['zoom_to_roads'], -1)
         settings = helper.load_visualization_settings({
             'UCD_VISU_ZOOM_TO_ROADS': -2, 'UCD_VISU_SCREEN_WIDTH': 900,
             'UCD_VISU_SCREEN_HEIGHT': 300, 'UCD_VISU_CAMERA_PADDING_M': 5,

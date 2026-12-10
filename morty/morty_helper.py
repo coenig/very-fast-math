@@ -1022,11 +1022,10 @@ CAMERA_TRANSITION_ALPHA = 0.01
 
 
 def load_visualization_settings(template):
-    junction = template.get('UCD_EXP_NUM') == 11
     defaults = {
-        'zoom_to_roads': ('UCD_VISU_ZOOM_TO_ROADS', 4.0 if junction else -1.0),
-        'screen_width': ('UCD_VISU_SCREEN_WIDTH', 700 if junction else 1500),
-        'screen_height': ('UCD_VISU_SCREEN_HEIGHT', 700 if junction else 200),
+        'zoom_to_roads': ('UCD_VISU_ZOOM_TO_ROADS', -1.0),
+        'screen_width': ('UCD_VISU_SCREEN_WIDTH', 1500),
+        'screen_height': ('UCD_VISU_SCREEN_HEIGHT', 200),
         'camera_padding': ('UCD_VISU_CAMERA_PADDING_M', CAMERA_PADDING_M),
         'camera_hold_frames': ('UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES', CAMERA_TRANSITION_HOLD_FRAMES),
         'camera_alpha': ('UCD_VISU_CAMERA_TRANSITION_ALPHA', CAMERA_TRANSITION_ALPHA),

@@ -275,12 +275,12 @@ options have been removed; there is no CLI override.
 | `UCD_VISU_ZOOM_TO_ROADS` | `4.0` | `-1.0` |
 | `UCD_VISU_SCREEN_WIDTH` | `900` | `1500` |
 | `UCD_VISU_SCREEN_HEIGHT` | `900` | `200` |
-| `UCD_VISU_CAMERA_PADDING_M` | `30.0` | `30.0` |
+| `UCD_VISU_CAMERA_PADDING_M` | `30.0` | `2.0` |
 | `UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES` | `20` | `20` |
 | `UCD_VISU_CAMERA_TRANSITION_ALPHA` | `0.01` | `0.01` |
 
-Task 7 overrides camera padding to `2.0` meters. Task 11 inherits the shared
-padding and transition values; the table shows their effective values.
+Task 7 uses a camera padding of `2.0` meters. Task 11 overrides the shared
+padding and inherits the transition values; the table shows their effective values.
 
 Dimensions must be positive integers (pixels), padding must be finite and
 nonnegative (meters), hold frames must be a nonnegative integer, and alpha must be
