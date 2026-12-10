@@ -32,8 +32,6 @@
       "UCD_VISU_ZOOM_TO_ROADS": 4.0,
       "UCD_VISU_SCREEN_WIDTH": 900,
       "UCD_VISU_SCREEN_HEIGHT": 900,
-      "UCD_VISU_CAMERA_PADDING_M": 30.0,
-
-      "#117": "range(@maxaccel, 3, 4);"
+      "UCD_VISU_CAMERA_PADDING_M": 30.0
    }
 }
