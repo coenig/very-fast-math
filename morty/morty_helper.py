@@ -69,21 +69,150 @@ def normalize_ucd_parameters(parameters, source):
     return normalized, final_fields
 
 
+def _template_object(config, source, allow_final):
+    if not isinstance(config, dict):
+        raise ValueError(f'{source} must contain a #TEMPLATE object')
+    final = '!#TEMPLATE' in config
+    if final and '#TEMPLATE' in config:
+        raise ValueError(f'{source} contains duplicate #TEMPLATE objects')
+    key = '!#TEMPLATE' if final and allow_final else '#TEMPLATE'
+    if not isinstance(config.get(key), dict):
+        raise ValueError(f'{source} must contain a #TEMPLATE object')
+    return config[key], final and allow_final
+
+
 def _load_task_overrides(task_path, is_ucd, source_files=None):
     content = task_path.read_bytes()
     overrides = json.loads(content)
-    if not isinstance(overrides, dict) or not isinstance(overrides.get('#TEMPLATE'), dict):
-        raise ValueError(f'{task_path} must contain a #TEMPLATE object')
+    values, final_template = _template_object(overrides, task_path, is_ucd)
     parent = overrides.get('EXTENDS', '')
     if not isinstance(parent, str) or (parent and not re.fullmatch(r'[^/\\]+\.tpl\.json', parent)):
         raise ValueError(f'Invalid EXTENDS in {task_path}: expected a task filename or empty string')
-    values = overrides['#TEMPLATE']
     final_fields = set()
     if is_ucd:
         values, final_fields = normalize_ucd_parameters(values, task_path)
     if source_files is not None:
         source_files[Path('master_templates') / task_path.name] = content
-    return values, final_fields, parent
+    return values, final_fields, parent, final_template
+
+
+_FUNCTION_DEFINITION = re.compile(r'\s*@f\(\s*([A-Za-z_]\w*)')
+_FUNCTION_CALL = re.compile(r'\b([A-Za-z_]\w*)\s*\(')
+_FORMULA_VARIABLE = re.compile(r'@([A-Za-z_]\w*)\b(?!\s*\()')
+
+
+def _formula_text(value):
+    return json.dumps(value, ensure_ascii=False).replace('"', '')
+
+
+def _formula_script(formulas):
+    """Evaluate '#' formulas in template-preprocessing order, then dump the VFM heap."""
+    keys = sorted(formulas)
+    texts = {key: _formula_text(formulas[key]) for key in keys}
+    defined = {key: match[1] for key in keys if (match := _FUNCTION_DEFINITION.match(texts[key]))}
+    # The script parser rejects some unused LTL helpers, so only evaluate definitions reachable from calls.
+    needed, pending = set(), [texts[key] for key in keys if key not in defined]
+    while pending:
+        for function in set(_FUNCTION_CALL.findall(pending.pop())) - needed:
+            if function in defined.values():
+                needed.add(function)
+                pending += [texts[key] for key in keys if defined.get(key) == function]
+    return ''.join(f'@{{{texts[key]}}}@.eval\n' for key in keys
+                   if key not in defined or defined[key] in needed) + '@{0}@.vfmheap'
+
+
+@lru_cache(maxsize=64)
+def _formula_heap(script):
+    """Run a checked VFM script and parse its heap dump as {address: (value, label)}."""
+    size = 1 << 16
+    with morty_script_context() as library:
+        checked = library.expandScriptChecked
+        checked.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        checked.restype = ctypes.c_int
+        while True:
+            result = ctypes.create_string_buffer(size)
+            failed = checked(script.encode('utf-8'), result, size)
+            if not failed or len(result.value) < size - 1:
+                break
+            size *= 4
+    output = result.value.decode('utf-8', errors='replace')
+    if failed:
+        raise ValueError(output)
+    heap = {}
+    dump = output.split('address\tvalue\t\tlabel', 1)[-1].split('--- end of used part of heap ---', 1)[0]
+    for line in dump.splitlines():
+        if line.strip():
+            address, value, label = line.split('\t')[:3]
+            heap[int(address.rstrip('*'))] = value, label.removesuffix(' (const)')
+    return heap
+
+
+def _heap_values(heap, names):
+    """Map names to their heap value, the NaN-terminated array it points to, or None if undeclared."""
+    addresses = {label: address for address, (_, label) in heap.items() if label}
+    values = {}
+    for name in names:
+        value = heap[addresses[name]][0] if name in addresses else None
+        pointer = math.nan if value is None else float(value)
+        if pointer.is_integer() and int(pointer) in heap and not heap[int(pointer)][1]:
+            value, address = [], int(pointer)
+            while address in heap and not heap[address][1] and 'nan' not in heap[address][0]:
+                value.append(heap[address][0])
+                address += 1
+        values[name] = value
+    return values
+
+
+def _heap_text(value):
+    if value is None:
+        return 'undeclared'
+    if isinstance(value, list):
+        return '[' + ', '.join(map(_heap_text, value)) + ']'
+    return value.rstrip('0').rstrip('.') if '.' in value else value
+
+
+def _check_final_formula_state(path, template, final_fields, tasks):
+    """Reject task files that change @-variables or redefine functions of final ancestor formulas."""
+    for name, (task_path, (values, _, parent, _)) in tasks.items():
+        own = [_formula_text(value) for key, value in values.items() if key.startswith('#')]
+        if not own:
+            continue
+        chain = [name]
+        while parent in tasks and parent not in chain:
+            chain.insert(0, parent)
+            parent = tasks[parent][1][2]
+        if parent:
+            continue  # Missing parents and cycles are reported once the task is selected.
+        layers = [(path, template, final_fields)] + [(tasks[item][0], *tasks[item][1][:2]) for item in chain]
+        variables, functions = {}, {}
+        for source, layer, finals in layers[:-1]:
+            for key in sorted(key for key in finals if key.startswith('#')):
+                text = _formula_text(layer[key])
+                definition = _FUNCTION_DEFINITION.match(text)
+                if definition:
+                    functions.setdefault(definition[1], source)
+                else:
+                    for variable in _FORMULA_VARIABLE.findall(text):
+                        variables.setdefault(variable, source)
+        redefined = sorted({match[1] for text in own
+                            if (match := _FUNCTION_DEFINITION.match(text)) and match[1] in functions})
+        if redefined:
+            raise ValueError(f'{task_path} cannot redefine final function(s) '
+                             + ', '.join(f'{function} declared in {functions[function]}' for function in redefined))
+        if not variables:
+            continue
+        states = []
+        for count in (len(layers) - 1, len(layers)):
+            formulas = {key: value for _, layer, _ in layers[:count] for key, value in layer.items() if key.startswith('#')}
+            try:
+                states.append(_heap_values(_formula_heap(_formula_script(formulas)), variables))
+            except ValueError as error:
+                raise ValueError(f'Cannot evaluate VFM formulas up to {layers[count - 1][0]}: {error}') from None
+        changes = [f'{variable}: {_heap_text(states[0][variable])} -> {_heap_text(states[1][variable])} '
+                   f'(declared in {variables[variable]})'
+                   for variable in sorted(variables) if states[0][variable] != states[1][variable]]
+        if changes:
+            raise ValueError(f'{task_path} changes final formula variable(s) ' + '; '.join(changes))
 
 
 def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=None):
@@ -94,13 +223,13 @@ def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=Non
     if source_files is not None:
         source_files.clear()
         source_files[Path(path.name)] = content
-    if not isinstance(config, dict) or not isinstance(config.get('#TEMPLATE'), dict):
-        raise ValueError(f'{path} must contain a #TEMPLATE object')
-    template = config['#TEMPLATE']
-    is_ucd = template.get('UCD') is True or template.get('!UCD') is True
+    raw_template = config.get('#TEMPLATE', config.get('!#TEMPLATE')) if isinstance(config, dict) else None
+    is_ucd = isinstance(raw_template, dict) and (raw_template.get('UCD') is True or raw_template.get('!UCD') is True)
+    template, central_final = _template_object(config, path, is_ucd)
     final_fields = set()
     if is_ucd:
         template, final_fields = normalize_ucd_parameters(template, path)
+        config.pop('!#TEMPLATE', None)
         config['#TEMPLATE'] = template
     task = template.get('UCD_EXP_NUM')
     if 'UCD_EXP_NUM' in template and (type(task) is not int or task < 0):
@@ -108,15 +237,27 @@ def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=Non
     if template.get('UCD_TASK') == '':
         return config
     task_dir = path.parent / 'master_templates'
-    if final_fields:
-        # Check every task file, not only the selected one.
-        for candidate in sorted(task_dir.glob('task_*.tpl.json')):
-            if not re.fullmatch(r'task_[0-9]+(-[0-9]+)?\.tpl\.json', candidate.name) or not candidate.is_file():
-                continue
-            protected = final_fields.intersection(_load_task_overrides(candidate, is_ucd)[0])
+    if is_ucd:
+        tasks = {candidate.name: (candidate, _load_task_overrides(candidate, is_ucd))
+                 for candidate in sorted(task_dir.glob('*.tpl.json')) if candidate.is_file()}
+        for candidate, (values, _, parent, _) in tasks.values():
+            if central_final:
+                raise ValueError(f'{candidate} cannot extend final template {path}')
+            if parent in tasks and tasks[parent][1][3]:
+                raise ValueError(f'{candidate} cannot extend final template {tasks[parent][0]}')
+            protected = final_fields.intersection(values)
             if protected:
                 raise ValueError(f'{candidate} cannot override final parameter(s) '
                                  f'{", ".join(sorted(protected))} declared in {path}')
+            visited = {candidate.name}
+            while parent in tasks and parent not in visited:
+                visited.add(parent)
+                ancestor, (_, ancestor_finals, parent, _) = tasks[parent]
+                protected = ancestor_finals.intersection(values)
+                if protected:
+                    raise ValueError(f'{candidate} cannot override final parameter(s) '
+                                     f'{", ".join(sorted(protected))} declared in {ancestor}')
+        _check_final_formula_state(path, template, final_fields, tasks)
     explicit = 'UCD_TASK' in template
     if explicit:
         task_name = template['UCD_TASK']
@@ -150,7 +291,7 @@ def load_morty_config(path='morty/envmodel_config.tpl.json', *, source_files=Non
         if task_path in visited:
             raise ValueError(f'Task config inheritance cycle at {task_path}')
         visited.add(task_path)
-        values, task_finals, parent = _load_task_overrides(task_path, is_ucd, source_files)
+        values, task_finals, parent, _ = _load_task_overrides(task_path, is_ucd, source_files)
         chain.append((task_path, values, task_finals))
         task_path = task_dir / parent if parent else None
     for task_path, values, task_finals in reversed(chain):
@@ -184,6 +325,8 @@ def load_run_settings(template):
         'junction_batch_recycling': ('UCD_JUNCTION_BATCH_RECYCLING', False),
         'junction_recycle_reaction_time': ('UCD_JUNCTION_RECYCLE_REACTION_TIME', 1.0),
         'junction_recycle_clearance': ('UCD_JUNCTION_RECYCLE_CLEARANCE', 5.0),
+        'junction_recycle_junction_margin': ('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', 5.0),
+        'junction_recycle_preferred_offset': ('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', 20.0),
     }
     settings = {}
     for name, (key, default) in defaults.items():
@@ -199,7 +342,8 @@ def load_run_settings(template):
         elif name == 'mc_selection':
             if value not in ('all', 'priority', 'adaptive'):
                 raise ValueError(f'{key} must be all, priority, or adaptive')
-        elif name == 'heading_adaptation':
+        elif name in ('heading_adaptation', 'junction_recycle_junction_margin',
+                  'junction_recycle_preferred_offset'):
             if type(value) not in (int, float) or not math.isfinite(value):
                 raise ValueError(f'{key} must be a finite number')
         elif type(value) is not int or value < 0:
@@ -421,14 +565,16 @@ def junction_recycling_due(vehicles, section_frames, section_lengths, lat_center
 
 def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_center, dist_scale,
                               threshold=10, collision_vehicles=None, brake_decel=3.0, reaction_time=1.0,
-                              lane_corridor=4.0, junction_margin=5.0, speed_range=None, rng=None, clearance=5.0):
+                              lane_corridor=4.0, junction_margin=5.0, speed_range=None, rng=None, clearance=5.0,
+                              preferred_offset=20.0):
     """Teleport vehicles that crossed the junction back onto their source section.
 
     A spawn spot keeps a static clearance (vehicle boxes enlarged by `clearance` meters in length and
     width) to all vehicles and a speed-dependent following gap (reaction distance + braking-distance
     difference at `brake_decel`) to same-direction vehicles within `lane_corridor` laterally, ahead
     and behind. The recycled speed is capped so the vehicle can still stop `junction_margin` before
-    the junction from the section start."""
+    the junction from the section start. `preferred_offset` is the desired distance before the end
+    of the source section, subject to the stopping and collision constraints."""
     recycled = []
     collision_vehicles = vehicles if collision_vehicles is None else collision_vehicles
     for index, vehicle in enumerate(vehicles):
@@ -439,7 +585,7 @@ def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_cen
         if target_long * dist_scale <= threshold:
             continue
         section_length = section_lengths[source_id]
-        preferred = max(0.0, section_length - 20.0)
+        preferred = max(0.0, section_length - preferred_offset)
         safe_speed = math.sqrt(2.0 * brake_decel * max(0.0, section_length - junction_margin))
         if speed_range is not None and safe_speed < speed_range[0]:
             continue
@@ -1004,11 +1150,10 @@ CAMERA_TRANSITION_ALPHA = 0.01
 
 
 def load_visualization_settings(template):
-    junction = template.get('UCD_EXP_NUM') == 11
     defaults = {
-        'zoom_to_roads': ('UCD_VISU_ZOOM_TO_ROADS', 4.0 if junction else -1.0),
-        'screen_width': ('UCD_VISU_SCREEN_WIDTH', 700 if junction else 1500),
-        'screen_height': ('UCD_VISU_SCREEN_HEIGHT', 700 if junction else 200),
+        'zoom_to_roads': ('UCD_VISU_ZOOM_TO_ROADS', -1.0),
+        'screen_width': ('UCD_VISU_SCREEN_WIDTH', 1500),
+        'screen_height': ('UCD_VISU_SCREEN_HEIGHT', 200),
         'camera_padding': ('UCD_VISU_CAMERA_PADDING_M', CAMERA_PADDING_M),
         'camera_hold_frames': ('UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES', CAMERA_TRANSITION_HOLD_FRAMES),
         'camera_alpha': ('UCD_VISU_CAMERA_TRANSITION_ALPHA', CAMERA_TRANSITION_ALPHA),

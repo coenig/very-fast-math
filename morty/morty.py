@@ -402,76 +402,6 @@ with open('morty/envmodel_config.json') as f:
 # only on MC side as backward-driving, forward-facing. This has to be modeled on the interface.
 
 
-addons = [''] * 12 # Add to main.smv depending on the experiment.
-ADDONS_CORE_DENOTER = "UCD addons"
-ADDONS_BEGIN_DENOTER = "-- " + ADDONS_CORE_DENOTER + " --\n"
-ADDONS_END_DENOTER = "-- EO " + ADDONS_CORE_DENOTER + " --\n"
-
-for i in range(0, len(addons)):
-    addons[i] += ADDONS_BEGIN_DENOTER
-    addons[i] += f"-- UCD experiment{i} --\n"
-
-MC_MIN_V_FORWARD = int(10 * vel_scale)
-MC_MAX_V_BACKWARD = int(-10 * vel_scale)
-addons[7] += f"""
--- INVAR env.veh___609___.v >= {MC_MIN_V_FORWARD};
--- INVAR env.veh___619___.v <= {MC_MAX_V_BACKWARD};
-TRANS (((env.veh___619___.abs_pos - env.veh___609___.abs_pos) < 0)
-       != ((next(env.veh___619___.abs_pos) - next(env.veh___609___.abs_pos)) < 0))
-       -> ((env.veh___609___.on_normalized_lane = next(env.veh___609___.on_normalized_lane)) & 
-          (env.veh___619___.on_normalized_lane = next(env.veh___619___.on_normalized_lane)));
-"""
-
-for i in range(2, nonegos):
-    addons[7] += f"INVAR env.veh___6{i}9___.v = 0;\n"
-
-addons[8] += f"INVAR env.veh___609___.v >= {MC_MIN_V_FORWARD};\n"
-for i in range(1, nonegos):
-    addons[8] += f"INVAR env.veh___6{i}9___.v = 0;\n"
-
-addons[9] += f"""
--- INIT env.section_0_segment_0_max_lane != env.section_0_segment_1_max_lane;
--- INIT env.section_0_segment_0_min_lane != env.section_0_segment_1_min_lane;
--- INIT env.section_0_segment_1_max_lane != env.section_0_segment_2_max_lane;
--- INIT env.section_0_segment_1_min_lane != env.section_0_segment_2_min_lane;
-INIT env.section_0_segment_0_min_lane = 0;
-INIT env.section_0_segment_0_max_lane = 3;
-INIT env.section_0_segment_0_pos_begin = {0 * dist_scale};
-INIT env.section_0_segment_1_min_lane = 1;
-INIT env.section_0_segment_1_max_lane = 2;
-INIT env.section_0_segment_1_pos_begin = {250 * dist_scale};
-INIT env.section_0_segment_2_min_lane = 0;
-INIT env.section_0_segment_2_max_lane = 2;
-INIT env.section_0_segment_2_pos_begin = {285 * dist_scale};
-INIT env.section_0_segment_3_min_lane = 0;
-INIT env.section_0_segment_3_max_lane = 1;
-INIT env.section_0_segment_3_pos_begin = {310 * dist_scale};
-INIT env.section_0_segment_4_min_lane = 0;
-INIT env.section_0_segment_4_max_lane = 2;
-INIT env.section_0_segment_4_pos_begin = {340 * dist_scale};
-"""
-
-# addons[10] += f"INIT     env.section_0_end < 100;\n"
-addons[10] += f"""
-    INIT env.section_1.source.x = 165;
-    INIT env.section_1.source.y = 35;
-    INIT env.section_1.angle_raw = 1;
-    INIT env.outgoing_connection_0_of_section_0 = 1;
-"""
-for i in range(0, nonegos):
-    addons[10] += f"INVAR env.cnt > 3 -> !env.veh___6{i}9___.lane_b0;\n"
-
-# 11
-for i in range(0, nonegos): # No turning in the junction (for now).
-    addons[11] += f"INVAR env.veh___6{i}9___.is_traversing_from_sec_0_to_sec_3 = 0 & env.veh___6{i}9___.is_traversing_from_sec_2_to_sec_1 = 0;\n"
-    addons[11] += f"INVAR env.veh___6{i}9___.v >= @{{UCD_JUNCTION_MIN_SPEED}}@.eval[0];\n"
-
-
-
-for i in range(0, len(addons)):
-    addons[i] += ADDONS_END_DENOTER
-
-
 if args.headless:
     if not args.record_video:
         os.environ['SDL_VIDEODRIVER'] = 'dummy'  # No rendering at all.
@@ -535,27 +465,11 @@ def write_spec_to_main_smv(ucd_config_str, spec_str):
         f.write(collapse_empty_lines(content))
         f.truncate()
     
-def write_addons_to_main_smv(ucd_config_str, addons_str):
-    with open(generated_path_prefix + ucd_config_str + "/main.smv", "r+") as f:
-        content = f.read()
-
-        begin_idx = content.find(ADDONS_BEGIN_DENOTER) # Cut out addons, if there, and replace with new ones.
-        end_idx = content.find(ADDONS_END_DENOTER)
-        if begin_idx != -1 and end_idx != -1:
-            content = content[:begin_idx] + content[end_idx + len(ADDONS_END_DENOTER):]
-
-        content = content.replace("--EO-ADDONS", addons_str + "\n--EO-ADDONS")
-
-        f.seek(0)
-        f.write(collapse_empty_lines(content))
-        f.truncate()
-
 spec_res = {ucd_config_str: read_spec_from_main_smv(ucd_config_str) for ucd_config_str in ucd_config_prios_str}
 
 for ucd_config_str in ucd_config_prios_str:
     if not args.live:
         ensure_empty_file(f'{generated_path_prefix + ucd_config_str}/morty_mc_results.txt')
-    write_addons_to_main_smv(ucd_config_str, addons[exp_num])
 
 def clean_and_convert_to_float(data):
     """
@@ -756,7 +670,9 @@ for run_id, seedo in scheduler:
             env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
             [base[1] for base in base_positions], collision_vehicles=env.unwrapped.road.vehicles,
             brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=rng,
-            reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance)):
+            reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance,
+            junction_margin=args.junction_recycle_junction_margin,
+            preferred_offset=args.junction_recycle_preferred_offset)):
         randomize_until_collision_free(env, base_positions, rng, y_min_tech, y_max_tech,
                                        frames=egos_frames, lat_center=lat_center)
     reset_world_surface_camera(env)
@@ -939,7 +855,6 @@ for run_id, seedo in scheduler:
                 show_sim_status(f"Cycle {global_counter + 1} | Preparing shortcut {shortcut_index + 1}")
                 for ucd_config_str in ucd_config_prios_str:
                     write_spec_to_main_smv(ucd_config_str, shortcut_spec(spec_res[ucd_config_str], future_point))
-                    # write_addons_to_main_smv(ucd_config_str, "")
                 
                 res = run_planning_script(MC_SCRIPT, result, f"shortcut {shortcut_index + 1}")
                 res_str = res.decode().strip()
@@ -1355,7 +1270,9 @@ for run_id, seedo in scheduler:
                     env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
                     threshold=recycle_threshold, collision_vehicles=env.unwrapped.road.vehicles,
                     brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=np.random,
-                    reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance)
+                    reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance,
+                    junction_margin=args.junction_recycle_junction_margin,
+                    preferred_offset=args.junction_recycle_preferred_offset)
             if recycled:
                 recycled_last_step = True
                 selected_config = None

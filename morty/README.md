@@ -31,6 +31,16 @@ Tasks 0-4 extend [master_templates/task_0-4.tpl.json](master_templates/task_0-4.
 and each leaf supplies its own `UCD_EXP_NUM` for existing task-specific behavior.
 Source files are never rewritten. Rebuild the native library after updating the loader.
 
+#### Junction Recycling
+
+Task 11 uses `UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN` as the stopping margin before
+the end of the source section, in meters. It may be negative; the default is
+`5.0`. `UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET` is the desired distance in meters
+before that section's end, with a default of `20.0`. Negative values prefer a
+position past the section end; stopping and collision constraints still limit
+the actual spawn position. Both settings apply to the initial wave and
+subsequent recycling.
+
 #### Single Central Template
 
 To keep the complete configuration in the central file, set the selector to an
@@ -89,9 +99,37 @@ The persistent solver currently optimizes invariants only; LTL queries fall back
 to the native solver even when `UCD_PERSISTENT_SOLVER` is enabled. Bounded LTL
 shortcuts use the configured BMC bound and slack.
 
-Task add-ons are still selected by `UCD_EXP_NUM`. Changing `SPEC` does not
-automatically change `UCD_SUCCESS_CONDITION`, so keep the two consistent when
-customizing a goal.
+Changing `SPEC` does not automatically change `UCD_SUCCESS_CONDITION`, so keep
+the two consistent when customizing a goal.
+
+#### Task Add-ons
+
+`UCD_ADDONS` is an optional string of nuXmv statements inserted into `main.smv`
+before each planning query. It may contain `INIT`, `INVAR`, `TRANS`, and other
+statements valid in `MODULE main`, as well as VFM script macros. For example:
+
+```json
+"UCD_ADDONS": "@{INVAR env.veh___6[i]9___.v >= @{UCD_JUNCTION_MIN_SPEED}@.eval[0];\n}@*.for[[i], 0, @{NONEGOS - 1}@.eval[0]]",
+"UCD_JUNCTION_MIN_SPEED": 0
+```
+
+The native input-preparation step expands the string separately for each
+generated configuration, using its generated configuration keys such as
+`NONEGOS` and `DISTANCESCALING`. Sweep variables must first be exposed as
+configuration keys. Raw SMV positions and speeds use model units; convert
+physical values with the configured scaling. `UCD_JUNCTION_MIN_SPEED` is in
+model velocity units. Only use trusted templates: VFM scripts can invoke
+operations beyond expression evaluation. Avoid the reserved model markers
+`--ADDONS` and `--EO-ADDONS` inside the string.
+
+The field follows normal whole-field inheritance and final-marker rules, and
+is retained in source and merged detailed archives. An absent or empty field
+means no add-ons; it replaces any stale add-ons from a cached model. Tasks
+7-11 contain their previous constraints in their task files. For an older
+central-only template, copy the appropriate `UCD_ADDONS` and any referenced
+parameters into the central file; `UCD_EXP_NUM` alone no longer supplies them.
+`UCD_EXP_NUM` still controls other task-specific behavior. Rebuild the native
+library after updating.
 
 #### Success Conditions
 
@@ -152,8 +190,8 @@ The central config owns shared macros, formulas, paths, run/solver settings, and
 generic road and visualization defaults. Task files contain only task-specific
 differences: layout, lane/vehicle counts, model tuning, ranges/priorities, and
 framing. Overrides replace whole field values, not individual array elements or
-parts of formula strings. Each task file contains a partial `#TEMPLATE` object
-and cannot change `UCD_TASK`; matching values need not be repeated.
+parts of formula strings. Each task file contains a partial `#TEMPLATE` or
+`!#TEMPLATE` object and cannot change `UCD_TASK`; matching values need not be repeated.
 Task fields take precedence, so edit the task file when changing an overridden
 value. Files in this folder are no longer standalone configurations.
 
@@ -183,7 +221,7 @@ When the central `#TEMPLATE` has `"UCD": true`, prefix a parameter name with
 ```
 
 Python and the native workflow remove the leading marker before using the
-configuration. Except in central-only mode, no exact or range task template in `master_templates/` may
+configuration. Except in central-only mode, no `.tpl.json` task template in `master_templates/` may
 redeclare that parameter, whether it is selected or not, even with the same value
 or a `!` prefix; an error names the parameter and source files and stops the run.
 Unmarked central parameters remain overridable.
@@ -194,11 +232,44 @@ change their values directly in the central file; `!` only prohibits task overri
 Normalization and the task-file check run even without a matching task template or
 task selector, except that an explicitly empty `UCD_TASK` skips the task-file check.
 `"!UCD": true` also enables this UCD-only preprocessing. Markers in task parameter
-names are stripped too; a final task parameter cannot be changed by descendants.
+names are stripped too; a final task parameter cannot be redeclared by any direct
+or indirect descendant, even in an unselected task file or with the same value.
 Defining both `PARAMETER` and `!PARAMETER`, empty names, or repeated `!!` markers
 is an error. Only parameter names are normalized: `!` in string values or formulas
 is untouched. Source JSON files retain their markers; effective, generated and
 archived configurations use ordinary names. Non-UCD configs are not normalized.
+
+Final `#` formulas are also checked by value. For each task file with its own `#`
+formulas, Python evaluates the inherited formulas with and without the task's
+formulas via the native VFM script interface (`lib/libvfm.so`), in template
+preprocessing order. Every variable passed as `@name` in a final non-function
+formula of an ancestor must keep its scalar value or the NaN-terminated array it
+points to; for example, a task adding `"#117": "range(@maxaccel, 3, 4);"` is rejected
+if `range(@maxaccel, 3, 3);` is final. Temporary rewrites that restore the value
+are allowed. Functions defined by final formulas are protected by name only.
+Scratch variables set in function bodies, such as `i`, are not checked.
+
+#### Final UCD Templates
+
+In a UCD config, write `"!#TEMPLATE"` instead of `"#TEMPLATE"` to prohibit
+other files from extending that template. The template can still extend a
+non-final parent and can be selected and edited directly. For example:
+
+```json
+{
+  "EXTENDS": "task_0-4.tpl.json",
+  "!#TEMPLATE": { "UCD_EXP_NUM": 4 }
+}
+```
+
+Python and native loading check all `.tpl.json` files in `master_templates/`,
+including unselected and custom-named files, for extensions of a final task.
+A final central template cannot have task files extending it. As with individual
+final-field checks, `UCD_TASK: ""` skips all task-file checks for a standalone
+central template. Defining both `#TEMPLATE` and `!#TEMPLATE` in one file is an
+error. The marker is removed from effective configurations and retained in source
+archives. The individual task files 0-11 are final; their shared `task_0-4`
+parent remains extendable. To extend an individual task, first remove its marker.
 
 Task-specific framing is configured in the central/task `#TEMPLATE` fields,
 not on the command line.
@@ -215,12 +286,12 @@ options have been removed; there is no CLI override.
 | `UCD_VISU_ZOOM_TO_ROADS` | `4.0` | `-1.0` |
 | `UCD_VISU_SCREEN_WIDTH` | `900` | `1500` |
 | `UCD_VISU_SCREEN_HEIGHT` | `900` | `200` |
-| `UCD_VISU_CAMERA_PADDING_M` | `30.0` | `30.0` |
+| `UCD_VISU_CAMERA_PADDING_M` | `30.0` | `2.0` |
 | `UCD_VISU_CAMERA_TRANSITION_HOLD_FRAMES` | `20` | `20` |
 | `UCD_VISU_CAMERA_TRANSITION_ALPHA` | `0.01` | `0.01` |
 
-Task 7 overrides camera padding to `2.0` meters. Task 11 inherits the shared
-padding and transition values; the table shows their effective values.
+Task 7 uses a camera padding of `2.0` meters. Task 11 overrides the shared
+padding and inherits the transition values; the table shows their effective values.
 
 Dimensions must be positive integers (pixels), padding must be finite and
 nonnegative (meters), hold frames must be a nonnegative integer, and alpha must be

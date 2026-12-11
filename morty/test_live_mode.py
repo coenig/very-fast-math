@@ -83,7 +83,7 @@ class LiveModeTests(unittest.TestCase):
     def test_corrected_task_success_boundaries(self):
         source = Path(__file__).parent
         conditions = {task: json.loads((source / 'master_templates' / f'task_{task}.tpl.json').read_text())
-                      ['#TEMPLATE']['UCD_SUCCESS_CONDITION'] for task in (1, 4, 9)}
+                      ['!#TEMPLATE']['UCD_SUCCESS_CONDITION'] for task in (1, 4, 9)}
         cases = [(1, [1, 2, 3], [50, 50.5, 49.5], True),
                  (1, [1, 2, 3], [50, 51, 50], False),
                  (4, [-1, -2, -3], [0, 0, 0], True),
@@ -397,6 +397,7 @@ class LiveModeTests(unittest.TestCase):
             helper.load_morty_config(path, source_files=sources)
             self.assertEqual(set(sources), {Path(path.name)})
 
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
     def test_real_task_leaves_and_standalone_evaluation_template(self):
         from .evaluate_mc_selection import prepare_trial
 
@@ -406,13 +407,26 @@ class LiveModeTests(unittest.TestCase):
             path = root / 'envmodel_config.tpl.json'
             shutil.copytree(source / 'master_templates', root / 'master_templates')
             central = json.loads((source / 'envmodel_config.tpl.json').read_text())
+            shared = json.loads((root / 'master_templates/task_0-4.tpl.json').read_text())
+            self.assertIn('#TEMPLATE', shared)
+            self.assertNotIn('!#TEMPLATE', shared)
             for task in range(12):
+                leaf = json.loads((root / f'master_templates/task_{task}.tpl.json').read_text())
+                self.assertIn('!#TEMPLATE', leaf)
+                self.assertNotIn('#TEMPLATE', leaf)
+                self.assertFalse(any(key.startswith('!') for key in leaf['!#TEMPLATE']))
                 central['#TEMPLATE']['!UCD_TASK'] = f'task_{task}.tpl.json'
                 path.write_text(json.dumps(central))
                 template = helper.load_morty_config(path)['#TEMPLATE']
                 self.assertEqual(template['UCD_EXP_NUM'], task)
                 if task <= 4:
                     self.assertEqual(template['LATERAL_LC_GRANULARITY'], 10)
+                if task in (7, 10, 11):
+                    settings = helper.load_visualization_settings(template)
+                    self.assertEqual((settings['zoom_to_roads'], settings['screen_width'], settings['screen_height']),
+                                     {7: (-1, 1500, 200), 10: (-1, 900, 900), 11: (4, 900, 900)}[task])
+                    self.assertEqual(settings, helper.load_visualization_settings(
+                        {key: value for key, value in template.items() if key != 'UCD_EXP_NUM'}))
             central['#TEMPLATE']['!UCD_TASK'] = 'task_4.tpl.json'
             path.write_text(json.dumps(central))
             config = helper.load_morty_config(path)
@@ -476,6 +490,94 @@ class LiveModeTests(unittest.TestCase):
                 path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, 'UCD_TASK': selector}}))
                 with self.subTest(selector=selector), self.assertRaisesRegex(ValueError, 'UCD_TASK'):
                     helper.load_morty_config(path)
+
+    def test_final_task_fields_reject_unselected_descendants(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            central = {'#TEMPLATE': {'UCD': True, 'UCD_TASK': 'task_7.tpl.json'}}
+            path.write_text(json.dumps(central))
+            (tasks / 'task_7.tpl.json').write_text(json.dumps({'#TEMPLATE': {}}))
+            (tasks / 'base.tpl.json').write_text(json.dumps({'#TEMPLATE': {'!LOCKED': 30}}))
+            (tasks / 'middle.tpl.json').write_text(json.dumps({'EXTENDS': 'base.tpl.json', '#TEMPLATE': {}}))
+            leaf = tasks / 'leaf.tpl.json'
+            for key in ('LOCKED', '!LOCKED'):
+                leaf.write_text(json.dumps({'EXTENDS': 'middle.tpl.json', '#TEMPLATE': {key: 30}}))
+                with self.subTest(key=key), self.assertRaisesRegex(
+                        ValueError, r'leaf\.tpl\.json.*final parameter.*LOCKED.*base\.tpl\.json'):
+                    helper.load_morty_config(path)
+            central['#TEMPLATE']['UCD_TASK'] = ''
+            path.write_text(json.dumps(central))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_TASK'], '')
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_final_formula_variables_reject_semantic_changes(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            central = {'#TEMPLATE': {
+                'UCD': True, 'UCD_TASK': 'task_7.tpl.json', '!#001': '@f(nan) { 0/0 }',
+                '!#004': '@f(range, x, a, b) { x = array(b - a + 2); @i = get(x); '
+                         'while(i - get(x) < b - a + 1) { i = a + i - get(x); @i = i + 1 }; i = nan() }',
+                '!#017': 'range(@maxaccel, 3, 3);', '#023': 'range(@vehlen, 6, 9);'}}
+            path.write_text(json.dumps(central))
+            (tasks / 'task_7.tpl.json').write_text(json.dumps({'#TEMPLATE': {}}))
+            (tasks / 'base.tpl.json').write_text(json.dumps({'#TEMPLATE': {
+                '#023': 'range(@vehlen, 7, 7);', '!#030': 'range(@locked, 1, 1);'}}))
+            leaf = tasks / 'leaf.tpl.json'
+            for formulas, error in (({'#117': 'range(@maxaccel, 3, 4);'},
+                                     r'leaf\.tpl\.json changes final formula variable\(s\) maxaccel: \[3\] -> \[3, 4\] '
+                                     r'\(declared in .*envmodel_config\.tpl\.json\)'),
+                                    ({'#117': 'range(@locked, 1, 2);'}, r'locked: \[1\] -> \[1, 2\].*base\.tpl\.json'),
+                                    ({'#117': '@f(range, x, a, b) { 0 }'},
+                                     r'cannot redefine final function\(s\) range declared in .*envmodel_config'),
+                                    ({'#010': 'range(@maxaccel, 3, 4);'}, None),
+                                    ({'#117': 'range(@maxaccel, 3, 3); range(@vehlen, 8, 8);'}, None)):
+                leaf.write_text(json.dumps({'EXTENDS': 'base.tpl.json', '#TEMPLATE': formulas}))
+                with self.subTest(formulas=formulas):
+                    if error is None:
+                        self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_TASK'], 'task_7.tpl.json')
+                    else:
+                        with self.assertRaisesRegex(ValueError, error):
+                            helper.load_morty_config(path)
+            leaf.write_text(json.dumps({'EXTENDS': 'base.tpl.json', '#TEMPLATE': {'#117': 'range(@maxaccel, 3, 4);'}}))
+            central['#TEMPLATE']['UCD_TASK'] = ''
+            path.write_text(json.dumps(central))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_TASK'], '')
+
+    def test_final_task_template_rejects_unselected_children(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.tpl.json'
+            tasks = path.parent / 'master_templates'
+            tasks.mkdir()
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, 'UCD_TASK': 'task_0.tpl.json'}}))
+            (tasks / 'task_0.tpl.json').write_text(json.dumps({'!#TEMPLATE': {'UCD_EXP_NUM': 0}}))
+            (tasks / 'task_1.tpl.json').write_text(json.dumps({'!#TEMPLATE': {'UCD_EXP_NUM': 1}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_EXP_NUM'], 0)
+            (tasks / 'task_2.tpl.json').write_text(json.dumps({
+                'EXTENDS': 'task_1.tpl.json', '#TEMPLATE': {'UCD_EXP_NUM': 2}}))
+            with self.assertRaisesRegex(ValueError, r'task_2\.tpl\.json.*final.*task_1\.tpl\.json'):
+                helper.load_morty_config(path)
+            (tasks / 'task_2.tpl.json').unlink()
+            custom = tasks / 'custom.tpl.json'
+            custom.write_text(json.dumps({'EXTENDS': 'task_1.tpl.json', '#TEMPLATE': {}}))
+            with self.assertRaisesRegex(ValueError, r'custom\.tpl\.json.*final.*task_1\.tpl\.json'):
+                helper.load_morty_config(path)
+            custom.unlink()
+            path.write_text(json.dumps({'!#TEMPLATE': {'UCD': True, 'UCD_TASK': 'task_0.tpl.json'}}))
+            with self.assertRaisesRegex(ValueError, r'task_0\.tpl\.json.*final.*envmodel_config'):
+                helper.load_morty_config(path)
+            path.write_text(json.dumps({'!#TEMPLATE': {'UCD': True, 'UCD_TASK': '', 'UCD_EXP_NUM': 0}}))
+            self.assertEqual(helper.load_morty_config(path)['#TEMPLATE']['UCD_EXP_NUM'], 0)
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD': True}, '!#TEMPLATE': {'UCD': True}}))
+            with self.assertRaisesRegex(ValueError, 'duplicate #TEMPLATE'):
+                helper.load_morty_config(path)
+            path.write_text(json.dumps({'#TEMPLATE': {'UCD': True, 'UCD_TASK': 'task_0.tpl.json'}}))
+            (tasks / 'task_0.tpl.json').write_text(json.dumps({'#TEMPLATE': {}, '!#TEMPLATE': {}}))
+            with self.assertRaisesRegex(ValueError, 'duplicate #TEMPLATE'):
+                helper.load_morty_config(path)
 
     def test_task_config_overlays_are_optional_and_do_not_modify_sources(self):
         with TemporaryDirectory() as folder:
@@ -609,9 +711,15 @@ class LiveModeTests(unittest.TestCase):
             with TemporaryDirectory() as folder:
                 os.chdir(folder)
                 Path('morty').mkdir()
-                template = {'_GENERATED_PATH': './exp', '_ENVMODEL_PATH': './templates',
+                Path('morty/master_templates').mkdir()
+                template = {'UCD': True, 'UCD_TASK': 'task_custom.tpl.json',
+                            '_GENERATED_PATH': './exp', '_ENVMODEL_PATH': './templates',
                             'UCD_CONFIG_PRIOS': '_config_a;_config_b', 'UCD_EXP_NUM': 4}
                 Path('morty/envmodel_config.tpl.json').write_text(json.dumps({'#TEMPLATE': template}))
+                task_path = Path('morty/master_templates/task_custom.tpl.json')
+                task_path.write_text(json.dumps({'#TEMPLATE': {
+                    'UCD_ADDONS': 'INVAR x > @{UCD_JUNCTION_MIN_SPEED}@.eval[0];\n'
+                                  'INVAR y = @{EXAMPLE_VALUE * 2}@.eval[0];\n'}}))
                 Path('morty/envmodel_config.json').write_text(json.dumps({
                     '_config_a': {'EXAMPLE_VALUE': 0, 'UCD_JUNCTION_MIN_SPEED': 0},
                     '_config_b': {'EXAMPLE_VALUE': 3, 'UCD_JUNCTION_MIN_SPEED': 4},
@@ -625,8 +733,7 @@ class LiveModeTests(unittest.TestCase):
                         '-- GEOMETRYSCALING((((1))))GNILACSYRTEMOEG\n')
                     (package / 'main.smv').write_text(
                         '--SPEC-STUFF\n--ADDONS\n'
-                        'INVAR x > @{UCD_JUNCTION_MIN_SPEED}@.eval[0];\n'
-                        'INVAR y = @{EXAMPLE_VALUE * 2}@.eval[0];\n'
+                        '-- UCD addons --\nINVAR stale = 1;\n-- EO UCD addons --\n'
                         '--EO-ADDONS\nINVARSPEC TRUE;\n--EO-SPEC-STUFF\n')
                 buffer = ctypes.create_string_buffer(1000)
                 script = b'@{0,1,1,1,0,0;}@.prepareInputForMortyUCD[0,2,2,AUTO]'
@@ -636,11 +743,120 @@ class LiveModeTests(unittest.TestCase):
                         main = Path('exp_config_' + name, 'main.smv').read_text()
                         self.assertIn(f'INVAR x > {speed};', main)
                         self.assertIn(f'INVAR y = {example};', main)
+                        self.assertNotIn('INVAR stale', main)
                         self.assertNotIn('@{', main)
                         self.assertEqual(main.count('-- INIT CONSTRAINTS'), 1)
+                for values in ({'UCD_ADDONS': ''}, {}):
+                    task_path.write_text(json.dumps({'#TEMPLATE': values}))
+                    library.expandScript(script, buffer, ctypes.sizeof(buffer))
+                    for name in ('a', 'b'):
+                        main = Path('exp_config_' + name, 'main.smv').read_text()
+                        self.assertNotIn('INVAR x >', main)
+                        self.assertNotIn('INVAR y =', main)
+                        self.assertEqual(main.count('-- UCD addons --'), 1)
         finally:
             os.chdir(previous_directory)
             library.setMortyLiveMode(False)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_task_addons_expand_and_replace_cached_constraints(self):
+        import ctypes
+
+        task_addons = {task: json.loads(Path(f'morty/master_templates/task_{task}.tpl.json').read_text())
+                       ['!#TEMPLATE']['UCD_ADDONS'] for task in range(7, 12)}
+        library = ctypes.CDLL(str(Path('lib/libvfm.so').resolve()))
+        library.expandScript.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
+        library.expandScript.restype = ctypes.c_char_p
+        library.setMortyLiveMode.argtypes = [ctypes.c_bool]
+        library.setMortyLiveMode(True)
+        previous_directory = os.getcwd()
+        try:
+            with TemporaryDirectory() as folder:
+                os.chdir(folder)
+                Path('morty').mkdir()
+                package = Path('exp_config_a')
+                package.mkdir()
+                (package / 'scaling_info.txt').write_text(
+                    '-- TIMESCALING((((2))))GNILACSEMIT\n'
+                    '-- DISTANCESCALING((((4))))GNILACSECNATSID\n'
+                    '-- GEOMETRYSCALING((((1))))GNILACSYRTEMOEG\n')
+                generated = {'NONEGOS': 4, 'DISTANCESCALING': 4000, 'TIMESCALING': 2000,
+                             'UCD_JUNCTION_MIN_SPEED': 3}
+                Path('morty/envmodel_config.json').write_text(json.dumps({'_config_a': generated}))
+                script = (b'@{0,10,0,1,0,0;0,20,0,1,0,0;0,30,0,0,0,0;0,40,0,0,0,0;}'
+                          b'@.prepareInputForMortyUCD[0,2,2,AUTO]')
+                for task, addons in task_addons.items():
+                    with self.subTest(task=task):
+                        template = {'UCD': True, 'UCD_TASK': '', 'UCD_EXP_NUM': task,
+                                    '_GENERATED_PATH': './exp', '_ENVMODEL_PATH': './templates',
+                                    'UCD_CONFIG_PRIOS': '_config_a;', 'UCD_ADDONS': addons}
+                        Path('morty/envmodel_config.tpl.json').write_text(json.dumps({'#TEMPLATE': template}))
+                        (package / 'main.smv').write_text(
+                            '-- TASK7 INPUT CONSTANTS\n-- EO TASK7 INPUT CONSTANTS\n'
+                            '--SPEC-STUFF\n--ADDONS\n-- UCD addons --\nINVAR stale = 1;\n'
+                            '-- EO UCD addons --\n--EO-ADDONS\nINVARSPEC TRUE;\n--EO-SPEC-STUFF\n')
+                        buffer = ctypes.create_string_buffer(1000)
+                        library.expandScript(script, buffer, ctypes.sizeof(buffer))
+                        main = (package / 'main.smv').read_text()
+                        self.assertNotIn('INVAR stale', main)
+                        self.assertNotIn('@{', main)
+                        self.assertEqual(main.count('-- UCD addons --'), 1)
+                        if task == 7:
+                            self.assertIn('TRANS (((env.veh___619___.abs_pos', main)
+                            for index in (2, 3):
+                                self.assertIn(f'INVAR env.veh___6{index}9___.v = 0;', main)
+                                self.assertIn(f'#define VFM_TASK7_PARKED_POS_{index}', main)
+                            self.assertNotIn('INVAR env.veh___619___.v = 0;', main)
+                        elif task == 8:
+                            self.assertIn('INVAR env.veh___609___.v >= 20;', main)
+                            for index in (1, 2, 3):
+                                self.assertIn(f'INVAR env.veh___6{index}9___.v = 0;', main)
+                        elif task == 9:
+                            for index, position in enumerate((0, 1000, 1140, 1240, 1360)):
+                                self.assertRegex(main, rf'INIT env\.section_0_segment_{index}_pos_begin = {position}(?:\.0+)?;')
+                        elif task == 10:
+                            self.assertIn('INIT env.section_1.source.x = 165;', main)
+                            self.assertIn('INIT env.outgoing_connection_0_of_section_0 = 1;', main)
+                            for index in range(4):
+                                self.assertIn(f'INVAR env.cnt > 3 -> !env.veh___6{index}9___.lane_b0;', main)
+                        else:
+                            for index in range(4):
+                                self.assertIn(f'INVAR env.veh___6{index}9___.v >= 3;', main)
+                                self.assertIn(f'env.veh___6{index}9___.is_traversing_from_sec_0_to_sec_3 = 0', main)
+        finally:
+            os.chdir(previous_directory)
+            library.setMortyLiveMode(False)
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_generated_and_cached_models_contain_current_addons(self):
+        import sys
+        from .evaluate_mc_selection import prepare_trial
+
+        root = Path(__file__).resolve().parent.parent
+        config = helper.load_morty_config(root / 'morty/envmodel_config.tpl.json')
+        template = config['#TEMPLATE']
+        template.update({'UCD_TASK': '', '#023': 'range(@vehlen, 9, 9);',
+                         '#024': 'range(@vehwidth, 9, 9);', 'UCD_CONFIG_PRIOS': '_config;',
+                         'UCD_MC_SELECTION': 'priority', 'UCD_SUCCESS_CONDITION': 'false'})
+        with TemporaryDirectory() as folder:
+            trial = Path(folder) / 'trial'
+            prepare_trial(trial, config)
+            path = trial / 'morty/envmodel_config.tpl.json'
+            isolated = json.loads(path.read_text())
+            for value in (7, 8):
+                isolated['#TEMPLATE']['UCD_ADDONS'] = f'INVAR env.veh___609___.v >= {value};'
+                path.write_text(json.dumps(isolated))
+                result = subprocess.run([sys.executable, '-m', 'morty.morty', '--headless', '--press', '-n', '0'],
+                                        cwd=trial, env=dict(os.environ, PYTHONPATH=str(root)),
+                                        capture_output=True, text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if value == 8:
+                    self.assertIn('Using cached EnvModel', result.stdout + result.stderr)
+                main = (trial / 'generated_config/main.smv').read_text()
+                self.assertIn(f'INVAR env.veh___609___.v >= {value};', main)
+                self.assertEqual(main.count('-- UCD addons --'), 1)
+                if value == 8:
+                    self.assertNotIn('INVAR env.veh___609___.v >= 7;', main)
 
     def test_recorded_cycle_frame_uses_post_recycling_state(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
@@ -891,6 +1107,52 @@ class LiveModeTests(unittest.TestCase):
         self.assertAlmostEqual(spawn(Vehicle(None, [85, 0], speed=10), clearance=1, reaction_time=0.5),
                                100 / 3 + 41)
 
+    def test_junction_recycling_configurable_position_and_junction_margin(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+        car = Vehicle(None, [112, 0], speed=0)
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                                                          preferred_offset=20), [0])
+        self.assertAlmostEqual(car.position[0], 80)
+        car.position[:] = [112, 0]
+        car.speed = 10
+        self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
+                                                          junction_margin=5), [0])
+        self.assertAlmostEqual(car.position[0], 95 - 100 / 6)
+
+    def test_junction_initial_wave_uses_configurable_position(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = {0: (0, 0, 0), 1: (0, 108, 0)}
+        car = Vehicle(None, [0, 0], speed=10)
+        self.assertTrue(helper.place_junction_wave([car], frames, {0: 100}, 2, 4, [0],
+                                                   junction_margin=5, preferred_offset=30))
+        self.assertAlmostEqual(car.position[0], 70)
+
+    def test_task_11_exposes_junction_position_settings(self):
+        task = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())
+        self.assertIn('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', task['!#TEMPLATE'])
+        self.assertIn('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', task['!#TEMPLATE'])
+        settings = helper.load_run_settings(task['!#TEMPLATE'])
+        self.assertEqual(settings['junction_recycle_junction_margin'], -12.0)
+        self.assertEqual(settings['junction_recycle_preferred_offset'], -5.0)
+
+    def test_driver_passes_junction_position_settings_to_initial_wave(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        wave_call = next(node for node in ast.walk(module) if isinstance(node, ast.Call)
+                         and isinstance(node.func, ast.Name) and node.func.id == 'place_junction_wave')
+        wave = Mock()
+        args = SimpleNamespace(junction_recycle_reaction_time=0, junction_recycle_clearance=0,
+                               junction_recycle_junction_margin=-3, junction_recycle_preferred_offset=20)
+        env = SimpleNamespace(unwrapped=SimpleNamespace(controlled_vehicles=[], road=SimpleNamespace(vehicles=[])))
+        scope = {'place_junction_wave': wave, 'args': args, 'env': env, 'section_frames': {},
+                 'section_lengths': {}, 'lat_center': 0, 'dist_scale': 4, 'base_positions': [],
+                 'recycle_brake_decel': 3, 'min_start_speed': 10, 'max_start_speed': 15, 'rng': Mock()}
+        eval(compile(ast.Expression(wave_call), '<initial wave>', 'eval'), scope)
+        self.assertEqual(wave.call_args.kwargs['junction_margin'], -3)
+        self.assertEqual(wave.call_args.kwargs['preferred_offset'], 20)
+
     def test_junction_recycling_leaves_braking_gap_to_slower_car_ahead(self):
         import numpy as np
         from highway_env.vehicle.kinematics import Vehicle
@@ -985,7 +1247,9 @@ class LiveModeTests(unittest.TestCase):
         rng = Mock()
         namespace = {'exp_num': 11, 'env': env,
                      'args': SimpleNamespace(force_head=True, junction_batch_recycling=False,
-                                             junction_recycle_reaction_time=0.5, junction_recycle_clearance=1.0),
+                                             junction_recycle_reaction_time=0.5, junction_recycle_clearance=1.0,
+                                             junction_recycle_junction_margin=-3.0,
+                                             junction_recycle_preferred_offset=20.0),
                      'junction_recycling_due': helper.junction_recycling_due, 'POLICY_FREQUENCY': 2,
                      'recycle_junction_vehicles': recycle_mock, 'section_frames': {}, 'section_lengths': {}, 'lat_center': 0,
                      'dist_scale': 4, 'recycle_brake_decel': 3.0, 'min_start_speed': 10, 'max_start_speed': 15,
@@ -996,6 +1260,8 @@ class LiveModeTests(unittest.TestCase):
         self.assertEqual(recycle_mock.call_args.kwargs['threshold'], 10)
         self.assertEqual(recycle_mock.call_args.kwargs['reaction_time'], 0.5)
         self.assertEqual(recycle_mock.call_args.kwargs['clearance'], 1.0)
+        self.assertEqual(recycle_mock.call_args.kwargs['junction_margin'], -3.0)
+        self.assertEqual(recycle_mock.call_args.kwargs['preferred_offset'], 20.0)
         self.assertIs(recycle_mock.call_args.kwargs['rng'], rng)
         env.render.assert_called_once_with()
         self.assertEqual(namespace['obs'], 'observed')
@@ -1094,9 +1360,8 @@ class LiveModeTests(unittest.TestCase):
     def test_json_visualization_settings(self):
         for task in (1, 7, 11):
             settings = helper.load_visualization_settings({'UCD_EXP_NUM': task})
-            self.assertEqual((settings['screen_width'], settings['screen_height']),
-                             (700, 700) if task == 11 else (1500, 200))
-            self.assertEqual(settings['zoom_to_roads'], 4 if task == 11 else -1)
+            self.assertEqual((settings['screen_width'], settings['screen_height']), (1500, 200))
+            self.assertEqual(settings['zoom_to_roads'], -1)
         settings = helper.load_visualization_settings({
             'UCD_VISU_ZOOM_TO_ROADS': -2, 'UCD_VISU_SCREEN_WIDTH': 900,
             'UCD_VISU_SCREEN_HEIGHT': 300, 'UCD_VISU_CAMERA_PADDING_M': 5,
@@ -1168,6 +1433,7 @@ class LiveModeTests(unittest.TestCase):
             'mc_selection': 'all', 'shortcut_bmc_slack': None, 'shortcut_probe_points': 0,
             'persistent_solver': False, 'junction_batch_recycling': False,
             'junction_recycle_reaction_time': 1.0, 'junction_recycle_clearance': 5.0,
+            'junction_recycle_junction_margin': 5.0, 'junction_recycle_preferred_offset': 20.0,
         })
         settings = helper.load_run_settings({'UCD_MC_SELECTION': 'priority', 'UCD_START_SEED': 7,
                                              'UCD_ALLOW_BLIND_STEPS': 0, 'UCD_MIN_ITERATIONS': 0})
@@ -1175,6 +1441,10 @@ class LiveModeTests(unittest.TestCase):
         self.assertEqual(settings['start_seed'], 7)
         self.assertEqual(settings['allow_blind_steps'], 0)
         self.assertEqual(settings['min_iterations'], 0)
+        settings = helper.load_run_settings({'UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN': -3.0,
+                             'UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET': -5.0})
+        self.assertEqual(settings['junction_recycle_junction_margin'], -3.0)
+        self.assertEqual(settings['junction_recycle_preferred_offset'], -5.0)
 
     def test_json_run_settings_reject_invalid_values(self):
         for key, value in [('UCD_MC_SELECTION', 'unknown'), ('UCD_MC_SELECTION', None),
@@ -1188,7 +1458,10 @@ class LiveModeTests(unittest.TestCase):
                            ('UCD_JUNCTION_BATCH_RECYCLING', 1),
                            ('UCD_JUNCTION_RECYCLE_REACTION_TIME', -0.5),
                            ('UCD_JUNCTION_RECYCLE_CLEARANCE', float('nan')),
-                           ('UCD_JUNCTION_RECYCLE_CLEARANCE', True)]:
+                           ('UCD_JUNCTION_RECYCLE_CLEARANCE', True),
+                           ('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', float('inf')),
+                           ('UCD_JUNCTION_RECYCLE_JUNCTION_MARGIN', True),
+                           ('UCD_JUNCTION_RECYCLE_PREFERRED_OFFSET', float('nan'))]:
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
                 helper.load_run_settings({key: value})
 

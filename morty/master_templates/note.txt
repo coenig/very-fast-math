@@ -25,7 +25,8 @@ visualization defaults in the central config. Task files contain only fields
 that add to or differ from those defaults: layout, lane/vehicle counts, task
 tuning, configuration ranges/priorities, and task-specific framing.
 Fields are replaced whole (including arrays and formula strings); no recursive
-merge or deletion syntax is used. Task files must contain a #TEMPLATE object
+merge or deletion syntax is used. Task files must contain a #TEMPLATE or
+!#TEMPLATE object
 and cannot change UCD_TASK. Each leaf supplies UCD_EXP_NUM for task-specific
 Python and native behavior. Source files are never rewritten during loading.
 
@@ -36,11 +37,21 @@ whether it is selected or not, even with the same value or a ! prefix.
 Python and native loading stop with an error on such overrides, then otherwise
 strip markers from effective parameter names before using the config. This also
 runs without a matching task file. Final declarations in task files protect
-their values from descendants in the selected inheritance chain. Duplicate normalized
+their values from all direct or indirect descendants, selected or not. Duplicate normalized
 names, empty names and repeated !! prefixes are errors. Values are untouched,
 source files retain markers, and non-UCD configs are not normalized.
+Python also evaluates # formulas via the VFM script interface: variables passed
+as @name in final non-function formulas must keep their values (or pointed-to
+arrays) in all descendants, and final function names cannot be redefined.
 All central fields untouched by current task templates are marked final. Their
 values can still be edited directly in the central config; ! only blocks task overrides.
+
+In UCD mode, !#TEMPLATE makes the entire template final: no task file may extend
+it, even if the child is unselected or custom-named. The final template may still
+extend a non-final parent and can be edited directly. All task_0 through task_11
+leaves are final; task_0-4 remains extendable. An empty UCD_TASK skips task-file
+checks, including final-template checks. Effective configs use #TEMPLATE, while
+source files and source archives retain !#TEMPLATE.
 
   Task 0  (Brake to 0)
   Task 1  (Accelerate to 50)
@@ -59,8 +70,9 @@ Tasks 0-4 extend task_0-4.tpl.json (the former task-4 configuration). Each leaf
 sets its own UCD_EXP_NUM, so sharing config does not change the task's goal.
 Each leaf defines SPEC and UCD_SUCCESS_CONDITION. SPEC and its script macros are
 expanded per configuration; the success condition is a plain VFM expression
-evaluated using current real-world observations. Add-ons remain tied to
-UCD_EXP_NUM, and changing SPEC does not update the success condition automatically.
+evaluated using current real-world observations. Task-specific UCD_ADDONS are
+defined in the task files, not selected by UCD_EXP_NUM in Python. Changing SPEC
+does not update the success condition automatically.
 The success-condition arrays contain only actual vehicles, without the trailing
 zero used by the old Python conditions. See the Morty README for variables,
 examples and errors.
