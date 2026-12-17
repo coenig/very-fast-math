@@ -628,6 +628,34 @@ model completion condition, not the continuous Python goal. Median cycles were
 Build/run instructions, supported settings, measurements, and reproduction commands
 are in [morty/SMV_ENCODING_EVALUATION.md](morty/SMV_ENCODING_EVALUATION.md).
 
+#### Compact Junction Location State
+Task 11 also enables three opt-in template parameters that stop the model from carrying
+structure no vehicle can use. They are set in
+[master_templates/task_11.tpl.json](master_templates/task_11.tpl.json) and default to off in the
+native parameter template, so every other task generates the same model as before.
+
+- `COMPACT_LOCATION_STATE`: a location flag is declared only for seclets a car can occupy.
+  Connections that are certainly absent from the fixed road graph and, per car, sections outside
+  `NONEGO_ALLOWED_SECTIONS` become constant 0 (no variable, no transition rules, no constraints).
+  Cars without a section in common are never on the same seclet, which removes their collision and
+  ordering constraints. Requires `ALLOW_ZEROLENGTH_SECTIONS` to be `false`.
+- `NONEGO_ALLOWED_SECTIONS`: optional map from car id to the sections that car can ever occupy,
+  in the nesting of `FIXED_SECTION_CONNECTORS`. Task 11 lists cars 0, 2, 4 and 6 on sections 0 and 1 and
+  cars 1, 3, 5 and 7 on sections 2 and 3, matching the goal and the recycling. Cars without an entry
+  stay unrestricted, so raising `NONEGOS` stays correct, only less pruned. A car observed outside its
+  sections has no initial state, so such a query is infeasible (a blind step) rather than unsafe.
+- `FINITE_LANE_COORDINATE`: with `UCD_COMPACT_ENCODING`, declares the lane coordinate as `0 .. 2 * (lanes - 1)`
+  instead of an unbounded integer with bounds.
+
+On eight cars this is about 5-6x faster per solve at identical first witness depths; see
+[LOCATION_STATE_EVALUATION.md](LOCATION_STATE_EVALUATION.md) for measurements, validation,
+limitations and the evaluator ([evaluate_location_state.py](evaluate_location_state.py)), and
+[JUNCTION_MC_PROFILE_AND_ABLATIONS.md](JUNCTION_MC_PROFILE_AND_ABLATIONS.md) for the profile, the ablations and the
+dead ends behind it. To restore the previous
+model set `COMPACT_LOCATION_STATE` and `FINITE_LANE_COORDINATE` to `false` in the task overlay and regenerate
+(`NONEGO_ALLOWED_SECTIONS` is then ignored). Allowing cars to turn needs the sets and the add-on that forbids
+turning revisited.
+
 #### Safety and Configuration-Pool Evaluation
 The subsequent 40-trial study found blind initial states even with all 16 configurations,
 blindness after removing a needed fallback, and crashes in reduced pools despite zero

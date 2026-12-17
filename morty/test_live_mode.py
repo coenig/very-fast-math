@@ -1138,6 +1138,15 @@ class LiveModeTests(unittest.TestCase):
         self.assertEqual(settings['junction_recycle_junction_margin'], -12.0)
         self.assertEqual(settings['junction_recycle_preferred_offset'], -5.0)
 
+    def test_task_11_allowed_sections_follow_the_alternating_routes(self):
+        template = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())['!#TEMPLATE']
+        self.assertIs(template['COMPACT_LOCATION_STATE'], True)
+        self.assertIs(template['FINITE_LANE_COORDINATE'], True)
+        entries = re.findall(r'@\(@\((\d+)\)@@\(@\((\d+)\)@@\((\d+)\)@\)@\)@', template['NONEGO_ALLOWED_SECTIONS'])
+        # Even cars drive 0 -> 1 and odd cars 2 -> 3, like the goal and the junction recycling.
+        self.assertEqual([tuple(map(int, entry)) for entry in entries],
+                         [(car, 2 * (car % 2), 2 * (car % 2) + 1) for car in range(template['NONEGOS'])])
+
     def test_driver_passes_junction_position_settings_to_initial_wave(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
         wave_call = next(node for node in ast.walk(module) if isinstance(node, ast.Call)
@@ -1425,6 +1434,30 @@ class LiveModeTests(unittest.TestCase):
         self.assertIn('env.cnt != 1', pinned)
         self.assertIn('env.veh___609___.abs_pos = 12', pinned)
         self.assertNotIn('lane_coordinate', pinned)
+
+    def test_location_state_evaluator_reads_queries_traces_and_goals(self):
+        from .evaluate_location_state import full_goal, observation_block, read_trace, statements
+
+        self.assertEqual(statements('VAR a : 0..1; -- hidden; comment\nDEFINE b := a;'), ['VAR a : 0..1', 'DEFINE b := a'])
+        goal = full_goal(3)
+        self.assertIn('env.veh___609___.is_on_sec_1 = 1', goal)
+        self.assertIn('env.veh___619___.is_on_sec_3 = 1', goal)
+        self.assertIn('env.veh___629___.is_on_sec_1 = 1', goal)
+        main = 'INIT env.veh___609___.abs_pos = 10;\nINIT env.veh___609___.lane_b1;\nINIT !env.veh___619___.lane_b0;\n'
+        output = ('-> State: 1.1 <-\n env.veh___609___.abs_pos = 12\n env.veh___619___.lane_b0 = TRUE\n'
+                  '-> State: 1.2 <-\n env.veh___609___.lane_b1 = FALSE\n')
+        first, second = read_trace(output, main)
+        self.assertEqual((first['env.veh___609___.abs_pos'], first['env.veh___609___.lane_b1']), (12, True))
+        self.assertTrue(first['env.veh___619___.lane_b0'])
+        self.assertEqual(second['env.veh___609___.abs_pos'], 12)
+        self.assertFalse(second['env.veh___609___.lane_b1'])
+        with TemporaryDirectory() as folder:
+            query = Path(folder) / 'cycle.txt'
+            query.write_text('a\n-- INIT CONSTRAINTS\nINIT x;\n-- EO INIT CONSTRAINTS\nb\n')
+            self.assertEqual(observation_block(query), '-- INIT CONSTRAINTS\nINIT x;\n-- EO INIT CONSTRAINTS')
+            query.write_text('INIT x;\n')
+            with self.assertRaisesRegex(ValueError, 'INIT CONSTRAINTS'):
+                observation_block(query)
 
     def test_json_run_settings_preserve_legacy_defaults(self):
         self.assertEqual(helper.load_run_settings({}), {
