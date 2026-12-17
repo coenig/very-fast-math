@@ -1,6 +1,30 @@
 # Junction Model-Checking Optimization Discussion
 
-Conversation from November 27-28, 2026. This is a discussion and proposal, not a record of implemented or benchmarked changes.
+## Handoff: First Optimization
+
+Status from this conversation, November 28, 2026. The original discussion below is historical; its estimates are not all implemented results.
+
+The first step was implemented as an optional **factored perpendicular-crossing encoding** in [EnvModel_Behavior_Nonego.tpl](../src/templates/EnvModel_Behavior_Nonego.tpl). It shares per-car crossing-zone predicates across ordered vehicle pairs and combines lane cases into one collision predicate per pair. It applies to fixed straight route pairs passing the existing perpendicular test, without assuming task 11 or fixed per-car routes; oblique crossings retain the original encoding.
+
+All ordered pairs, including self-pairs, remain. Existing lane eligibility, scaled geometry, strict inequalities and the `cnt = 0` collision exemption are preserved. In the measured eight-car, three-lane model, the crossing block decreased from 1,600 to 464 definitions and from about 704 KB to 223 KB. The earlier 400- and 16-definition figures below were proposals based on additional assumptions, not what was implemented.
+
+An initial bug referenced missing predicates for excluded lane combinations. It was fixed by emitting `FALSE` predicates for those cases at the original geometry decision, avoiding a second eligibility lookup.
+
+**Validation and performance:** three native regression tests passed; the evaluator compared collision conjunctions across several lane counts and scaling settings, including excluded lanes and oblique fallback. A nuXmv miter found no difference in the filtered fixture for arbitrary stations, route flags and legal lane positions. On three matched task-11 queries with persistent sessions and bound 50, median times decreased from 12.67 to 7.01 s, 86.68 to 62.74 s, and 8.22 to 6.30 s. Outcomes and first witness depths matched; successful witnesses were replayed in both directions. These are small offline samples, not a whole-model equivalence proof or a closed-loop performance guarantee. The user also tried the option and reported that it looked good; no quantitative closed-loop results were recorded here.
+
+**Use:** `FACTORED_CROSSING_CHECKS` defaults to `false` in the template. Set it to `true` under `#TEMPLATE` in [envmodel_config.tpl.json](envmodel_config.tpl.json) and regenerate models; set it to `false` and regenerate to use the original encoding. No native rebuild is needed for the template change. Check the active configuration rather than assuming which option is currently selected.
+
+**Remaining work:** the change does not enable turns, add between-step collision protection, prune pairs or compact road-location state. Before making it the default, validate held-out changing-observation and closed-loop runs, including blind/crash rates and clearance; equivalent encodings can select different witnesses. The longer-term comparison should include original and factored no-turn encodings, then an AABB encoding with and without turns. Turn support first needs collision coverage for turns, crossings, merges and seclet boundaries, plus compatible input mapping and between-step protection; removing the no-turn constraints alone is insufficient. Compare runtime alongside feasibility and safety outcomes before choosing the most efficient acceptable variant.
+
+For detailed results, caveats and reproduction commands, see [CROSSING_ENCODING_EVALUATION.md](CROSSING_ENCODING_EVALUATION.md) and [evaluate_crossing_encodings.py](evaluate_crossing_encodings.py). The focused checks can be rerun with:
+
+```bash
+python3 -m morty.evaluate_crossing_encodings --self-test
+```
+
+## Original Discussion
+
+Conversation from November 27-28, 2026; the answers below reflect the understanding at the time.
 
 ## User
 
