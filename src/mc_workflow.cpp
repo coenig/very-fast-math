@@ -63,6 +63,15 @@ void vfm::mc::McWorkflow::generateEnvmodels(
    const auto path_envmodel{ path_envmodel_folder / envmodel_entrance_filename };
    preprocessAndRewriteJSONTemplate(path_template, json_tpl_filename, formula_evaluation_mutex);
 
+   const auto template_root = getTemplateJSON(path_template + "/" + json_tpl_filename);
+   const auto template_values = template_root.value(JSON_TEMPLATE_DENOTER, nlohmann::json::object());
+   const bool is_ucd{ template_values.contains("UCD") && template_values["UCD"] == true };
+   if (is_ucd && template_values.contains("UCD_ADDONS") && !template_values["UCD_ADDONS"].is_string()) {
+      addFatalError("UCD_ADDONS must be a string.");
+      return;
+   }
+   const std::string ucd_addons{ is_ucd ? template_values.value("UCD_ADDONS", std::string{}) : std::string{} };
+
    auto envmodeldefs{ test::retrieveEnvModelDefinitionFromJSON(path_json, test::EnvModelCachedMode::always_regenerate) };
 
    std::map<test::EnvModelConfig, std::string> env_model_configs{};
@@ -93,10 +102,31 @@ void vfm::mc::McWorkflow::generateEnvmodels(
             path_template + "/" + json_tpl_filename,
             path_envmodel_folder,
             GUI_NAME + "_Related");
+         if (is_ucd) {
+            const auto main_path{ std::filesystem::path(path_generated.string() + envmodeldef.first) / "main.smv" };
+            auto main_smv{ StaticHelper::readFile(main_path) };
+            if (!replaceUCDAddons(main_smv, ucd_addons, envmodeldef.first)) return;
+            StaticHelper::writeTextToFile(main_smv, main_path);
+         }
       }
    }
 
    if (!test::isMortyLiveMode()) StaticHelper::removeFileSafe(path_generated.string() + "/progress.morty");
+}
+
+bool vfm::mc::McWorkflow::replaceUCDAddons(std::string& main_smv, const std::string& addons, const std::string& config_name) const
+{
+   const std::string begin{ "--ADDONS" };
+   const std::string end{ "--EO-ADDONS" };
+   const auto begin_pos{ main_smv.find(begin) };
+   const auto end_pos{ main_smv.find(end, begin_pos) };
+   if (begin_pos == std::string::npos || end_pos == std::string::npos) {
+      addFatalError("Missing add-on markers in " + config_name);
+      return false;
+   }
+   const auto offset{ begin_pos + begin.size() };
+   main_smv.replace(offset, end_pos - offset, "\n-- UCD addons --\n" + addons + "\n-- EO UCD addons --\n");
+   return true;
 }
 
 std::vector<std::string> vfm::mc::McWorkflow::runMCJobs(
@@ -474,10 +504,25 @@ static const std::string DUMMY_RANGE_VAR_NAME{ "DUMMYVAR" };
 nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
 {
    auto config = getJSON(path);
-   if (!config.contains(JSON_TEMPLATE_DENOTER) || !config[JSON_TEMPLATE_DENOTER].is_object()) return config;
+   const std::string final_template_name{ "!" + JSON_TEMPLATE_DENOTER };
+   const bool central_final{ config.contains(final_template_name) };
+   if (central_final && config.contains(JSON_TEMPLATE_DENOTER)) {
+      addFatalError("Duplicate #TEMPLATE objects in '" + path + "'.");
+      return {};
+   }
+   const std::string template_name{ central_final ? final_template_name : JSON_TEMPLATE_DENOTER };
+   if (!config.contains(template_name) || !config[template_name].is_object()) return config;
+   const bool is_ucd = (config[template_name].contains("UCD") && config[template_name]["UCD"] == true)
+      || (config[template_name].contains("!UCD") && config[template_name]["!UCD"] == true);
+   if (central_final && !is_ucd) {
+      addFatalError("Final #TEMPLATE requires UCD in '" + path + "'.");
+      return {};
+   }
+   if (central_final) {
+      config[JSON_TEMPLATE_DENOTER] = config[final_template_name];
+      config.erase(final_template_name);
+   }
    auto& central = config[JSON_TEMPLATE_DENOTER];
-   const bool is_ucd = (central.contains("UCD") && central["UCD"] == true)
-      || (central.contains("!UCD") && central["!UCD"] == true);
    std::set<std::string> final_fields;
    const auto normalize_parameters = [this](const nlohmann::json& parameters, const std::string& source,
                                             std::set<std::string>& finals) {
@@ -506,13 +551,19 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
    }
    if (central.contains("UCD_TASK") && central["UCD_TASK"] == "") return config;
    const auto load_task_values = [&](const std::filesystem::path& task_path, std::set<std::string>& task_finals,
-                                     std::string& parent) -> nlohmann::json {
+                                     std::string& parent, bool& final_template) -> nlohmann::json {
       if (!std::filesystem::is_regular_file(task_path)) {
          addFatalError("Task config not found: '" + task_path.string() + "'.");
          return {};
       }
       const auto overrides = getJSON(task_path.string());
-      if (!overrides.contains(JSON_TEMPLATE_DENOTER) || !overrides[JSON_TEMPLATE_DENOTER].is_object()) {
+      final_template = overrides.contains(final_template_name);
+      if (final_template && overrides.contains(JSON_TEMPLATE_DENOTER)) {
+         addFatalError("Duplicate #TEMPLATE objects in '" + task_path.string() + "'.");
+         return {};
+      }
+      const auto task_template_name = final_template && is_ucd ? final_template_name : JSON_TEMPLATE_DENOTER;
+      if (!overrides.contains(task_template_name) || !overrides[task_template_name].is_object()) {
          addFatalError("Task config must contain a #TEMPLATE object: '" + task_path.string() + "'.");
          return {};
       }
@@ -528,14 +579,13 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
             return {};
          }
       }
-      auto values = overrides[JSON_TEMPLATE_DENOTER];
+      auto values = overrides[task_template_name];
       if (is_ucd) values = normalize_parameters(values, task_path.string(), task_finals);
       return values;
    };
    const auto task_dir = std::filesystem::path(path).parent_path() / "master_templates";
-   if (!final_fields.empty() && std::filesystem::is_directory(task_dir)) {
-      // Check every task file, not only the selected one.
-      static const std::regex task_name{ R"(task_[0-9]+(-[0-9]+)?\.tpl\.json)" };
+   if (is_ucd && std::filesystem::is_directory(task_dir)) {
+      static const std::regex task_name{ R"([^/\\]+\.tpl\.json)" };
       std::vector<std::filesystem::path> task_paths;
       for (const auto& candidate : std::filesystem::directory_iterator(task_dir)) {
          if (candidate.is_regular_file() && std::regex_match(candidate.path().filename().string(), task_name)) {
@@ -543,17 +593,48 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
          }
       }
       std::sort(task_paths.begin(), task_paths.end());
+      std::map<std::string, bool> final_templates;
+      std::vector<std::pair<std::filesystem::path, std::string>> parents;
+      std::map<std::string, std::tuple<nlohmann::json, std::set<std::string>, std::string>> task_layers;
       for (const auto& task_path : task_paths) {
          std::set<std::string> task_finals;
          std::string parent;
-         const auto values = load_task_values(task_path, task_finals, parent);
+         bool final_template{ false };
+         const auto values = load_task_values(task_path, task_finals, parent, final_template);
          if (values.is_null()) return {};
+         if (central_final) {
+            addFatalError("Task config '" + task_path.string() + "' cannot extend final template '" + path + "'.");
+            return {};
+         }
+         final_templates[task_path.filename().string()] = final_template;
+         parents.emplace_back(task_path, parent);
+         task_layers.emplace(task_path.filename().string(), std::make_tuple(values, task_finals, parent));
          for (const auto& name : final_fields) {
             if (values.contains(name)) {
                addFatalError("Task config '" + task_path.string() + "' cannot override final parameter '"
                   + name + "' declared in '" + path + "'.");
                return {};
             }
+         }
+      }
+      for (const auto& [child, parent] : parents) {
+         if (!parent.empty() && final_templates.count(parent) && final_templates.at(parent)) {
+            addFatalError("Task config '" + child.string() + "' cannot extend final template '" + (task_dir / parent).string() + "'.");
+            return {};
+         }
+         const auto& values = std::get<0>(task_layers.at(child.filename().string()));
+         std::set<std::string> visited{ child.filename().string() };
+         auto ancestor = parent;
+         while (task_layers.count(ancestor) && visited.insert(ancestor).second) {
+            const auto& [ancestor_values, ancestor_finals, ancestor_parent] = task_layers.at(ancestor);
+            for (const auto& name : ancestor_finals) {
+               if (values.contains(name)) {
+                  addFatalError("Task config '" + child.string() + "' cannot override final parameter '" + name
+                     + "' declared in '" + (task_dir / ancestor).string() + "'.");
+                  return {};
+               }
+            }
+            ancestor = ancestor_parent;
          }
       }
    }
@@ -611,7 +692,8 @@ nlohmann::json McWorkflow::getTemplateJSON(const std::string& path) const
       }
       std::set<std::string> task_finals;
       std::string parent;
-      auto values = load_task_values(task_path, task_finals, parent);
+      bool final_template{ false };
+      auto values = load_task_values(task_path, task_finals, parent, final_template);
       if (values.is_null()) return {};
       chain.emplace_back(task_path, values, task_finals);
       task_path = parent.empty() ? std::filesystem::path{} : task_dir / parent;

@@ -350,12 +350,19 @@ veh___6[i]9___.on_straight_section = veh___6[j]9___.on_straight_section & veh___
 
 DEFINE veh_[j]_and_veh_[i]_on_same_seclet := veh_[i]_and_veh_[j]_on_same_seclet;
 
+DEFINE veh_[i]_and_veh_[j]_laterally_overlapping := veh___6[i]9___.laterally_overlapping_with_veh_[j];
+DEFINE veh_[j]_and_veh_[i]_laterally_overlapping := veh_[i]_and_veh_[j]_laterally_overlapping;
+
 INVAR -- Non-Ego cars may not collide (except in INIT state, when in UCD mode).
 @{cnt = 0 | }@.if[@{UCD}@.eval]
     (veh_[i]_and_veh_[j]_on_same_seclet -> (veh___6[i]9___.laterally_overlapping_with_veh_[j] -> (abs(veh___6[j]9___.abs_pos - veh___6[i]9___.abs_pos) > (veh_length + (veh___6[i]9___.halber_tacho * @{10 * SAFETY_DISTANCE_FACTOR_NONEGO}@.eval[0]) / 10))));
 
 INVAR -- Non-Ego cars may not "jump" over each other.
-    veh_[i]_and_veh_[j]_on_same_seclet -> (
+   veh_[i]_and_veh_[j]_on_same_seclet
+   & !veh___6[i]9___.has_arrived_at_next_seclet_in_last_cycle
+   & !veh___6[i]9___.has_arrived_at_previous_seclet_in_last_cycle
+   & !veh___6[j]9___.has_arrived_at_next_seclet_in_last_cycle
+   & !veh___6[j]9___.has_arrived_at_previous_seclet_in_last_cycle -> (
        !(veh___6[i]9___.laterally_overlapping_with_veh_[j] & (veh___6[j]9___.prev_abs_pos < veh___6[i]9___.prev_abs_pos) & (veh___6[j]9___.abs_pos >= veh___6[i]9___.abs_pos)) &
        !(veh___6[i]9___.laterally_overlapping_with_veh_[j] & (veh___6[i]9___.prev_abs_pos < veh___6[j]9___.prev_abs_pos) & (veh___6[i]9___.abs_pos >= veh___6[j]9___.abs_pos)));
 	
@@ -659,7 +666,7 @@ TRANS veh___6[i]9___.will_arrive_at_next_seclet_in_next_cycle ->
     @{
       (
          (
-            (veh_[j]_and_veh_[i]_on_same_seclet -> veh___6[i]9___.abs_pos > veh___6[j]9___.abs_pos) & 
+            (veh_[j]_and_veh_[i]_on_same_seclet & veh_[j]_and_veh_[i]_laterally_overlapping -> veh___6[i]9___.abs_pos > veh___6[j]9___.abs_pos) &
             (
                veh___6[j]9___.will_arrive_at_previous_seclet_in_next_cycle -> ( -- Avoid jumping over each other when going in different directions on seclet border.
                   (next(veh___6[i]9___.on_straight_section) >= 0 -> next(veh___6[i]9___.on_straight_section) != veh___6[j]9___.on_straight_section) 
@@ -675,7 +682,7 @@ TRANS veh___6[i]9___.will_arrive_at_next_seclet_in_next_cycle ->
 INVAR veh___6[i]9___.has_arrived_at_next_seclet_in_last_cycle -> 
    (
     @{
-      (veh_[j]_and_veh_[i]_on_same_seclet -> veh___6[i]9___.abs_pos < veh___6[j]9___.abs_pos)
+      (veh_[j]_and_veh_[i]_on_same_seclet & veh_[j]_and_veh_[i]_laterally_overlapping -> veh___6[i]9___.abs_pos < veh___6[j]9___.abs_pos)
     }@*.forExcept[[j], 0, @{NONEGOS - 1}@.eval, 1, &, [i]]
    )
    ;
@@ -683,7 +690,7 @@ INVAR veh___6[i]9___.has_arrived_at_next_seclet_in_last_cycle ->
 TRANS veh___6[i]9___.will_arrive_at_previous_seclet_in_next_cycle -> 
    (
     @{
-      (veh_[j]_and_veh_[i]_on_same_seclet -> veh___6[i]9___.abs_pos < veh___6[j]9___.abs_pos)
+      (veh_[j]_and_veh_[i]_on_same_seclet & veh_[j]_and_veh_[i]_laterally_overlapping -> veh___6[i]9___.abs_pos < veh___6[j]9___.abs_pos)
     }@*.forExcept[[j], 0, @{NONEGOS - 1}@.eval, 1, &, [i]]
    )
    ;
@@ -691,7 +698,7 @@ TRANS veh___6[i]9___.will_arrive_at_previous_seclet_in_next_cycle ->
 INVAR veh___6[i]9___.has_arrived_at_previous_seclet_in_last_cycle -> 
    (
     @{
-      (veh_[j]_and_veh_[i]_on_same_seclet -> veh___6[i]9___.abs_pos > veh___6[j]9___.abs_pos)
+      (veh_[j]_and_veh_[i]_on_same_seclet & veh_[j]_and_veh_[i]_laterally_overlapping -> veh___6[i]9___.abs_pos > veh___6[j]9___.abs_pos)
     }@*.forExcept[[j], 0, @{NONEGOS - 1}@.eval, 1, &, [i]]
    )
    ;
@@ -737,9 +744,7 @@ ASSIGN
                 @{@{section_[sec2]_end > 0 &}@******.if[@{ALLOW_ZEROLENGTH_SECTIONS}@.eval] veh___6[i]9___.is_traversing_from_sec_[sec2]_to_sec_[sec] = 1 & veh___6[i]9___.lane_[lane] & veh___6[i]9___.next_abs_pos < 0 : 1;}@.if[@{[sec] != [sec2]}@.eval]
              }@*.for[[lane], 0, @{NUM_TECHNICAL_LANES - 1}@.eval]
           }@**.for[[sec], 0, @{SECTIONS - 1}@.eval]
-          -- Special treatment for UCD, but only to achieve exact same results as in "driving by disproof." TODO: Just delete condition!
-             veh___6[i]9___.is_on_sec_[sec2] = 1 & (veh___6[i]9___.next_abs_pos > section_[sec2]_end     @{| veh___6[i]9___.next_abs_pos < 0}@.if[@{!UCD}@.eval]   ) : 0;
-          -- EO Special treatment for UCD, but only to achieve exact same results as in "driving by disproof." TODO: Just delete condition!
+             veh___6[i]9___.is_on_sec_[sec2] = 1 & (veh___6[i]9___.next_abs_pos > section_[sec2]_end | veh___6[i]9___.next_abs_pos < 0) : 0;
              TRUE : veh___6[i]9___.is_on_sec_[sec2];
           esac;
        }@***.for[[sec2], 0, @{SECTIONS - 1}@.eval]

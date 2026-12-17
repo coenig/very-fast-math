@@ -1,6 +1,6 @@
 {
    "#TEMPLATE": {
-      "!UCD_TASK": "task_11.tpl.json",
+      "!UCD_TASK": "task_7.tpl.json",
       "!#001": "@f(nan) { 0/0 }",
       "!#003": "@f(single, x, y) { x = array(2); get(x) = y; get(x) + 1 = nan() }",
       "!#004": "@f(range, x, a, b) { x = array(b - a + 2); @i = get(x); while(i - get(x) < b - a + 1) { i = a + i - get(x); @i = i + 1 }; i = nan() }",
@@ -36,7 +36,6 @@
       "!#131": "@f(GapLeftRight) { distance_front, distance_rear } { GapLeft(distance_front, distance_rear) && GapRight(distance_front, distance_rear) }",
       "!#132": "@f(GapLeftRight) {} { GapLeftRight(20, 20) }",
       "!#133": "@f(LCReadyLeftRight) {  } { LaneAvailableLeftRight() && GapLeftRight() }",
-      "!#134": "@f(LCTowardsEgoAhead) { from_dir, nonego_id } { (env.ego.gaps[from_dir].i_agent_front == nonego_id) && env.veh[nonego_id].lane_single && env.ego_lane_1 && F(env.ego_lane_1 && env.veh[nonego_id].lane_single && (env.ego.gaps[1].i_agent_front == nonego_id)) }",
       "!#135": "@f(Crash) {  } { env.crash }",
       "!#136": "@f(BlamableCrash) {  } { env.blamable_crash }",
       "!#137": "@f(SetSpeedFromTo) { start_speed, end_speed } { (env.ego.v == start_speed) && F((env.ego.v == end_speed)) }",
@@ -98,7 +97,7 @@
       "!UCD_SHORTCUT_BMC_SLACK": 2,
       "!UCD_SHORTCUT_PROBE_POINTS": 3,
       "!UCD": true,
-      "!UCD_START_SEED": 110,
+      "!UCD_START_SEED": 111,
       "!UCD_STEPS_PER_RUN": 550,
       "!UCD_HEADING_ADAPTATION": -0.5,
       "!UCD_ALLOW_BLIND_STEPS": 0,

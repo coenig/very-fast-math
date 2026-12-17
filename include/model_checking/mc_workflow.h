@@ -90,6 +90,8 @@ public:
       const std::string& path_json,
       const std::string& json_tpl_filename);
 
+   bool replaceUCDAddons(std::string& main_smv, const std::string& addons, const std::string& config_name) const;
+
    static void createTestCase(
       const std::string& generated_parent_dir,
       const std::string& id,

@@ -123,8 +123,61 @@ TEST(MortyConfigTests, ExplicitTaskInheritanceProtectsFinalFields) {
     EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "EXTENDS");
     vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":4,"#TEMPLATE":{}})", parent);
     EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "EXTENDS");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{}})", parent);
     vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"../task_4.tpl.json"}})", path);
     EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "UCD_TASK");
+    fs::remove_all(folder);
+}
+
+TEST(MortyConfigTests, FinalTaskFieldsRejectUnselectedDescendants) {
+    const auto folder = fs::temp_directory_path() / ("vfm-final-task-fields-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const auto leaf = folder / "master_templates/leaf.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"task_7.tpl.json"}})", path);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{}})", folder / "master_templates/task_7.tpl.json");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"!LOCKED":30}})", folder / "master_templates/base.tpl.json");
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"base.tpl.json","#TEMPLATE":{}})", folder / "master_templates/middle.tpl.json");
+    vfm::mc::McWorkflow workflow;
+    for (const auto& source : {R"({"EXTENDS":"middle.tpl.json","#TEMPLATE":{"LOCKED":30}})",
+                               R"({"EXTENDS":"middle.tpl.json","#TEMPLATE":{"!LOCKED":30}})"}) {
+        vfm::StaticHelper::writeTextToFile(source, leaf);
+        EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE),
+                    "leaf.tpl.json.*final parameter.*LOCKED.*base.tpl.json");
+    }
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":""}})", path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["UCD_TASK"], "");
+    fs::remove_all(folder);
+}
+
+TEST(MortyConfigTests, FinalTemplatesRejectUnselectedChildren) {
+    const auto folder = fs::temp_directory_path() / ("vfm-final-template-" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder / "master_templates");
+    const auto path = folder / "envmodel_config.tpl.json";
+    const auto first = folder / "master_templates/task_0.tpl.json";
+    const auto second = folder / "master_templates/task_1.tpl.json";
+    const auto child = folder / "master_templates/custom.tpl.json";
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"task_0.tpl.json"}})", path);
+    vfm::StaticHelper::writeTextToFile(R"({"!#TEMPLATE":{"UCD_EXP_NUM":0}})", first);
+    vfm::StaticHelper::writeTextToFile(R"({"!#TEMPLATE":{"UCD_EXP_NUM":1}})", second);
+    vfm::mc::McWorkflow workflow;
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["UCD_EXP_NUM"], 0);
+    vfm::StaticHelper::writeTextToFile(R"({"EXTENDS":"task_1.tpl.json","#TEMPLATE":{}})", child);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE),
+                "custom.tpl.json.*final template.*task_1.tpl.json");
+    fs::remove(child);
+    vfm::StaticHelper::writeTextToFile(R"({"!#TEMPLATE":{"UCD":true,"UCD_TASK":"task_0.tpl.json"}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE),
+                "task_0.tpl.json.*final template.*envmodel_config");
+    vfm::StaticHelper::writeTextToFile(R"({"!#TEMPLATE":{"UCD":true,"UCD_TASK":"","UCD_EXP_NUM":0}})", path);
+    EXPECT_EQ(workflow.getTemplateJSON(path.string())["#TEMPLATE"]["UCD_EXP_NUM"], 0);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true},"!#TEMPLATE":{"UCD":true}})", path);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "Duplicate #TEMPLATE");
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{"UCD":true,"UCD_TASK":"task_0.tpl.json"}})", path);
+    vfm::StaticHelper::writeTextToFile(R"({"#TEMPLATE":{},"!#TEMPLATE":{}})", first);
+    EXPECT_EXIT(workflow.getTemplateJSON(path.string()), ::testing::ExitedWithCode(EXIT_FAILURE), "Duplicate #TEMPLATE");
     fs::remove_all(folder);
 }
 
@@ -228,8 +281,10 @@ TEST(MortyConfigTests, SparseTaskTemplatesExpandAllPriorities) {
         const auto selector = central["#TEMPLATE"].contains("!UCD_TASK") ? "!UCD_TASK" : "UCD_TASK";
         config["#TEMPLATE"][selector] = "task_" + std::to_string(task) + ".tpl.json";
         if (task == 1 || task == 3) {
-            config["#TEMPLATE"]["DISTANCESCALING"] = "#{2500}#";
-            config["#TEMPLATE"]["TIMESCALING"] = "#{1300}#";
+            const auto distance = central["#TEMPLATE"].contains("!DISTANCESCALING") ? "!DISTANCESCALING" : "DISTANCESCALING";
+            const auto time = central["#TEMPLATE"].contains("!TIMESCALING") ? "!TIMESCALING" : "TIMESCALING";
+            config["#TEMPLATE"][distance] = "#{2500}#";
+            config["#TEMPLATE"][time] = "#{1300}#";
         }
         vfm::StaticHelper::writeTextToFile(config.dump(), folder / "envmodel_config.tpl.json");
         vfm::mc::McWorkflow workflow;
@@ -640,6 +695,43 @@ TEST(SmvTemplateTests, Task11ConnectorOverspeedCanOnlyRecover) {
     EXPECT_NE(other.find("(veh___609___.v <= 40 & veh___609___.lane_single)"), std::string::npos);
     EXPECT_NE(model.find("next(veh___609___.is_traversing_from_sec_0_to_sec_1) = 1 -> next(veh___609___.lane_single);"), std::string::npos);
     EXPECT_EQ(model.find("next(veh___609___.is_traversing_from_sec_0_to_sec_1) = 1 -> veh___609___.lane_single;"), std::string::npos);
+}
+
+TEST(SmvTemplateTests, SecletBoundaryOrderingRequiresLateralOverlap) {
+    for (const bool compact : {false, true}) {
+        SCOPED_TRACE(compact ? "compact" : "legacy");
+        const auto model = expandCompactUcdTemplate(compact ? "" : "@{@UCD_COMPACT_ENCODING=false;}@***********.eval.nil");
+        ASSERT_EQ(model.find("@{"), std::string::npos);
+        ASSERT_EQ(model.find("#error"), std::string::npos);
+        EXPECT_NE(model.find("DEFINE veh_1_and_veh_0_laterally_overlapping := veh___619___.laterally_overlapping_with_veh_0;"), std::string::npos);
+        EXPECT_NE(model.find("DEFINE veh_0_and_veh_1_laterally_overlapping := veh_1_and_veh_0_laterally_overlapping;"), std::string::npos);
+        for (const std::string relation : {"<", ">"}) {
+            EXPECT_NE(model.find("(veh_1_and_veh_0_on_same_seclet & veh_1_and_veh_0_laterally_overlapping -> veh___609___.abs_pos "
+                + relation + " veh___619___.abs_pos)"), std::string::npos);
+            EXPECT_EQ(model.find("(veh_1_and_veh_0_on_same_seclet -> veh___609___.abs_pos "
+                + relation + " veh___619___.abs_pos)"), std::string::npos);
+        }
+    }
+}
+
+TEST(SmvTemplateTests, OvertakingChecksRequireUnchangedSecletCoordinates) {
+    for (const bool compact : {false, true}) {
+        SCOPED_TRACE(compact ? "compact" : "legacy");
+        const auto model = expandCompactUcdTemplate(compact ? "" : "@{@UCD_COMPACT_ENCODING=false;}@***********.eval.nil");
+        ASSERT_EQ(model.find("@{"), std::string::npos);
+        ASSERT_EQ(model.find("#error"), std::string::npos);
+        std::string normalized;
+        for (const unsigned char character : model) {
+            if (!std::isspace(character)) normalized += character;
+        }
+        EXPECT_NE(normalized.find("veh_1_and_veh_0_on_same_seclet"
+            "&!veh___619___.has_arrived_at_next_seclet_in_last_cycle"
+            "&!veh___619___.has_arrived_at_previous_seclet_in_last_cycle"
+            "&!veh___609___.has_arrived_at_next_seclet_in_last_cycle"
+            "&!veh___609___.has_arrived_at_previous_seclet_in_last_cycle->("), std::string::npos);
+        EXPECT_NE(model.find("veh___609___.prev_abs_pos < veh___619___.prev_abs_pos"), std::string::npos);
+        EXPECT_NE(model.find("veh___619___.prev_abs_pos < veh___609___.prev_abs_pos"), std::string::npos);
+    }
 }
 
 static std::string expandCrossingTemplate(const std::string& settings = "") {
@@ -1207,10 +1299,12 @@ TEST_F(MortyLiveTests, ConvertsConnectorGeometryToWorldCoordinates) {
 }
 
 TEST_F(MortyLiveTests, CompactInputConstantsTrackObservationsAndStationaryConstraints) {
+    config["#TEMPLATE"]["UCD_ADDONS"] = "INVAR env.veh___629___.v = 0;\n";
+    writeConfig();
     const std::string main = "-- TASK7 INPUT CONSTANTS\n-- EO TASK7 INPUT CONSTANTS\n"
-        "MODULE main\nINVAR env.veh___629___.v = 0;\n--EO-SPEC-STUFF\n";
+        "MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n";
     vfm::StaticHelper::writeTextToFile(main, "generated_config_primary/main.smv");
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
     vfm::test::prepareInputForMortyUCD("0,10,0,5,0;1,20,4,-5,0;2,42,2,0,0;", -0.5f, 2, 12, "AUTO");
     auto updated = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
     EXPECT_NE(updated.find("#define VFM_TASK7_PARKED_POS_2 168\n"), std::string::npos);
@@ -1225,14 +1319,15 @@ TEST_F(MortyLiveTests, CompactInputConstantsTrackObservationsAndStationaryConstr
     EXPECT_NE(updated.find("INIT env.veh___629___.abs_pos = -4;"), std::string::npos);
     EXPECT_EQ(updated.find("VFM_TASK7_PARKED_POS_2"), updated.rfind("VFM_TASK7_PARKED_POS_2"));
 
-    vfm::StaticHelper::writeTextToFile(vfm::StaticHelper::replaceAll(updated,
-        "INVAR env.veh___629___.v = 0;", "INVAR env.veh___629___.v >= 0;"), "generated_config_primary/main.smv");
+    config["#TEMPLATE"]["UCD_ADDONS"] = "INVAR env.veh___629___.v >= 0;\n";
+    writeConfig();
     vfm::test::prepareInputForMortyUCD("0,10,0,5,0;1,20,4,-5,0;2,43,4,0,0;", -0.5f, 2, 12, "AUTO");
     EXPECT_EQ(vfm::StaticHelper::readFile("generated_config_primary/main.smv").find("VFM_TASK7_PARKED_POS_2"), std::string::npos);
 }
 
 TEST_F(MortyLiveTests, RoundsObservedPositionsOnlyWhenEnabled) {
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
     vfm::test::prepareInputForMortyUCD("0,10.2,0,3.3,0;", -0.5f, 2, 12, "AUTO");
     auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
     EXPECT_NE(main.find("INIT env.veh___609___.abs_pos = 40;"), std::string::npos);
@@ -1246,7 +1341,8 @@ TEST_F(MortyLiveTests, RoundsObservedPositionsOnlyWhenEnabled) {
 }
 
 TEST_F(MortyLiveTests, ShiftsObservationTowardsPlannedNextStateBeforeSnapping) {
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
     const std::string plan =
         "Trace Description: test\nTrace Type: Counterexample\n -> State: 1.1 <-\n"
         " env.veh___609___.abs_pos = 0\n env.veh___609___.v = 0\n env.veh___609___.is_on_sec_0 = TRUE\n"
@@ -1281,8 +1377,8 @@ TEST_F(MortyLiveTests, ShiftsObservationTowardsPlannedNextStateBeforeSnapping) {
 TEST_F(MortyLiveTests, Task11MapsApproachAndStraightConnectorWithoutTakingTurn) {
     config["#TEMPLATE"]["UCD_EXP_NUM"] = 11;
     writeConfig();
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
     const std::string geometry =
         "Trace Description: test\nTrace Type: Counterexample\n -> State: 1.1 <-\n"
         " env.section_0.angle = 0\n env.section_0.source.x = 0\n env.section_0.source.y = 0\n env.section_0_end = 400\n"
@@ -1327,7 +1423,8 @@ TEST_F(MortyLiveTests, Task11MapsFirstObservationUsingTaskOverride) {
         "FIXED_SECTION_LENGTHs": "@(100)@@(100)@@(100)@@(100)@"
     }})", "morty/master_templates/task_11.tpl.json");
 
-    vfm::StaticHelper::writeTextToFile("MODULE main\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
     vfm::test::prepareInputForMortyUCD("0,115,-90,0,10,1.5707963;", -0.5f, 3, 3, "AUTO");
     const auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
     EXPECT_NE(main.find("INIT env.veh___609___.on_straight_section = 2;"), std::string::npos);
