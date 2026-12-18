@@ -1397,6 +1397,13 @@ class LiveModeTests(unittest.TestCase):
             freeze_parked('', main, 1)
         source = 'original boundary-sensitive model'
         self.assertEqual(freeze_parked(source, main.replace('= 42;', '= -1;'), 1), (source, []))
+        lanes = 'INIT env.veh___609___.lane_b0;\n' + ''.join(
+            f'INIT !env.veh___609___.lane_b{bit};\n' for bit in range(1, 12))
+        declarations = ''.join(f'veh___609___.{name} : integer;\n' for name in ('v', 'a', 'abs_pos', 'prev_abs_pos'))
+        declarations += ''.join(f'veh___609___.lane_b{bit} : boolean;\n' for bit in range(12))
+        lane_hold = ('TRANS veh___609___.time_since_last_lc < min_time_between_lcs | abs(veh___609___.v) < 2 '
+                     '& (veh___609___.lane_single | abs(next(veh___609___.v)) < 2) -> veh___609___.lane_unchanged;\n')
+        self.assertEqual(freeze_parked(declarations + lane_hold, main + lanes, 1)[1], [0])
 
     def test_smv_transformation_cache_tracks_parked_inputs_only(self):
         from .evaluate_smv_encodings import transformation_key

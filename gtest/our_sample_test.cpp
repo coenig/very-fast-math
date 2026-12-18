@@ -697,6 +697,17 @@ TEST(SmvTemplateTests, Task11ConnectorOverspeedCanOnlyRecover) {
     EXPECT_EQ(model.find("next(veh___609___.is_traversing_from_sec_0_to_sec_1) = 1 -> veh___609___.lane_single;"), std::string::npos);
 }
 
+TEST(SmvTemplateTests, SlowVehicleBetweenLanesMayFinishLaneChangeWhileSpeedingUp) {
+    for (const bool compact : {false, true}) {
+        SCOPED_TRACE(compact ? "compact" : "legacy");
+        const auto model = expandCompactUcdTemplate(compact ? "" : "@{@UCD_COMPACT_ENCODING=false;}@***********.eval.nil");
+        ASSERT_EQ(model.find("@{"), std::string::npos);
+        EXPECT_NE(model.find("TRANS veh___609___.time_since_last_lc < min_time_between_lcs | abs(veh___609___.v) < 2 "
+            "& (veh___609___.lane_single | abs(next(veh___609___.v)) < 2) -> veh___609___.lane_unchanged;"), std::string::npos);
+        EXPECT_EQ(model.find("abs(veh___609___.v) < 2 -> veh___609___.lane_unchanged;"), std::string::npos);
+    }
+}
+
 TEST(SmvTemplateTests, SecletBoundaryOrderingRequiresLateralOverlap) {
     for (const bool compact : {false, true}) {
         SCOPED_TRACE(compact ? "compact" : "legacy");
