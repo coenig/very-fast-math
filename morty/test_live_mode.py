@@ -992,7 +992,8 @@ class LiveModeTests(unittest.TestCase):
         car = Vehicle(None, [111.0, 0.0])
         blocker = Vehicle(None, [80.0, 0.0])
         self.assertEqual(helper.recycle_junction_vehicles([car, blocker], frames, lengths, 2, 4), [0])
-        np.testing.assert_allclose(car.position, [69, 0], atol=1e-8)
+        # The preferred spot 80 overlaps the blocker's 5 m clearance circle (radius sum ~12.2 m).
+        np.testing.assert_allclose(car.position, [67, 0], atol=1e-8)
         car.position[:] = [111, 0]
         blocker.position[:] = [30, 0]
         self.assertEqual(helper.recycle_junction_vehicles([car, blocker], frames, lengths, 2, 4), [0])
@@ -1066,7 +1067,8 @@ class LiveModeTests(unittest.TestCase):
         other = Vehicle(None, [80, 4])
         self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
                                                           collision_vehicles=[car, other]), [0])
-        np.testing.assert_allclose(car.position, [70, 0], atol=1e-8)
+        # Default 5 m clearance: the centers must be more than ~12.2 m apart, i.e. x < 80 - 11.5.
+        np.testing.assert_allclose(car.position, [68, 0], atol=1e-8)
 
     def test_junction_runs_start_as_one_recycled_wave(self):
         import numpy as np
