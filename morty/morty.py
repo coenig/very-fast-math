@@ -35,23 +35,49 @@ def _update_recorded_cycle_frame(env):
         frames[-1] = frame
 
 
-_active_recording = None  # (RecordVideo env, video folder, video name prefix) of the current run.
+def _video_files(folder, prefix):
+    """Modification times of the videos named exactly like `prefix` (`prefix-episode-N.mp4` or `prefix.mp4`).
+
+    Suffixed names (`vid_4_blind1...`) and other run IDs (`vid_40...`) do not match."""
+    files = {}
+    for path in glob.glob(os.path.join(glob.escape(folder), glob.escape(prefix) + '[-.]*')):
+        try:
+            files[path] = os.stat(path).st_mtime_ns
+        except OSError:
+            pass
+    return files
+
+
+def _rename_recorded_videos(folder, prefix, suffix, files_before):
+    """Insert `suffix` after `prefix` in the names of the videos written since `files_before` was taken.
+
+    Files left unchanged from earlier batches (run IDs restart with --press) keep their names. A same-named
+    video of an earlier batch is replaced, as the recorder itself does for unsuffixed names."""
+    renamed = []
+    for path, mtime in _video_files(folder, prefix).items():
+        if files_before.get(path) == mtime:
+            continue
+        target = os.path.join(folder, prefix + suffix + os.path.basename(path)[len(prefix):])
+        os.replace(path, target)
+        renamed.append(target)
+    return renamed
+
+
+_active_recording = None  # (RecordVideo env, video folder, video name prefix, _video_files before recording).
 
 
 def _save_interrupted_recording():
     global _active_recording
     if _active_recording is None:
         return
-    env, folder, prefix = _active_recording
+    env, folder, prefix, files_before = _active_recording
     _active_recording = None
     if not getattr(env, 'recording', False):
         return
     print("Run interrupted; saving the video recorded so far...", flush=True)
     try:
         _stop_recording(env)
-        for video_file in glob.glob(f"{folder}/{prefix}[-.]*"):
-            name = os.path.basename(video_file).replace(prefix, f"{prefix}_interrupted", 1)
-            os.rename(video_file, os.path.join(folder, name))
+        _rename_recorded_videos(folder, prefix, "_interrupted", files_before)
         print(f"Saved {folder}/{prefix}_interrupted*", flush=True)
     except Exception as error:
         print(f"Could not save the interrupted video: {error}", flush=True)
@@ -212,7 +238,31 @@ def show_sim_status(text, mc_running=False):
         viz_state.set_status(env, text, mc_running=mc_running)
 
 
+MC_TIMEOUT_MARKER = 'mc_timeout.txt'  # Written by the native live MC job when nuXmv hits its time limit.
+cycle_mc_timeouts = []  # Configs whose MC query timed out in the current cycle (counted as "no plan").
+
+
+def report_mc_timeout(config_name, seconds):
+    cycle_mc_timeouts.append(config_name)
+    print(f"Warning: nuXmv query for {config_name} timed out after {seconds} s; counting it as no plan.")
+
+
+def clear_mc_timeout_markers(config_names):
+    for name in config_names:
+        Path(generated_path_prefix + name + '/' + MC_TIMEOUT_MARKER).unlink(missing_ok=True)
+
+
+def collect_mc_timeout_markers(config_names):
+    for name in config_names:
+        marker = Path(generated_path_prefix + name + '/' + MC_TIMEOUT_MARKER)
+        if marker.exists():
+            seconds = marker.read_text().strip()
+            marker.unlink()
+            report_mc_timeout(name, seconds)
+
+
 def run_planning_script(script, result, description, config_name=None):
+    live = args.live or config_name is not None
     if config_name is not None:
         if args.dryrun:
             raise ValueError('Selective model checking is unavailable during replay')
@@ -222,16 +272,20 @@ def run_planning_script(script, result, description, config_name=None):
         for name in ucd_config_prios_str:
             Path(generated_path_prefix + name + '/debug_trace_array.txt').write_text('')
         script = script.replace('.runMCJobs[16]', f'.runMCJob[{config_name}]', 1)
+    # Only live jobs have a time limit.
+    timeout_configs = [] if args.dryrun or not live else [config_name] if config_name is not None else ucd_config_prios_str
+    clear_mc_timeout_markers(timeout_configs)
     cycle = f"Cycle {global_counter + 1}"
     phase = "Replaying trace" if args.dryrun else "MC pipeline running"
     show_sim_status(f"{cycle} | {phase} ({description})", mc_running=not args.dryrun)
     try:
         with viz_state.measure_mc_query(enabled=not args.dryrun, config_name=config_name):
-            with morty_script_context(live=args.live or config_name is not None) as morty_lib:
+            with morty_script_context(live=live) as morty_lib:
                 output = morty_lib.expandScript(script.encode('utf-8'), result, sizeof(result))
     except BaseException:
         show_sim_status(f"{cycle} | Planning interrupted or failed")
         raise
+    collect_mc_timeout_markers(timeout_configs)
     show_sim_status(f"{cycle} | Processing results")
     return output
 
@@ -254,7 +308,10 @@ def run_persistent_query(solver_script, output_script, result, description, conf
             Path(generated_path_prefix + name + '/debug_trace_array.txt').write_text('')
         try:
             trace = persistent_pool.check(package, bmc_command) if bmc_command else None
-        except (TimeoutError, RuntimeError) as error:
+        except TimeoutError:
+            report_mc_timeout(config_name, persistent_pool.timeout)
+            trace = ''
+        except RuntimeError as error:
             print(f"Warning: persistent nuXmv query failed for {config_name}: {error}")
             trace = ''
         if trace is not None:
@@ -600,6 +657,7 @@ for run_id, seedo in scheduler:
     egos_backward = [1] * (nonegos + 1) # If the respective car is a forward (1) or backward (-1) driving car.
     egos_frames = [IDENTITY_FRAME] * nonegos # Per-car control frame (long/lat along the car's start section).
     nocex_count = 0
+    mc_timeout_count = 0
     crashed_count = 0
     cex_length_history = []
     cnt_history = []
@@ -693,12 +751,14 @@ for run_id, seedo in scheduler:
             viz_state.pp_targets[id(vehicle)] = [float(vehicle.position[0]), float(vehicle.position[1])]
 
     if args.record_video:
-        env = RecordVideo(env, video_folder=f"{generated_path_prefix}/videos", name_prefix=f"vid_{run_id}",
+        video_folder = f"{generated_path_prefix}/videos"
+        videos_before_run = _video_files(video_folder, f"vid_{run_id}")
+        env = RecordVideo(env, video_folder=video_folder, name_prefix=f"vid_{run_id}",
                     episode_trigger=lambda e: True)  # record all episodes
         env.unwrapped.set_record_video_wrapper(env)
         # env.unwrapped.update_metadata(video_real_time_ratio=1)
         _start_recording(env, f"vid_{run_id}")
-        _active_recording = (env, f"{generated_path_prefix}/videos", f"vid_{run_id}")
+        _active_recording = (env, video_folder, f"vid_{run_id}", videos_before_run)
         try:
             import highway_env as _he
             _he._display_env = env
@@ -823,6 +883,7 @@ for run_id, seedo in scheduler:
             empty_cex += "|;"
         
         #### MODEL CHECKER CALL ####
+        cycle_mc_timeouts.clear()
         ## FOLLOW EXISTING PATH (shortcut) ##
         future_points_str = []
         cnt = 2 # The array starts at 0 with the first actual future point.
@@ -899,8 +960,9 @@ for run_id, seedo in scheduler:
         viz_state.selected_cnt = selected_cnt
         viz_state.shortcut_level = shortcut_index if found_shortcut else None
         
+        mc_timeout_count += len(cycle_mc_timeouts)
         if not args.live:
-            blind_stats += blind
+            blind_stats += "|T" if blind == "|X" and cycle_mc_timeouts else blind
 
         # Track latest nuXmv runtime per configured priority and update PDF each iteration.
         if selected_cnt is not None and 0 <= selected_cnt < len(ucd_config_prios_str):
@@ -1098,7 +1160,7 @@ for run_id, seedo in scheduler:
             break
 
         if res_str == empty_cex:
-            print("No CEX found")
+            print("No CEX found" + (f" ({len(cycle_mc_timeouts)} MC queries timed out)" if cycle_mc_timeouts else ""))
             if not args.live:
                 for i in range(nonegos):
                     if not env.unwrapped.controlled_vehicles[i].crashed:
@@ -1338,7 +1400,8 @@ for run_id, seedo in scheduler:
     if not args.live:
         with open(f"{generated_path_prefix}/results.txt", "a") as f:
             outcome = "succeeded" if success else "failed"
-            f.write("{" + min_max_curr(len(good_ones), run_id + 1, MAX_EXPs) + "} " + f"{run_id} (seed {seedo})" + " " + outcome + " [" + str(nocex_count) + " blind; " + blind_stats + "|]\n")
+            timeouts = f"{mc_timeout_count} MC timeouts; " if mc_timeout_count else ""
+            f.write("{" + min_max_curr(len(good_ones), run_id + 1, MAX_EXPs) + "} " + f"{run_id} (seed {seedo})" + " " + outcome + " [" + str(nocex_count) + " blind; " + timeouts + blind_stats + "|]\n")
 
     if args.record_video:
         _stop_recording(env)
@@ -1348,10 +1411,7 @@ for run_id, seedo in scheduler:
         if nocex_count > 0:
             suffix += f"_blind{nocex_count}"
         if suffix:
-            import glob
-            for video_file in glob.glob(f"{generated_path_prefix}/videos/vid_{run_id}*"):
-                new_name = video_file.replace(f"vid_{run_id}", f"vid_{run_id}{suffix}", 1)
-                os.rename(video_file, new_name)
+            _rename_recorded_videos(video_folder, f"vid_{run_id}", suffix, videos_before_run)
 
     if args.detailed_archive:
         folder_path = f'{generated_path_prefix}/detailed_archive/run_{run_id}'

@@ -310,8 +310,19 @@ the `UCD_VISU_` prefix. Keep task-only differences in
 [master_templates](master_templates), inheriting shared settings from the central config. Do not introduce CLI overrides
 or a CLI/template precedence hierarchy for template-owned parameters.
 
-Videos are written under `<generated_path>/videos`. To reproduce a single run, set
+Videos are written under `<generated_path>/videos` as `vid_<run ID>`, with `_crashed` and/or
+`_blind<n>` inserted for runs with crashed or blind steps (`_interrupted` for an aborted run).
+Only the files recorded by that run are renamed. Run IDs restart with `--press`, so videos of earlier
+batches stay in the folder; a same-named one is replaced. To reproduce a single run, set
 `UCD_START_SEED` to its seed (shown in the status strip and in `results.txt`) and use `-n 1`.
+
+Each `results.txt` line ends with `[<n> blind; |<cycle>|...|]`, one entry per planning cycle: the
+selected configuration's priority index, or `X` if no configuration found a plan. A model-checking
+query that hits the 300-second limit (live and selective queries, including the persistent solver)
+counts as "no plan", but it is reported: a warning names the configuration, a blind cycle prints
+`No CEX found (<n> MC queries timed out)` and is logged as `T` instead of `X`, and runs with
+timeouts add `<n> MC timeouts;` after the blind count. The live native job signals a timeout with
+an `mc_timeout.txt` marker in the configuration's work folder.
 Selective queries use the live native planning
 backend in both modes; regular mode still produces visualization and diagnostic outputs. Its
 per-configuration nuXmv runtime plots have missing samples for selective queries, since the live

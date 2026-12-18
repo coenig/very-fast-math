@@ -11,6 +11,7 @@
 #include "vfmacro/script.h"
 
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <regex>
 #include <stdio.h>
@@ -35,6 +36,11 @@ const mc::McWorkflow& sharedLiveWorkflow()
 
 // Serializes live planner translations so that sibling packages never copy a half-written translation.
 std::mutex live_planner_mutex{};
+
+// Live mode stops each nuXmv call after this time and then writes the marker file into the package, so that
+// morty can tell a timeout from a proven "no plan" (both leave an empty counterexample).
+constexpr int LIVE_MC_TIMEOUT_SECONDS{ 300 };
+const std::string LIVE_MC_TIMEOUT_MARKER{ "mc_timeout.txt" };
 
 // Live mode: all packages share the same planner source, so copy an up-to-date sibling translation instead of
 // running kratos again (several seconds per package, which otherwise hit the first query of every config).
@@ -970,7 +976,8 @@ int vfm::test::artifactRun(int argc, char* argv[])
       // are invoked unchanged.
       std::string nuxmv_invocation{ nuxmv_fulldir };
 #if defined(__linux__)
-      if (isMortyLiveMode()) nuxmv_invocation = "timeout --foreground --signal=TERM --kill-after=1s 300s " + nuxmv_invocation;
+      if (isMortyLiveMode()) nuxmv_invocation = "timeout --foreground --signal=TERM --kill-after=1s "
+         + std::to_string(LIVE_MC_TIMEOUT_SECONDS) + "s " + nuxmv_invocation;
       const std::filesystem::path nuxmv_lib_dir{ nuxmv_exec.parent_path() / "lib" };
       if (std::filesystem::is_directory(nuxmv_lib_dir)) {
          const std::string lib_dir_str{ nuxmv_lib_dir.generic_string() };
@@ -1024,12 +1031,22 @@ int vfm::test::artifactRun(int argc, char* argv[])
 #endif
 
       inputs.addNote("RUNNING NUXMV with command '" + command_nuxmv + "'.");
+      const auto nuxmv_start{ std::chrono::steady_clock::now() };
       std::string result{ isMortyLiveMode()
-         ? StaticHelper::execWithoutShell(command_nuxmv, success_code_nuxmv, 300)
+         ? StaticHelper::execWithoutShell(command_nuxmv, success_code_nuxmv, LIVE_MC_TIMEOUT_SECONDS)
          : StaticHelper::execWithSuccessCode(command_nuxmv, success_code_nuxmv, runtime_log) };
       if (isMortyLiveMode() && (success_code_kratos != EXIT_SUCCESS || success_code_nuxmv != EXIT_SUCCESS)) {
          StaticHelper::writeTextToFile("", generated_dir + inputs.getCmdOption(CMD_CEX_FILE));
-         inputs.addError("Live model-checking job failed or timed out in '" + generated_dir + "'.");
+         // A failed call that lasted the whole limit was stopped by it (GNU timeout on Linux, execWithoutShell on Windows).
+         if (success_code_nuxmv != EXIT_SUCCESS
+            && std::chrono::steady_clock::now() - nuxmv_start >= std::chrono::seconds(LIVE_MC_TIMEOUT_SECONDS)) {
+            StaticHelper::writeTextToFile(std::to_string(LIVE_MC_TIMEOUT_SECONDS), generated_dir + LIVE_MC_TIMEOUT_MARKER);
+            inputs.addError("Live model-checking job timed out after " + std::to_string(LIVE_MC_TIMEOUT_SECONDS)
+               + " s in '" + generated_dir + "'.");
+         }
+         else {
+            inputs.addError("Live model-checking job failed in '" + generated_dir + "'.");
+         }
          return EXIT_FAILURE;
       }
       StaticHelper::writeTextToFile(result, generated_dir + inputs.getCmdOption(CMD_CEX_FILE));

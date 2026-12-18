@@ -1,5 +1,6 @@
 import ast
 import contextlib
+import glob
 import io
 import json
 import os
@@ -159,6 +160,15 @@ class LiveModeTests(unittest.TestCase):
                          'LTLSPEC G !(TRUE & x = 2);')
         with self.assertRaisesRegex(ValueError, 'INVARSPEC or LTLSPEC'):
             helper.shortcut_spec('SPEC x;', '& x = 2')
+
+    @staticmethod
+    def mc_timeout_definitions(module):
+        # The MC-timeout helpers and globals that run_planning_script and run_persistent_query use.
+        return [node for node in module.body
+                if isinstance(node, ast.FunctionDef) and node.name in (
+                    'report_mc_timeout', 'clear_mc_timeout_markers', 'collect_mc_timeout_markers')
+                or isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) in (
+                    'MC_TIMEOUT_MARKER', 'cycle_mc_timeouts')]
 
     @staticmethod
     def junction_waypoint(*cars):
@@ -1846,7 +1856,7 @@ class LiveModeTests(unittest.TestCase):
 
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
         functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
-                     and node.name in ('show_sim_status', 'run_planning_script')]
+                     and node.name in ('show_sim_status', 'run_planning_script')] + self.mc_timeout_definitions(module)
         for dryrun, headless, description in [(False, False, 'full plan'),
                                               (False, False, 'shortcut 3'),
                                               (True, False, 'full plan'),
@@ -1870,7 +1880,8 @@ class LiveModeTests(unittest.TestCase):
                 context = Mock(side_effect=lambda **kwargs: contextlib.nullcontext(library))
                 namespace = {'args': SimpleNamespace(live=True, dryrun=dryrun, headless=headless),
                              'viz_state': state, 'env': env, 'global_counter': 4,
-                             'morty_script_context': context, 'sizeof': sizeof}
+                             'morty_script_context': context, 'sizeof': sizeof,
+                             'Path': Path, 'ucd_config_prios_str': [], 'generated_path_prefix': ''}
                 exec(compile(ast.Module(body=functions, type_ignores=[]), '<planning status>', 'exec'), namespace)
                 with patch.object(helper, 'perf_counter', side_effect=[1.0, 1.025]):
                     result = namespace['run_planning_script']('original script', create_string_buffer(100), description)
@@ -1895,8 +1906,10 @@ class LiveModeTests(unittest.TestCase):
         namespace = {'args': SimpleNamespace(live=True, dryrun=False), 'global_counter': 0,
                      'show_sim_status': status, 'sizeof': sizeof,
                      'viz_state': helper.VizState(),
-                     'morty_script_context': lambda **kwargs: contextlib.nullcontext(library)}
-        exec(compile(ast.Module(body=[function], type_ignores=[]), '<planning failure>', 'exec'), namespace)
+                     'morty_script_context': lambda **kwargs: contextlib.nullcontext(library),
+                     'Path': Path, 'ucd_config_prios_str': [], 'generated_path_prefix': ''}
+        exec(compile(ast.Module(body=[function] + self.mc_timeout_definitions(module), type_ignores=[]),
+                     '<planning failure>', 'exec'), namespace)
         with self.assertRaisesRegex(RuntimeError, 'solver failed'):
             namespace['run_planning_script']('script', create_string_buffer(100), 'full plan')
         status.assert_called_with('Cycle 1 | Planning interrupted or failed')
@@ -1906,7 +1919,7 @@ class LiveModeTests(unittest.TestCase):
 
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
         functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
-                     and node.name in ('run_planning_script', 'run_persistent_query')]
+                     and node.name in ('run_planning_script', 'run_persistent_query')] + self.mc_timeout_definitions(module)
         for trace in ['persistent trace', None]:
             with self.subTest(trace=trace), TemporaryDirectory() as folder:
                 prefix = str(Path(folder) / 'generated')
@@ -1941,6 +1954,86 @@ class LiveModeTests(unittest.TestCase):
                 state.finish_mc_cycle()
                 self.assertAlmostEqual(state.last_mc_ms, 50.0 if trace is not None else 40.0)
                 self.assertAlmostEqual(state.mc_config_seconds['_primary'], 0.05 if trace is not None else 0.04)
+
+    def test_mc_timeouts_are_reported_separately_from_no_plan(self):
+        from ctypes import create_string_buffer, sizeof
+
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ('run_planning_script', 'run_persistent_query')] + self.mc_timeout_definitions(module)
+        with TemporaryDirectory() as folder:
+            prefix = str(Path(folder) / 'generated')
+            for config in ['_primary', '_fallback']:
+                Path(prefix + config).mkdir()
+                (Path(prefix + config) / 'script.cmd').write_text('msat_check_invar_bmc -k 30\n')
+            marker = Path(prefix + '_fallback') / 'mc_timeout.txt'
+            native_timeout = []
+
+            def native_call(script, result, size):
+                if script.startswith(b'@{config.json}@'):
+                    self.assertFalse(marker.exists())
+                    if native_timeout:
+                        marker.write_text('300')  # As the native live job does when nuXmv hits its limit.
+                return b''
+
+            library = SimpleNamespace(expandScript=Mock(side_effect=native_call))
+            pool = SimpleNamespace(check=Mock(), timeout=300)
+            namespace = {'args': SimpleNamespace(live=False, dryrun=False), 'global_counter': 0,
+                         'show_sim_status': Mock(), 'sizeof': sizeof, 'Path': Path,
+                         'viz_state': helper.VizState(), 'persistent_pool': pool,
+                         'morty_script_context': lambda **kwargs: contextlib.nullcontext(library),
+                         'ucd_config_prios_str': ['_primary', '_fallback'], 'generated_path_prefix': prefix}
+            exec(compile(ast.Module(body=functions, type_ignores=[]), '<mc timeouts>', 'exec'), namespace)
+            native = lambda: namespace['run_planning_script'](
+                '@{config.json}@.runMCJobs[16]', create_string_buffer(100), 'full plan', '_fallback')
+            persistent = lambda: namespace['run_persistent_query'](
+                'solve', 'output', create_string_buffer(100), 'full plan', '_primary')
+            timeouts = namespace['cycle_mc_timeouts']
+
+            marker.write_text('300')  # Stale marker of an earlier query.
+            native()
+            self.assertEqual(timeouts, [])
+            pool.check.side_effect = RuntimeError('nuXmv exited')
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                persistent()
+            self.assertEqual(timeouts, [])
+            self.assertIn('persistent nuXmv query failed for _primary: nuXmv exited', output.getvalue())
+
+            native_timeout.append(True)
+            pool.check.side_effect = TimeoutError('nuXmv did not answer within 300 s')
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                native()
+                persistent()
+            self.assertEqual(timeouts, ['_fallback', '_primary'])
+            self.assertFalse(marker.exists())
+            self.assertEqual(output.getvalue().splitlines(), [
+                f'Warning: nuXmv query for {name} timed out after 300 s; counting it as no plan.'
+                for name in timeouts])
+            self.assertEqual((Path(prefix + '_primary') / 'debug_trace_array.txt').read_text(), '')
+
+    def test_run_videos_are_renamed_without_touching_earlier_batches(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ('_video_files', '_rename_recorded_videos')]
+        namespace = {'glob': glob, 'os': os}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<video names>', 'exec'), namespace)
+        with TemporaryDirectory(prefix='videos[1]') as folder:
+            earlier = ['vid_4-episode-0.mp4', 'vid_4.mp4', 'vid_4_blind1-episode-0.mp4', 'vid_4_crashed-episode-0.mp4',
+                       'vid_40-episode-0.mp4', 'vid_1-episode-0.mp4']
+            for name in earlier:
+                (Path(folder) / name).write_text('earlier batch')
+            before = namespace['_video_files'](folder, 'vid_4')
+            self.assertEqual(sorted(Path(path).name for path in before), ['vid_4-episode-0.mp4', 'vid_4.mp4'])
+
+            video = Path(folder) / 'vid_4-episode-0.mp4'  # The recorder overwrites the same-named earlier video.
+            video.write_text('this run')
+            os.utime(video, ns=(before[str(video)] + 10**9,) * 2)
+            renamed = namespace['_rename_recorded_videos'](folder, 'vid_4', '_blind1', before)
+            self.assertEqual(renamed, [str(Path(folder) / 'vid_4_blind1-episode-0.mp4')])
+            self.assertEqual(sorted(path.name for path in Path(folder).iterdir()),
+                             sorted(set(earlier) - {'vid_4-episode-0.mp4'}))
+            self.assertEqual((Path(folder) / 'vid_4_blind1-episode-0.mp4').read_text(), 'this run')
+            self.assertEqual((Path(folder) / 'vid_4_crashed-episode-0.mp4').read_text(), 'earlier batch')
 
     def test_selective_runtime_plots_use_current_cycle_measurements(self):
         import numpy as np
@@ -1995,7 +2088,8 @@ class LiveModeTests(unittest.TestCase):
                          'viz_state': helper.VizState(),
                          'morty_script_context': context,
                          'ucd_config_prios_str': configs, 'generated_path_prefix': prefix}
-            exec(compile(ast.Module(body=[function], type_ignores=[]), '<selected query>', 'exec'), namespace)
+            exec(compile(ast.Module(body=[function] + self.mc_timeout_definitions(module), type_ignores=[]),
+                         '<selected query>', 'exec'), namespace)
             result = namespace['run_planning_script']('@{config.json}@.runMCJobs[16]',
                                                      create_string_buffer(100), 'full plan', '_fallback')
             self.assertEqual(result, b'fresh result')
@@ -2933,7 +3027,7 @@ class LiveModeTests(unittest.TestCase):
                                                 allow_blind_steps=0, detailed_archive=False),
                         'res_str': 'FINISHED' if block is terminal_blocks[0] else '|;',
                         'found_shortcut': False, 'successed': False, 'empty_cex': '|;',
-                        'nocex_count': 0, 'good_ones': [], 'env': env, 'snapshot_path': path,
+                        'nocex_count': 0, 'cycle_mc_timeouts': [], 'good_ones': [], 'env': env, 'snapshot_path': path,
                         'run_id': 0, 'global_counter': 1, 'generated_path_prefix': '',
                         'ucd_config_prios_str': [], 'snapshot_hashes': {}, 'selected_config': None,
                         'show_sim_status': Mock(), 'archive': Mock(), 'print': Mock(),
