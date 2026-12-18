@@ -431,17 +431,17 @@ agree with the Windows ones.
   further goal term such as `env.cnt >= 10`).
 - Created for this work and still there: `gen_model.py` (generate the 9x9 model from any templates folder, with `--set`
   overrides), `cmp_models.py` (statement multiset diff), `make_variants.py` (all ablation variants above, chainable with
-  `+`) and `ab_solve.py` (alternating-order timing of model variants on captured queries), plus a `fixtures/` folder with
-  the twelve observation blocks, the three package files the evaluator needs (`main.smv`,
-  `planner.cpp_combined.k2`, `planner.cpp_combined.k2.smv`) and the expanded config. The evaluator can be run from it
-  (PowerShell does not expand wildcards for native commands, hence the explicit list):
+  `+`) and `ab_solve.py` (alternating-order timing of model variants on captured queries). The twelve observation
+  blocks, the three package files the evaluator needs (`main.smv`, `planner.cpp_combined.k2`,
+  `planner.cpp_combined.k2.smv`) and the expanded config are now tracked as the fixture
+  [benchmarks/task_11_junction](benchmarks/task_11_junction/README.md), which is the default input of the evaluator:
 
   ```powershell
-  $queries = Get-ChildItem tmp\t11bench\fixtures\queries -Filter *.txt | ForEach-Object FullName
-  python -m morty.evaluate_location_state --package tmp\t11bench\fixtures\package `
-    --config tmp\t11bench\fixtures\envmodel_config.json --queries $queries `
-    --output tmp\location_state_comparison --replay
+  python -m morty.evaluate_location_state --output tmp\location_state_comparison --replay
   ```
+  A smoke check on one query of the fixture (`--queries morty\benchmarks\task_11_junction\queries\s111_c8.txt`) gave
+  12.0 s for the original and 2.4 s for the compact model at the same depth 7, both replays accepted and the negative
+  control rejected.
 - Created and removed again: scripts for size breakdowns, SMT dump attempts, the plan trace summary, mirrors of the gtest
   fixtures, a vfmacro snippet evaluator and a first replay checker (superseded by the tracked evaluator).
 

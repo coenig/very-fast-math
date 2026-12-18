@@ -492,7 +492,8 @@ python3 -m morty.morty --live --num_runs 1
 ```
 
 For task 11, input mapping assumes the existing straight-through routes (0 to 1 and
-2 to 3); it does not support turning through the junction. If an observed vehicle
+2 to 3); it does not support turning through the junction (see
+[JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md)). If an observed vehicle
 is already above the connector speed limit, the model requires it to slow down
 while remaining on that connector; entering above the limit is still forbidden.
 
@@ -665,7 +666,9 @@ limitations and the evaluator ([evaluate_location_state.py](evaluate_location_st
 dead ends behind it. To restore the previous
 model set `COMPACT_LOCATION_STATE` and `FINITE_LANE_COORDINATE` to `false` in the task overlay and regenerate
 (`NONEGO_ALLOWED_SECTIONS` is then ignored). Allowing cars to turn needs the sets and the add-on that forbids
-turning revisited.
+turning revisited, and more: see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md), which evaluates a
+bounding-box collision encoding for the two turns offline (about 1.7x to 2.8x the model-checking time of a straight
+query, no overlapping vehicle boxes in any of the 90 witnesses checked) and lists what a live run still lacks. Nothing of it is enabled.
 
 #### Safety and Configuration-Pool Evaluation
 The subsequent 40-trial study found blind initial states even with all 16 configurations,

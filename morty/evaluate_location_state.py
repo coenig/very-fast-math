@@ -6,7 +6,10 @@ sessions. Outcomes and first witness depths must agree. With --replay every witn
 model (positions, velocities, lanes and section/connector identity pinned for every step), and a witness with an
 injected impossible acceleration must be rejected by the compact model (negative control).
 
-Example (repository root, after a live task-11 run saved the packages and observation blocks):
+Example (repository root; without --package, --config and --queries the committed fixture
+morty/benchmarks/task_11_junction is used: twelve observation blocks of two live eight-car runs):
+  python -m morty.evaluate_location_state --output tmp/location_state_comparison --replay
+Example with the observation blocks of another live task-11 run that saved its packages:
   python -m morty.evaluate_location_state --package examples/exp_config_vehlen=9_vehwidth=9 \
       --config morty/envmodel_config.json --queries tmp/inits/cycle_000.txt tmp/inits/cycle_001.txt \
       --output tmp/location_state_comparison --replay
@@ -29,6 +32,7 @@ from .evaluate_smv_encodings import pin_trace
 from .persistent_solver import PersistentSolverPool
 
 REPO = Path(__file__).resolve().parent.parent
+FIXTURE = REPO / 'morty' / 'benchmarks' / 'task_11_junction'
 INIT_BEGIN, INIT_END = '-- INIT CONSTRAINTS', '-- EO INIT CONSTRAINTS'
 HEAP_KEYS = ('FORWARD_DRIVING_CAR_IDS', 'BACKWARD_DRIVING_CAR_IDS', 'LANES_MIN_SPEEDS', 'LANES_MAX_SPEEDS',
              'NONEGO_ALLOWED_SECTIONS')
@@ -193,10 +197,10 @@ def evaluate(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--package', type=Path, required=True)
-    parser.add_argument('--config', type=Path, default=REPO / 'morty' / 'envmodel_config.json')
+    parser.add_argument('--package', type=Path, default=FIXTURE / 'package')
+    parser.add_argument('--config', type=Path, default=FIXTURE / 'expanded_config.json')
     parser.add_argument('--config-name', default='_config_vehlen=9_vehwidth=9')
-    parser.add_argument('--queries', type=Path, nargs='+', required=True)
+    parser.add_argument('--queries', type=Path, nargs='+', default=sorted((FIXTURE / 'queries').glob('*.txt')))
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--bound', type=int)
     parser.add_argument('--timeout', type=float, default=1800)

@@ -197,7 +197,9 @@ The option stays enabled for task 11, but the following are not settled:
   other vehicle-size configurations and more cars should be run before treating this as final. Only the 9x9
   configuration is covered by the matched offline queries.
 - The pruning relies on each car staying on its road. Allowing turns means revisiting
-  `NONEGO_ALLOWED_SECTIONS`, the dropped turn connectors and the add-on that forbids turning.
+  `NONEGO_ALLOWED_SECTIONS`, the dropped turn connectors and the add-on that forbids turning; an offline evaluation of
+  bounding-box collision zones for the two turns, with the measured cost and the remaining work, is in
+  [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md).
 - Solve times are noisy (about 20% between repetitions) and slow down sharply when several solver processes run at
   once; only comparisons at the same load are meaningful.
 - Most of the remaining solve time is the final satisfiable depth: 10.2 of 13.1 s in the solo profile of the first
@@ -294,7 +296,9 @@ These were established by probing the native library with small scripts:
   variables, not the flags. The mapping skips the turn connectors 0 to 3 and 2 to 1 for task 11 by hard-coded ids
   (a `TODO` there asks for route-aware mapping), which agrees with the allowed sections.
 - Consequence for turns: three places must change together, the add-on `UCD_ADDONS`, the allowed sections and the
-  hard-coded skip in the observation mapping.
+  hard-coded skip in the observation mapping. The offline turn evaluation
+  ([JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md)) adds two more: the mapped position on a connector
+  is the arclength of the centre line, and the template's connector lengths of the turns are mirrored by lane.
 
 ### The equivalence argument in detail
 
