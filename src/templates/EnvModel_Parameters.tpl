@@ -73,6 +73,8 @@
 @{UCD_EXP_NUM}@*******.defaultValue[-1]
 @{UCD_COMPACT_ENCODING}@*******.defaultValue[false]
 @{FACTORED_CROSSING_CHECKS}@*******.defaultValue[false]
+@{COMPACT_LOCATION_STATE}@*******.defaultValue[false]    -- Model only the locations non-egos can occupy: location flags of connections certainly absent from the fixed road graph and, per car, of sections outside NONEGO_ALLOWED_SECTIONS are constant 0 (no variables, rules or constraints), and cars without a common section are never on the same seclet. Requires ALLOW_ZEROLENGTH_SECTIONS = false.
+@{FINITE_LANE_COORDINATE}@*******.defaultValue[false]   -- UCD_COMPACT_ENCODING only: declare the lane coordinate with its finite range instead of an unbounded integer plus bounds.
 @{NONEGOS}@*******.defaultValue[5]
 @{LEFTLC}@*******.defaultValue[true]
 @{RIGHTLC}@*******.defaultValue[false]
@@ -117,6 +119,7 @@
 @{FIXED_SECTION_ANGLEs}@*******.defaultValueString[@(0)@]     -- by an immense amount.
 @{FIXED_SECTION_LENGTHs}@*******.defaultValueString[@(100)@]  -- TODO: Might want to have fixed sections with free lengths (part. 0).
 @{FIXED_SECTION_CONNECTORS}@*******.defaultValueString[@{}@]
+@{NONEGO_ALLOWED_SECTIONS}@*******.defaultValueString[@{}@]   -- Only used with COMPACT_LOCATION_STATE. Optional map car id -> list of section ids (same nesting as FIXED_SECTION_CONNECTORS): the sections this non-ego can ever occupy. Cars without an entry may use all sections. A car observed outside its sections has no initial state, so such a query is infeasible.
 
 @{RECT_OBSTACLES_TL_Xs}@*******.defaultValueString[@{}@]
 @{RECT_OBSTACLES_TL_Ys}@*******.defaultValueString[@{}@]
@@ -167,6 +170,20 @@
 @{fixed_section_connectors_plain}@*******.writeConnectorsMap[@{MAXOUTGOINGCONNECTIONS}@.eval[0], @{SECTIONS}@.eval[0]]
 
 -- EO Helper variables for fixed sections and connectors
+
+-- Helper variables for the sections the non-egos may occupy: nonego_may_use_sec_[car]_[section] is 1 unless NONEGO_ALLOWED_SECTIONS lists the car without that section.
+@{NONEGO_ALLOWED_SECTIONS}@*******.ConvenienceVars2[@{NONEGO_ALLOWED_SECTIONS}@.printHeap.keyListFromMap]
+
+@{
+@{
+   @{
+      @(@{nonego_allowed_section_[i]}@.scriptVar.contains[[sec]])@
+      @(1)@
+   }@*.if[@{nonego_allowed_section_[i]}@.isScriptVarDeclared].setScriptVar[nonego_may_use_sec_[i]_[sec], force].nil
+}@**.for[[sec], 0, @{SECTIONS - 1}@.eval]
+}@***.for[[i], 0, @{NONEGOS - 1}@.eval]
+
+-- EO Helper variables for the sections the non-egos may occupy
 
 -- Obstacles helper variables
 @{RECT_OBSTACLES_TL_Xs}@*******.ConvenienceVars

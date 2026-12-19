@@ -10,6 +10,29 @@
 }@.if[@{@{MIN_JUMP_FROM_VELOCITY}@.velocityWorldToEnvModelConst == @{MAX_JUMP_UNTIL_VELOCITY}@.velocityWorldToEnvModelConst}@.eval]
 }@**.if[@{UCD_COMPACT_ENCODING}@.eval]
 
+@{
+#error COMPACT_LOCATION_STATE requires ALLOW_ZEROLENGTH_SECTIONS = false
+}@.if[@{COMPACT_LOCATION_STATE && ALLOW_ZEROLENGTH_SECTIONS}@.eval]
+
+-- Which location flags exist for each non-ego. Without COMPACT_LOCATION_STATE all of them do. With it, a section flag only
+-- exists for sections the car may use (NONEGO_ALLOWED_SECTIONS), a connector flag only if the connection is not certainly
+-- absent from the fixed road graph and both of its sections may be used. All other flags are constant 0 (see the declarations).
+@{
+@{
+   @{!COMPACT_LOCATION_STATE || @{nonego_may_use_sec_[i]_[sec]}@.scriptVar[1]}@.eval[0].setScriptVar[nonego_on_sec_alive_[i]_[sec]].nil
+   @{
+      @{[sec] != [sec2] && (!COMPACT_LOCATION_STATE || (!@{is_section_[sec2]_certainly_no_successor_of_section_[sec]}@.scriptVar[0] && @{nonego_may_use_sec_[i]_[sec]}@.scriptVar[1] && @{nonego_may_use_sec_[i]_[sec2]}@.scriptVar[1]))}@.eval[0].setScriptVar[nonego_con_alive_[i]_[sec]_[sec2]].nil
+   }@*.for[[sec2], 0, @{SECTIONS - 1}@.eval]
+}@**.for[[sec], 0, @{SECTIONS - 1}@.eval]
+}@***.for[[i], 0, @{NONEGOS - 1}@.eval]
+
+-- Whether two non-egos can ever be on the same seclet: they need an allowed section in common (seclets are sections and connectors between them).
+@{
+@{
+   @{@{@{nonego_on_sec_alive_[i]_[sec]}@.scriptVar * @{nonego_on_sec_alive_[j]_[sec]}@.scriptVar}@*.for[[sec], 0, @{SECTIONS - 1}@.eval, 1, +] > 0}@.eval[0].setScriptVar[nonego_pair_shares_[i]_[j]].nil
+}@**.for[[j], 0, @{NONEGOS - 1}@.eval]
+}@***.for[[i], 0, @{NONEGOS - 1}@.eval]
+
    @{
 VAR
       ego.a : integer;  -- Mock EGO interface...
@@ -67,7 +90,10 @@ VAR
     @{veh___6[i]9___.v}@*.scalingVariable[velocity] : integer;
 @{
    veh___6[i]9___.lane_coordinate : integer;
-}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
+}@******.if[@{UCD_COMPACT_ENCODING && !FINITE_LANE_COORDINATE}@.eval]
+@{
+   veh___6[i]9___.lane_coordinate : 0 .. @{2 * (NUM_TECHNICAL_LANES - 1)}@.eval[0];
+}@******.if[@{UCD_COMPACT_ENCODING && FINITE_LANE_COORDINATE}@.eval]
 @{#endif}@******.if[@{UCD_COMPACT_ENCODING}@.eval]
 
 @{
@@ -98,11 +124,17 @@ VAR
       INVAR veh___6[i]9___.traversion_from = -1 <-> veh___6[i]9___.traversion_to = -1;
 
       @{
-         VAR veh___6[i]9___.is_on_sec_[sec2] : 0..1;
+         @{VAR veh___6[i]9___.is_on_sec_[sec2] : 0..1;}@.if[@{nonego_on_sec_alive_[i]_[sec2]}@.scriptVar]
+         @{DEFINE veh___6[i]9___.is_on_sec_[sec2] := 0;}@.if[@{!@{nonego_on_sec_alive_[i]_[sec2]}@.scriptVar}@.eval]
          INVAR (veh___6[i]9___.is_on_sec_[sec2] = 1) <-> (veh___6[i]9___.on_straight_section = [sec2]);
          @{
             @{
             VAR veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] : 0..1;
+            }@.if[@{nonego_con_alive_[i]_[sec]_[sec2]}@.scriptVar]
+            @{
+            DEFINE veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] := 0;
+            }@.if[@{[sec] != [sec2] && !@{nonego_con_alive_[i]_[sec]_[sec2]}@.scriptVar}@.eval]
+            @{
             INVAR (veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] = 1) <-> (veh___6[i]9___.traversion_from = [sec] & veh___6[i]9___.traversion_to = [sec2]);
             }@.if[@{[sec] != [sec2]}@.eval]
          }@*.for[[sec], 0, @{SECTIONS - 1}@.eval]
@@ -116,7 +148,8 @@ VAR
          @{@{@{+ veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2]}@.if[@{[sec] != [sec2]}@.eval]}@*.for[[sec], 0, @{SECTIONS - 1}@.eval]}@**.for[[sec2], 0, @{SECTIONS - 1}@.eval] = 1;
 
       @{
-         TRANS veh___6[i]9___.time_since_last_lc < min_time_between_lcs @{| abs(veh___6[i]9___.v) < @{UCD_MIN_VELOCITY_TO_ALLOW_LC}@.velocityWorldToEnvModelConst }@****.if[@{UCD}@.eval] -> veh___6[i]9___.lane_unchanged;
+         -- A vehicle between two lanes may finish its lane change while speeding up again, otherwise it is trapped at a section end in front of a connector.
+         TRANS veh___6[i]9___.time_since_last_lc < min_time_between_lcs @{| abs(veh___6[i]9___.v) < @{UCD_MIN_VELOCITY_TO_ALLOW_LC}@.velocityWorldToEnvModelConst & (veh___6[i]9___.lane_single | abs(next(veh___6[i]9___.v)) < @{UCD_MIN_VELOCITY_TO_ALLOW_LC}@.velocityWorldToEnvModelConst) }@****.if[@{UCD}@.eval] -> veh___6[i]9___.lane_unchanged;
          TRANS veh___6[i]9___.lane_unchanged | veh___6[i]9___.lane_move_down | veh___6[i]9___.lane_move_up;
       }@******.if[@{SIMPLE_LC}@.eval]
 
@@ -345,8 +378,14 @@ veh___6[i]9___.halber_tacho := 0;
 -- esac;
 
 @{
+@{
 DEFINE veh_[i]_and_veh_[j]_on_same_seclet := 
 veh___6[i]9___.on_straight_section = veh___6[j]9___.on_straight_section & veh___6[i]9___.traversion_from = veh___6[j]9___.traversion_from & veh___6[i]9___.traversion_to = veh___6[j]9___.traversion_to;
+}@.if[@{!COMPACT_LOCATION_STATE || @{nonego_pair_shares_[i]_[j]}@.scriptVar}@.eval]
+@{
+-- Cars [i] and [j] have no seclet in common, so they are never on the same seclet.
+DEFINE veh_[i]_and_veh_[j]_on_same_seclet := FALSE;
+}@.if[@{COMPACT_LOCATION_STATE && !@{nonego_pair_shares_[i]_[j]}@.scriptVar}@.eval]
 
 DEFINE veh_[j]_and_veh_[i]_on_same_seclet := veh_[i]_and_veh_[j]_on_same_seclet;
 
@@ -366,7 +405,7 @@ INVAR -- Non-Ego cars may not "jump" over each other.
        !(veh___6[i]9___.laterally_overlapping_with_veh_[j] & (veh___6[j]9___.prev_abs_pos < veh___6[i]9___.prev_abs_pos) & (veh___6[j]9___.abs_pos >= veh___6[i]9___.abs_pos)) &
        !(veh___6[i]9___.laterally_overlapping_with_veh_[j] & (veh___6[i]9___.prev_abs_pos < veh___6[j]9___.prev_abs_pos) & (veh___6[i]9___.abs_pos >= veh___6[j]9___.abs_pos)));
 	
-}@.for[[j], 0, @{[i]}@.sub[1]]}@**.for[[i], 0, @{NONEGOS - 1}@.eval]
+}@*.for[[j], 0, @{[i]}@.sub[1]]}@**.for[[i], 0, @{NONEGOS - 1}@.eval]
 
 -- Collision checks for cars on different straight connectors whose lanes cross (e.g., two roads crossing in a junction).
 -- Only fixed sections with fixed straight connectors (collinear, same angle) are considered; other connectors (turns) are ignored.
@@ -738,6 +777,7 @@ ASSIGN
 
     -- ### Future pos is straight section ###
        @{
+         @{
          next(veh___6[i]9___.is_on_sec_[sec2]) := case
              @{@{ -- TODO: Only add case if lane allows traversal in that direction
                 @{@{section_[sec2]_end > 0 &}@******.if[@{ALLOW_ZEROLENGTH_SECTIONS}@.eval] veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] = 1 & veh___6[i]9___.lane_[lane] & veh___6[i]9___.next_abs_pos > arclength_from_sec_[sec]_to_sec_[sec2]_on_lane_[lane] : 1;}@.if[@{[sec] != [sec2]}@.eval]
@@ -747,6 +787,7 @@ ASSIGN
              veh___6[i]9___.is_on_sec_[sec2] = 1 & (veh___6[i]9___.next_abs_pos > section_[sec2]_end | veh___6[i]9___.next_abs_pos < 0) : 0;
              TRUE : veh___6[i]9___.is_on_sec_[sec2];
           esac;
+         }@.if[@{nonego_on_sec_alive_[i]_[sec2]}@.scriptVar]
        }@***.for[[sec2], 0, @{SECTIONS - 1}@.eval]
     
     -- ## Future pos is curved junction ##
@@ -773,7 +814,7 @@ ASSIGN
                    }@***.for[[lane], 0, @{NUM_TECHNICAL_LANES - 1}@.eval]
                    TRUE : veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2]; -- Stay on this junction as long as not passed over the end.
                 esac;
-             }@.if[@{[sec] != [sec2]}@.eval]
+             }@.if[@{nonego_con_alive_[i]_[sec]_[sec2]}@.scriptVar]
              }@****.for[[sec], 0, @{SECTIONS - 1}@.eval]
        }@*****.for[[sec2], 0, @{SECTIONS - 1}@.eval]
 
@@ -793,8 +834,8 @@ ASSIGN
           INVAR (veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] = 1) -> (veh___6[i]9___.v <= @{20}@.velocityWorldToEnvModelConst & veh___6[i]9___.lane_single);
              )@
           }@******.if[@{UCD && UCD_EXP_NUM == 11}@.eval]
-          }@.if[@{[sec] != [sec2]}@.eval]
-          @{TRANS next(veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2]) = 1 -> next(veh___6[i]9___.lane_single);}@.if[@{[sec] != [sec2]}@.eval]
+          }@.if[@{nonego_con_alive_[i]_[sec]_[sec2]}@.scriptVar]
+          @{TRANS next(veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2]) = 1 -> next(veh___6[i]9___.lane_single);}@.if[@{nonego_con_alive_[i]_[sec]_[sec2]}@.scriptVar]
        }@**.for[[sec], 0, @{SECTIONS - 1}@.eval]
     }@***.for[[sec2], 0, @{SECTIONS - 1}@.eval]
 }@****.for[[i], 0, @{NONEGOS - 1}@.eval]

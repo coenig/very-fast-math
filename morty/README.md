@@ -310,8 +310,19 @@ the `UCD_VISU_` prefix. Keep task-only differences in
 [master_templates](master_templates), inheriting shared settings from the central config. Do not introduce CLI overrides
 or a CLI/template precedence hierarchy for template-owned parameters.
 
-Videos are written under `<generated_path>/videos`. To reproduce a single run, set
+Videos are written under `<generated_path>/videos` as `vid_<run ID>`, with `_crashed` and/or
+`_blind<n>` inserted for runs with crashed or blind steps (`_interrupted` for an aborted run).
+Only the files recorded by that run are renamed. Run IDs restart with `--press`, so videos of earlier
+batches stay in the folder; a same-named one is replaced. To reproduce a single run, set
 `UCD_START_SEED` to its seed (shown in the status strip and in `results.txt`) and use `-n 1`.
+
+Each `results.txt` line ends with `[<n> blind; |<cycle>|...|]`, one entry per planning cycle: the
+selected configuration's priority index, or `X` if no configuration found a plan. A model-checking
+query that hits the 300-second limit (live and selective queries, including the persistent solver)
+counts as "no plan", but it is reported: a warning names the configuration, a blind cycle prints
+`No CEX found (<n> MC queries timed out)` and is logged as `T` instead of `X`, and runs with
+timeouts add `<n> MC timeouts;` after the blind count. The live native job signals a timeout with
+an `mc_timeout.txt` marker in the configuration's work folder.
 Selective queries use the live native planning
 backend in both modes; regular mode still produces visualization and diagnostic outputs. Its
 per-configuration nuXmv runtime plots have missing samples for selective queries, since the live
@@ -481,7 +492,8 @@ python3 -m morty.morty --live --num_runs 1
 ```
 
 For task 11, input mapping assumes the existing straight-through routes (0 to 1 and
-2 to 3); it does not support turning through the junction. If an observed vehicle
+2 to 3); it does not support turning through the junction (see
+[JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md)). If an observed vehicle
 is already above the connector speed limit, the model requires it to slow down
 while remaining on that connector; entering above the limit is still forbidden.
 
@@ -627,6 +639,36 @@ model completion condition, not the continuous Python goal. Median cycles were
 0.36-0.50 s: this does not meet the 100 ms target or certify rare-event safety.
 Build/run instructions, supported settings, measurements, and reproduction commands
 are in [morty/SMV_ENCODING_EVALUATION.md](morty/SMV_ENCODING_EVALUATION.md).
+
+#### Compact Junction Location State
+Task 11 also enables three opt-in template parameters that stop the model from carrying
+structure no vehicle can use. They are set in
+[master_templates/task_11.tpl.json](master_templates/task_11.tpl.json) and default to off in the
+native parameter template, so every other task generates the same model as before.
+
+- `COMPACT_LOCATION_STATE`: a location flag is declared only for seclets a car can occupy.
+  Connections that are certainly absent from the fixed road graph and, per car, sections outside
+  `NONEGO_ALLOWED_SECTIONS` become constant 0 (no variable, no transition rules, no constraints).
+  Cars without a section in common are never on the same seclet, which removes their collision and
+  ordering constraints. Requires `ALLOW_ZEROLENGTH_SECTIONS` to be `false`.
+- `NONEGO_ALLOWED_SECTIONS`: optional map from car id to the sections that car can ever occupy,
+  in the nesting of `FIXED_SECTION_CONNECTORS`. Task 11 lists cars 0, 2, 4 and 6 on sections 0 and 1 and
+  cars 1, 3, 5 and 7 on sections 2 and 3, matching the goal and the recycling. Cars without an entry
+  stay unrestricted, so raising `NONEGOS` stays correct, only less pruned. A car observed outside its
+  sections has no initial state, so such a query is infeasible (a blind step) rather than unsafe.
+- `FINITE_LANE_COORDINATE`: with `UCD_COMPACT_ENCODING`, declares the lane coordinate as `0 .. 2 * (lanes - 1)`
+  instead of an unbounded integer with bounds.
+
+On eight cars this is about 5-6x faster per solve at identical first witness depths; see
+[LOCATION_STATE_EVALUATION.md](LOCATION_STATE_EVALUATION.md) for measurements, validation,
+limitations and the evaluator ([evaluate_location_state.py](evaluate_location_state.py)), and
+[JUNCTION_MC_PROFILE_AND_ABLATIONS.md](JUNCTION_MC_PROFILE_AND_ABLATIONS.md) for the profile, the ablations and the
+dead ends behind it. To restore the previous
+model set `COMPACT_LOCATION_STATE` and `FINITE_LANE_COORDINATE` to `false` in the task overlay and regenerate
+(`NONEGO_ALLOWED_SECTIONS` is then ignored). Allowing cars to turn needs the sets and the add-on that forbids
+turning revisited, and more: see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md), which evaluates a
+bounding-box collision encoding for the two turns offline (about 1.7x to 2.8x the model-checking time of a straight
+query, no overlapping vehicle boxes in any of the 90 witnesses checked) and lists what a live run still lacks. Nothing of it is enabled.
 
 #### Safety and Configuration-Pool Evaluation
 The subsequent 40-trial study found blind initial states even with all 16 configurations,

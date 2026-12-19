@@ -1,5 +1,6 @@
 import ast
 import contextlib
+import glob
 import io
 import json
 import os
@@ -159,6 +160,15 @@ class LiveModeTests(unittest.TestCase):
                          'LTLSPEC G !(TRUE & x = 2);')
         with self.assertRaisesRegex(ValueError, 'INVARSPEC or LTLSPEC'):
             helper.shortcut_spec('SPEC x;', '& x = 2')
+
+    @staticmethod
+    def mc_timeout_definitions(module):
+        # The MC-timeout helpers and globals that run_planning_script and run_persistent_query use.
+        return [node for node in module.body
+                if isinstance(node, ast.FunctionDef) and node.name in (
+                    'report_mc_timeout', 'clear_mc_timeout_markers', 'collect_mc_timeout_markers')
+                or isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) in (
+                    'MC_TIMEOUT_MARKER', 'cycle_mc_timeouts')]
 
     @staticmethod
     def junction_waypoint(*cars):
@@ -982,7 +992,8 @@ class LiveModeTests(unittest.TestCase):
         car = Vehicle(None, [111.0, 0.0])
         blocker = Vehicle(None, [80.0, 0.0])
         self.assertEqual(helper.recycle_junction_vehicles([car, blocker], frames, lengths, 2, 4), [0])
-        np.testing.assert_allclose(car.position, [69, 0], atol=1e-8)
+        # The preferred spot 80 overlaps the blocker's 5 m clearance circle (radius sum ~12.2 m).
+        np.testing.assert_allclose(car.position, [67, 0], atol=1e-8)
         car.position[:] = [111, 0]
         blocker.position[:] = [30, 0]
         self.assertEqual(helper.recycle_junction_vehicles([car, blocker], frames, lengths, 2, 4), [0])
@@ -1056,7 +1067,8 @@ class LiveModeTests(unittest.TestCase):
         other = Vehicle(None, [80, 4])
         self.assertEqual(helper.recycle_junction_vehicles([car], frames, {0: 100}, 2, 4,
                                                           collision_vehicles=[car, other]), [0])
-        np.testing.assert_allclose(car.position, [70, 0], atol=1e-8)
+        # Default 5 m clearance: the centers must be more than ~12.2 m apart, i.e. x < 80 - 11.5.
+        np.testing.assert_allclose(car.position, [68, 0], atol=1e-8)
 
     def test_junction_runs_start_as_one_recycled_wave(self):
         import numpy as np
@@ -1137,6 +1149,15 @@ class LiveModeTests(unittest.TestCase):
         settings = helper.load_run_settings(task['!#TEMPLATE'])
         self.assertEqual(settings['junction_recycle_junction_margin'], -12.0)
         self.assertEqual(settings['junction_recycle_preferred_offset'], -5.0)
+
+    def test_task_11_allowed_sections_follow_the_alternating_routes(self):
+        template = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())['!#TEMPLATE']
+        self.assertIs(template['COMPACT_LOCATION_STATE'], True)
+        self.assertIs(template['FINITE_LANE_COORDINATE'], True)
+        entries = re.findall(r'@\(@\((\d+)\)@@\(@\((\d+)\)@@\((\d+)\)@\)@\)@', template['NONEGO_ALLOWED_SECTIONS'])
+        # Even cars drive 0 -> 1 and odd cars 2 -> 3, like the goal and the junction recycling.
+        self.assertEqual([tuple(map(int, entry)) for entry in entries],
+                         [(car, 2 * (car % 2), 2 * (car % 2) + 1) for car in range(template['NONEGOS'])])
 
     def test_driver_passes_junction_position_settings_to_initial_wave(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
@@ -1388,6 +1409,13 @@ class LiveModeTests(unittest.TestCase):
             freeze_parked('', main, 1)
         source = 'original boundary-sensitive model'
         self.assertEqual(freeze_parked(source, main.replace('= 42;', '= -1;'), 1), (source, []))
+        lanes = 'INIT env.veh___609___.lane_b0;\n' + ''.join(
+            f'INIT !env.veh___609___.lane_b{bit};\n' for bit in range(1, 12))
+        declarations = ''.join(f'veh___609___.{name} : integer;\n' for name in ('v', 'a', 'abs_pos', 'prev_abs_pos'))
+        declarations += ''.join(f'veh___609___.lane_b{bit} : boolean;\n' for bit in range(12))
+        lane_hold = ('TRANS veh___609___.time_since_last_lc < min_time_between_lcs | abs(veh___609___.v) < 2 '
+                     '& (veh___609___.lane_single | abs(next(veh___609___.v)) < 2) -> veh___609___.lane_unchanged;\n')
+        self.assertEqual(freeze_parked(declarations + lane_hold, main + lanes, 1)[1], [0])
 
     def test_smv_transformation_cache_tracks_parked_inputs_only(self):
         from .evaluate_smv_encodings import transformation_key
@@ -1425,6 +1453,354 @@ class LiveModeTests(unittest.TestCase):
         self.assertIn('env.cnt != 1', pinned)
         self.assertIn('env.veh___609___.abs_pos = 12', pinned)
         self.assertNotIn('lane_coordinate', pinned)
+
+    def test_location_state_evaluator_reads_queries_traces_and_goals(self):
+        from .evaluate_location_state import full_goal, observation_block, read_trace, statements
+
+        self.assertEqual(statements('VAR a : 0..1; -- hidden; comment\nDEFINE b := a;'), ['VAR a : 0..1', 'DEFINE b := a'])
+        goal = full_goal(3)
+        self.assertIn('env.veh___609___.is_on_sec_1 = 1', goal)
+        self.assertIn('env.veh___619___.is_on_sec_3 = 1', goal)
+        self.assertIn('env.veh___629___.is_on_sec_1 = 1', goal)
+        main = 'INIT env.veh___609___.abs_pos = 10;\nINIT env.veh___609___.lane_b1;\nINIT !env.veh___619___.lane_b0;\n'
+        output = ('-> State: 1.1 <-\n env.veh___609___.abs_pos = 12\n env.veh___619___.lane_b0 = TRUE\n'
+                  '-> State: 1.2 <-\n env.veh___609___.lane_b1 = FALSE\n')
+        first, second = read_trace(output, main)
+        self.assertEqual((first['env.veh___609___.abs_pos'], first['env.veh___609___.lane_b1']), (12, True))
+        self.assertTrue(first['env.veh___619___.lane_b0'])
+        self.assertEqual(second['env.veh___609___.abs_pos'], 12)
+        self.assertFalse(second['env.veh___609___.lane_b1'])
+        with TemporaryDirectory() as folder:
+            query = Path(folder) / 'cycle.txt'
+            query.write_text('a\n-- INIT CONSTRAINTS\nINIT x;\n-- EO INIT CONSTRAINTS\nb\n')
+            self.assertEqual(observation_block(query), '-- INIT CONSTRAINTS\nINIT x;\n-- EO INIT CONSTRAINTS')
+            query.write_text('INIT x;\n')
+            with self.assertRaisesRegex(ValueError, 'INIT CONSTRAINTS'):
+                observation_block(query)
+
+    def junction_geometry_config(self):
+        template = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())['!#TEMPLATE']
+        config = {key: template[key] for key in ('FIXED_SECTION_IDs', 'FIXED_SECTION_SOURCE_Xs', 'FIXED_SECTION_SOURCE_Ys',
+                                                 'FIXED_SECTION_ANGLEs', 'FIXED_SECTION_LENGTHs', 'NUMLANES')}
+        config.update({'DISTANCESCALING': 4000, 'VEHICLE_LENGTH': 16, 'VEHICLE_WIDTH': 358, 'LANE_WIDTH': 400,
+                       'LATERAL_LC_GRANULARITY': 0})
+        return config
+
+    def junction_geometry(self):
+        from .junction_conflict_geometry import Junction
+
+        return Junction(self.junction_geometry_config())
+
+    def test_junction_geometry_connector_lengths_and_the_templates_mirrored_lanes(self):
+        from .junction_conflict_geometry import template_connector_units
+
+        junction = self.junction_geometry()
+        simulation = {name: [round(junction.connector_units(name, lane)) for lane in range(3)]
+                      for name in ('c01', 'c03', 'c23', 'c21')}
+        self.assertEqual(simulation, {'c01': [120] * 3, 'c23': [120] * 3, 'c03': [68, 92, 117], 'c21': [117, 92, 68]})
+        # arclength_from_sec_0_to_sec_3_on_lane_k of the generated task-11 model is 116, 92, 68 (68, 92, 116 for
+        # 2 to 1): the length of the opposite lane, rounded to whole metres, because the template passes the lane
+        # index unmirrored to the native function.
+        for name, generated in (('c03', [116, 92, 68]), ('c21', [68, 92, 116])):
+            for lane, constant in enumerate(generated):
+                self.assertEqual(template_connector_units(junction, name, lane), constant)
+                self.assertEqual(junction.model_length_units(name, 2 - lane), constant)  # after the lane order is fixed
+
+    def test_junction_geometry_spacing_rule_is_exact_on_straight_lanes_and_leaks_on_tight_curves(self):
+        from .junction_conflict_geometry import spacing_gaps
+
+        junction = self.junction_geometry()
+        limit = junction.veh_length_units
+        gaps = spacing_gaps(junction)
+        self.assertEqual(limit, 64)
+        for seclet in ('s0', 's1', 's2', 's3', 'c01', 'c23'):
+            self.assertLessEqual(max(gap for (name, _), gap in gaps.items() if name == seclet), limit)
+        # The end edges of two boxes on a curve fan out, so their corners overlap up to two units beyond the rule.
+        self.assertGreater(gaps[('c03', 4)], limit)
+        self.assertGreater(gaps[('c21', 0)], limit)
+        self.assertLessEqual(max(gaps.values()), limit + 3)
+
+    def test_junction_geometry_boxes_overlap_like_the_collision_rules_expect(self):
+        from .junction_conflict_geometry import box_depth
+
+        junction = self.junction_geometry()
+
+        def depth(first, lane_first, position_first, second, lane_second, position_second):
+            centres_a, headings_a = junction.pose_along(first, lane_first, [position_first])
+            centres_b, headings_b = junction.pose_along(second, lane_second, [position_second])
+            return float(box_depth(junction.corners(centres_a, headings_a), headings_a,
+                                   junction.corners(centres_b, headings_b), headings_b)[0, 0])
+
+        # Boxes of 16 m (64 units) on the same lane overlap exactly when the positions are closer than 64 units. The
+        # depth is the smallest overlap over the separating axes, so it is capped by the box width of 3.58 m.
+        self.assertAlmostEqual(depth('s0', 2, 300, 's0', 2, 356), 2.0, places=3)
+        self.assertAlmostEqual(depth('s0', 2, 300, 's0', 2, 340), 3.58, places=3)
+        self.assertAlmostEqual(depth('s0', 2, 300, 's0', 2, 364), 0.0, places=3)
+        self.assertAlmostEqual(depth('s0', 2, 300, 's0', 2, 380), -4.0, places=3)
+        # Neighbouring half lanes are 2 m apart (box width 3.58 m), lanes one full lane apart 4 m.
+        self.assertAlmostEqual(depth('s0', 2, 300, 's0', 3, 300), 1.58, places=3)
+        self.assertLess(depth('s0', 2, 300, 's0', 4, 300), 0.0)
+        # The straight and the turning connector leave section 0 together, so they overlap at their start only.
+        self.assertGreater(depth('c01', 2, 10, 'c03', 2, 10), 3.0)
+        self.assertLess(depth('c01', 2, 110, 'c03', 2, 10), 0.0)
+
+    def test_junction_zone_boxes_close_the_turn_conflicts_the_straight_rules_miss(self):
+        from .junction_conflict_geometry import rule_coverage
+
+        junction = self.junction_geometry()
+        rules = {'same', 'route_straight'}
+        coverage = lambda zones, pair: rule_coverage(junction, rules, zones, 1, 4, 8.0, 0.05, only=[pair])[0]
+        _, _, overlap, flagged, _ = coverage(set(), 'c01:c03')
+        self.assertGreater(overlap, 0)
+        self.assertEqual(flagged, 0)  # no rule relates the diverging straight and turn connectors
+        _, _, overlap, flagged, extra = coverage({('c01', 'c03')}, 'c01:c03')
+        self.assertEqual(flagged, overlap)  # one box per lane pair covers every overlapping position pair
+        self.assertLess(extra, overlap)  # at the price of at most the overlap area again
+        _, _, overlap, flagged, _ = coverage(set(), 's0:c01')
+        self.assertEqual(flagged, overlap)  # the straight route rule is exact for straight pairs
+
+    def test_junction_zones_of_the_largest_vehicle_cover_smaller_vehicles_but_not_the_reverse(self):
+        from .junction_conflict_geometry import Junction, size_coverage
+
+        large = self.junction_geometry()
+        small = Junction(dict(self.junction_geometry_config(), VEHICLE_LENGTH=9, VEHICLE_WIDTH=232))
+        uncovered, needed, zone_cells = size_coverage(large, small, 1, 4, 8.0, 0.05, only=['c01:c03', 'c03:c03'])
+        self.assertEqual(uncovered, 0)
+        self.assertGreater(zone_cells, needed)  # the zones of the large vehicle are conservative for the small one
+        uncovered, _, _ = size_coverage(small, large, 1, 4, 8.0, 0.05, only=['c01:c03', 'c03:c03'])
+        self.assertGreater(uncovered, 0)
+
+    def test_junction_witness_check_reports_overlapping_vehicle_boxes(self):
+        from .junction_conflict_geometry import substep_overlaps, witness_overlaps
+
+        junction = self.junction_geometry()
+
+        def state(positions, connectors=()):
+            """Even cars on section 0 and odd cars on section 2 (lane coordinate 2), except for the connector cars."""
+            result = {}
+            for car, position in enumerate(positions):
+                prefix = f'env.veh___6{car}9___.'
+                origin, target = dict(connectors).get(car, (-1, -1))
+                result.update({prefix + 'abs_pos': position, prefix + 'lane_coordinate': 2,
+                               prefix + 'on_straight_section': -1 if origin >= 0 else 2 * (car % 2),
+                               prefix + 'traversion_from': origin, prefix + 'traversion_to': target})
+            return result
+
+        apart = state([300, 300, 200, 200, 100, 100, 0, 0])
+        close = state([300, 300, 330, 200, 100, 100, 0, 0])
+        found = witness_overlaps(junction, [close, apart, close], 8, 0.3)  # state 0 is the exempt observation
+        self.assertEqual([entry[:5] for entry in found], [(2, 0, 2, 's0', 's0')])
+        self.assertAlmostEqual(found[0][5], 3.58, places=2)
+        diverging = state([10, 300, 10, 200, 100, 100, 0, 0], connectors={0: (0, 1), 2: (0, 3)})
+        found = witness_overlaps(junction, [apart, diverging], 8, 0.3)
+        self.assertEqual([entry[:5] for entry in found], [(1, 0, 2, 'c01', 'c03')])
+
+        # The straight connectors cross in the middle (station 60 of both): two cars that drive through the crossing in
+        # one step are far from it at both ends of the step, but their boxes meet halfway through.
+        before = state([10, 10], connectors={0: (0, 1), 1: (2, 3)})
+        after = state([110, 110], connectors={0: (0, 1), 1: (2, 3)})
+        self.assertEqual(witness_overlaps(junction, [before, after], 2, 0.001), [])
+        inside = substep_overlaps(junction, [before, after], 2, (0.25, 0.5, 0.75), 0.001)
+        # Boxes are 16 m long, so the cars overlap at a quarter, half and three quarters of the step alike.
+        self.assertEqual([entry[:6] for entry in inside],
+                         [(0, fraction, 0, 1, 'c01', 'c23') for fraction in (0.25, 0.5, 0.75)])
+        self.assertGreater(inside[1][6], 3.0)
+        self.assertEqual(substep_overlaps(junction, [before, state([60, 20], connectors={0: (0, 1), 1: (2, 3)})], 2,
+                                          (0.25, 0.5, 0.75), 0.001), [])  # the second car is far behind the first
+
+    def test_junction_geometry_command_line_prints_connector_lengths(self):
+        from . import junction_conflict_geometry as geometry
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.json'
+            path.write_text(json.dumps({geometry.DEFAULT_CONFIG_NAME: self.junction_geometry_config()}))
+            output = io.StringIO()
+            with patch('sys.argv', ['junction_conflict_geometry', 'lengths', '--config', str(path)]), \
+                    contextlib.redirect_stdout(output):
+                geometry.main()
+        self.assertIn('c03: simulation [67.6, 92.2, 116.8]  template constants [116.0, 92.0, 68.0]', output.getvalue())
+
+    def test_junction_geometry_mapping_errors_show_the_centre_line_arclength_off_on_outer_lanes(self):
+        from . import junction_conflict_geometry as geometry
+
+        errors = geometry.mapping_errors(self.junction_geometry(), 2.0)
+        for connector in ('c03', 'c21'):
+            self.assertLess(errors[connector, 1][0], 0.1)  # the centre lane is the centre line
+            for lane in (0, 2):
+                centre_line, scaled, _ = errors[connector, lane]
+                self.assertGreater(centre_line, 20.0)  # 23 to 24 units, almost 6 m, as the native mapping does it
+                self.assertLess(scaled, 2.0)  # best_rel x the car's own lane length is off by 1.4 units at most
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.json'
+            path.write_text(json.dumps({geometry.DEFAULT_CONFIG_NAME: self.junction_geometry_config()}))
+            output = io.StringIO()
+            with patch('sys.argv', ['junction_conflict_geometry', 'mapping', '--config', str(path), '--step', '2']), \
+                    contextlib.redirect_stdout(output):
+                geometry.main()
+        self.assertRegex(output.getvalue(), r'c03 lane 0 \(length +67\.6 units\): centre-line arclength is off by up to +2\d\.\d units')
+
+    def test_turn_control_constants_mirror_the_live_loop(self):
+        try:
+            from . import evaluate_turn_control as control
+        except ImportError as error:
+            self.skipTest(f'highway_env is not installed: {error}')
+        source = (Path(__file__).parent / 'morty.py').read_text()
+        constant = lambda name: float(re.search(rf'^{name}\s*=\s*([\d.]+)', source, re.M).group(1))
+        for name in ('ACCEL_RANGE', 'POLICY_FREQUENCY', 'MIN_LOOKAHEAD', 'PP_WHEELBASE'):
+            self.assertEqual(getattr(control, name), constant(name), name)
+        self.assertEqual(control.SIMULATION_FREQUENCY, int(re.search(r'"simulation_frequency":\s*(\d+)', source).group(1)))
+        self.assertIn('"speed_range": [0, maxspeed]', source)
+        task = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())['!#TEMPLATE']
+        self.assertEqual(control.SPEED_RANGE, (0.0, float(task['MAXSPEEDNONEGO'])))
+        self.assertIn('section_frames[0 if cnt % 2 == 0 else 2]', source)  # SOURCE_SECTION: the start section per parity
+        self.assertEqual(control.SOURCE_SECTION, {0: 0, 1: 2})
+
+    def test_turn_control_vehicle_frame_follows_the_turns_the_section_frame_loses(self):
+        try:
+            from . import evaluate_turn_control as control
+        except ImportError as error:
+            self.skipTest(f'highway_env is not installed: {error}')
+        import numpy as np
+
+        junction = self.junction_geometry()
+        plan, source = control.synthetic_plan(junction, 'c03')
+        self.assertEqual((plan[0][3], plan[-1][3], source), ('s0', 's3', 0))
+        self.assertEqual(control.synthetic_plan(junction, 'c21')[1], 2)
+        labels = control.phases(plan)
+        self.assertEqual(labels[:4], ['straight'] * 4)  # the approach, up to one step before the connector
+        self.assertEqual(set(labels[4:]), {'turn'})  # the connector and the exit road
+        frame = junction.frames[source]
+
+        def errors(rows, phase):
+            return [entry['error'] for entry, label in zip(rows, labels) if label == phase]
+
+        for mode in (control.step_rows, control.follow_rows):
+            rows = {controller: mode(plan, controller, frame, junction.lat_center) for controller in control.CONTROLLERS}
+            # The two frames coincide on the straight approach, which the live loop drives today.
+            self.assertAlmostEqual(max(errors(rows['section'], 'straight')), max(errors(rows['vehicle'], 'straight')), delta=0.1)
+        step = {controller: control.step_rows(plan, controller, frame, junction.lat_center) for controller in control.CONTROLLERS}
+        self.assertLess(max(errors(step['section'], 'straight')), 0.01)
+        self.assertGreater(max(errors(step['section'], 'turn')), 1.5)  # 1.85 m measured
+        self.assertLess(max(errors(step['vehicle'], 'turn')), 1.0)  # 0.84 m measured
+        self.assertGreater(np.mean(errors(step['section'], 'turn')), 1.5 * np.mean(errors(step['vehicle'], 'turn')))
+        follow = {controller: control.follow_rows(plan, controller, frame, junction.lat_center)
+                  for controller in control.CONTROLLERS}
+        self.assertGreater(max(errors(follow['section'], 'turn')), 3.0)  # 4.28 m measured: the car leaves the plan
+        self.assertLess(max(errors(follow['vehicle'], 'turn')), 2.0)  # 1.49 m measured
+        straight_plan, _ = control.synthetic_plan(junction, 'c01')
+        self.assertEqual(set(control.phases(straight_plan)), {'straight'})
+
+    @staticmethod
+    def turn_observation(cars):
+        """Observation block for [(on_straight_section, traversion_from, traversion_to)] per car."""
+        lines = []
+        for car, (section, origin, target) in enumerate(cars):
+            prefix = f'env.veh___6{car}9___.'
+            lines += [f'INIT {prefix}on_straight_section = {section};', f'INIT {prefix}traversion_from = {origin};',
+                      f'INIT {prefix}traversion_to = {target};']
+        return '-- INIT CONSTRAINTS\n' + '\n'.join(lines) + '\n-- EO INIT CONSTRAINTS'
+
+    def test_turn_evaluator_assigns_routes_only_to_cars_on_their_approach_section(self):
+        from .evaluate_turn_encodings import (allowed_sections_heap, assign_routes, parse_variant, route_pins,
+                                              route_sections)
+
+        # Cars 0 and 1 and 4 and 5 approach, car 2 is on its straight connector, car 3 left on its exit section.
+        block = self.turn_observation([(0, -1, -1), (2, -1, -1), (-1, 0, 1), (3, -1, -1), (0, -1, -1), (2, -1, -1)])
+        self.assertEqual(assign_routes(block, {0, 1, 2, 3}, 6), [3, 1, 1, 3, 1, 3])
+        self.assertEqual(assign_routes(block, set(), 6), [1, 3, 1, 3, 1, 3])
+        self.assertEqual(route_pins([3, 1, 1, 3, 1, 3], {0, 1, 2, 3}), ''.join(
+            f'INIT env.veh___6{car}9___.route_turn = {turn};\n' for car, turn in enumerate([1, 1, 0, 0])))
+        # A fixed exit gives the car its source section and the exit, free cars also the turn exit.
+        self.assertEqual(route_sections(4, exits=[3, 3, 1, 1]), {0: [0, 3], 1: [2, 3], 2: [0, 1], 3: [2, 1]})
+        self.assertEqual(route_sections(3, turners={1}), {0: [0, 1], 1: [2, 3, 1], 2: [0, 1]})
+        self.assertEqual(allowed_sections_heap({0: [0, 3], 1: [2, 3, 1]}),
+                         '@(@(0)@@(@(0)@@(3)@)@)@@(@(1)@@(@(2)@@(3)@@(1)@)@)@')
+        name, options = parse_variant('x=mode=frozen,turners=0+1,zones=2')
+        self.assertEqual((name, options['mode'], options['turners'], options['zones'], options['lanes']),
+                         ('x', 'frozen', '0+1', '2', 'fixed'))
+        for invalid in ('x=mode=sideways', 'x=colour=red', 'x=zones=0'):
+            with self.assertRaises(ValueError):
+                parse_variant(invalid)
+
+    def test_turn_evaluator_mirrors_lanes_and_emits_zones_only_for_alive_flags(self):
+        from .evaluate_turn_encodings import (mirror_connector_lanes, remove_turn_ban, route_variable_block,
+                                              summarise_results, zone_block)
+
+        constants = ''.join(f'arclength_from_sec_{a}_to_sec_{b}_on_lane_{lane} := {value};\n'
+                            for (a, b), values in {(0, 1): [120, 120, 120], (0, 3): [116, 92, 68]}.items()
+                            for lane, value in enumerate(values))
+        mirrored = mirror_connector_lanes(constants)
+        self.assertIn('arclength_from_sec_0_to_sec_3_on_lane_0 := 68;', mirrored)
+        self.assertIn('arclength_from_sec_0_to_sec_3_on_lane_2 := 116;', mirrored)
+        self.assertIn('arclength_from_sec_0_to_sec_1_on_lane_1 := 120;', mirrored)
+
+        # Car 0 may use both exits, car 1 only its straight road, car 2 only the turn road of car 0.
+        model = '\n'.join(f'VAR veh___6{car}9___.{flag} : 0..1;' for car, flags in {
+            0: ['is_on_sec_0', 'is_on_sec_1', 'is_on_sec_3', 'is_traversing_from_sec_0_to_sec_1',
+                'is_traversing_from_sec_0_to_sec_3'],
+            1: ['is_on_sec_2', 'is_on_sec_3', 'is_traversing_from_sec_2_to_sec_3'],
+            2: ['is_on_sec_0', 'is_on_sec_3', 'is_traversing_from_sec_0_to_sec_3']}.items() for flag in flags)
+        text, stats = zone_block(model, self.junction_geometry(), 1, 'conn')
+        pairs = set(re.findall(r'DEFINE veh_(\d)_and_veh_(\d)_zone_(\w+?)_(c\d\d) :=', text))
+        # c01 x c03 for the cars on them, c03 x c23 for the turn and the straight road of the other parity, and
+        # c03 x c03 for the two cars on the tight turn (neighbouring lanes overlap although their centres are apart).
+        self.assertEqual(pairs, {('0', '2', 'c01', 'c03'), ('0', '1', 'c03', 'c23'), ('2', '1', 'c03', 'c23'),
+                                 ('0', '2', 'c03', 'c03')})
+        self.assertIn('INVAR cnt = 0 | !veh_0_and_veh_2_zone_c03_c03;', text)
+        self.assertEqual(stats['pairs'], len(pairs))
+        # Cars 0 and 2 can both be on the tight turn: the same-lane spacing band covers the corners that stick out
+        # beyond the model's one-vehicle-length spacing rule; car 1 has no flag for that connector.
+        self.assertEqual(stats['spacing'], 1)
+        band = re.search(r'DEFINE veh_0_and_veh_2_spacing_c03 := (.*);', text).group(1)
+        self.assertIn('veh___609___.is_traversing_from_sec_0_to_sec_3 = 1', band)
+        self.assertIn('veh___629___.lane_coordinate = 4 & abs(veh___609___.abs_pos - veh___629___.abs_pos) <= 6', band)
+        self.assertIn('INVAR cnt = 0 | !veh_0_and_veh_2_spacing_c03;', text)
+        self.assertNotIn('spacing_c01', text)  # the straight connectors need no band
+        self.assertTrue(re.search(r'DEFINE veh_0_zone_c01_l0_\d+_\d+ := veh___609___\.is_traversing_from_sec_0_to_sec_1 = 1 '
+                                  r'& veh___609___\.lane_coordinate = 0 & veh___609___\.abs_pos > \d+ '
+                                  r'& veh___609___\.abs_pos < \d+;', text))
+        flags = route_variable_block(model)
+        self.assertIn('FROZENVAR veh___609___.route_turn : 0 .. 1;', flags)
+        self.assertNotIn('veh___619___.route_turn', flags)
+        self.assertEqual(remove_turn_ban('a\nINVAR env.veh___609___.is_traversing_from_sec_0_to_sec_3 = 0 & '
+                                         'env.veh___609___.is_traversing_from_sec_2_to_sec_1 = 0;\nb\n'), 'a\nb\n')
+        results = [{'base': {'seconds': 10.0}, 'z': {'seconds': 20.0, 'overlaps': 0}, 'n': {'seconds': 30.0, 'overlaps': 5}},
+                   {'base': {'seconds': 10.0}, 'z': {'seconds': 10.0, 'overlaps': 0}, 'n': {'note': 'same as base'}}]
+        summary = summarise_results(results, ['z', 'n'], ['a', 'b'], zone_variants=['z'])
+        self.assertAlmostEqual(summary['ratios']['z'], 1.5)
+        self.assertAlmostEqual(summary['ratios']['n'], 3.0)
+        self.assertEqual((summary['overlaps']['n'], summary['overlap_violations']), (5, []))
+        results[0]['z']['overlaps'] = 2
+        self.assertEqual(summarise_results(results, ['z'], [], zone_variants=['z'])['overlap_violations'], ['z'])
+
+    def test_turn_evaluator_gives_the_two_turn_pair_its_own_box_count(self):
+        from .evaluate_turn_encodings import SLIVER_PAIR, parse_variant, zone_block
+
+        # Car 0 may take the right turn 0 -> 3 and car 1 the left turn 2 -> 1; their boxes touch in a thin diagonal.
+        model = '\n'.join(f'VAR veh___6{car}9___.{flag} : 0..1;' for car, flags in {
+            0: ['is_on_sec_0', 'is_on_sec_3', 'is_traversing_from_sec_0_to_sec_3'],
+            1: ['is_on_sec_2', 'is_on_sec_1', 'is_traversing_from_sec_2_to_sec_1']}.items() for flag in flags)
+        junction = self.junction_geometry()
+
+        def boxes(**options):
+            text = zone_block(model, junction, 1, 'conn', **options)[0]
+            return re.search(r'DEFINE veh_0_and_veh_1_zone_c03_c21 := (.*);', text).group(1).count(' | ') + 1
+
+        self.assertEqual(boxes(), 1)
+        self.assertGreater(boxes(pair_parts={SLIVER_PAIR: 8}), 1)
+        self.assertEqual(parse_variant('x=zones=1,sliver=16')[1]['sliver'], '16')
+        with self.assertRaises(ValueError):
+            parse_variant('x=zones=1,sliver=0')
+
+    def test_junction_witness_traces_use_their_own_main_file(self):
+        from .junction_conflict_geometry import trace_main
+
+        with TemporaryDirectory() as folder:
+            folder = Path(folder)
+            self.assertEqual(trace_main(folder / 'trace_q1.txt'), folder / 'main.smv')
+            (folder / 'main_q1.smv').write_text('INIT x;')
+            self.assertEqual(trace_main(folder / 'trace_q1.txt'), folder / 'main_q1.smv')
+            self.assertEqual(trace_main(folder / 'trace_q2.txt'), folder / 'main.smv')
 
     def test_json_run_settings_preserve_legacy_defaults(self):
         self.assertEqual(helper.load_run_settings({}), {
@@ -1806,7 +2182,7 @@ class LiveModeTests(unittest.TestCase):
 
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
         functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
-                     and node.name in ('show_sim_status', 'run_planning_script')]
+                     and node.name in ('show_sim_status', 'run_planning_script')] + self.mc_timeout_definitions(module)
         for dryrun, headless, description in [(False, False, 'full plan'),
                                               (False, False, 'shortcut 3'),
                                               (True, False, 'full plan'),
@@ -1830,7 +2206,8 @@ class LiveModeTests(unittest.TestCase):
                 context = Mock(side_effect=lambda **kwargs: contextlib.nullcontext(library))
                 namespace = {'args': SimpleNamespace(live=True, dryrun=dryrun, headless=headless),
                              'viz_state': state, 'env': env, 'global_counter': 4,
-                             'morty_script_context': context, 'sizeof': sizeof}
+                             'morty_script_context': context, 'sizeof': sizeof,
+                             'Path': Path, 'ucd_config_prios_str': [], 'generated_path_prefix': ''}
                 exec(compile(ast.Module(body=functions, type_ignores=[]), '<planning status>', 'exec'), namespace)
                 with patch.object(helper, 'perf_counter', side_effect=[1.0, 1.025]):
                     result = namespace['run_planning_script']('original script', create_string_buffer(100), description)
@@ -1855,8 +2232,10 @@ class LiveModeTests(unittest.TestCase):
         namespace = {'args': SimpleNamespace(live=True, dryrun=False), 'global_counter': 0,
                      'show_sim_status': status, 'sizeof': sizeof,
                      'viz_state': helper.VizState(),
-                     'morty_script_context': lambda **kwargs: contextlib.nullcontext(library)}
-        exec(compile(ast.Module(body=[function], type_ignores=[]), '<planning failure>', 'exec'), namespace)
+                     'morty_script_context': lambda **kwargs: contextlib.nullcontext(library),
+                     'Path': Path, 'ucd_config_prios_str': [], 'generated_path_prefix': ''}
+        exec(compile(ast.Module(body=[function] + self.mc_timeout_definitions(module), type_ignores=[]),
+                     '<planning failure>', 'exec'), namespace)
         with self.assertRaisesRegex(RuntimeError, 'solver failed'):
             namespace['run_planning_script']('script', create_string_buffer(100), 'full plan')
         status.assert_called_with('Cycle 1 | Planning interrupted or failed')
@@ -1866,7 +2245,7 @@ class LiveModeTests(unittest.TestCase):
 
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
         functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
-                     and node.name in ('run_planning_script', 'run_persistent_query')]
+                     and node.name in ('run_planning_script', 'run_persistent_query')] + self.mc_timeout_definitions(module)
         for trace in ['persistent trace', None]:
             with self.subTest(trace=trace), TemporaryDirectory() as folder:
                 prefix = str(Path(folder) / 'generated')
@@ -1901,6 +2280,86 @@ class LiveModeTests(unittest.TestCase):
                 state.finish_mc_cycle()
                 self.assertAlmostEqual(state.last_mc_ms, 50.0 if trace is not None else 40.0)
                 self.assertAlmostEqual(state.mc_config_seconds['_primary'], 0.05 if trace is not None else 0.04)
+
+    def test_mc_timeouts_are_reported_separately_from_no_plan(self):
+        from ctypes import create_string_buffer, sizeof
+
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ('run_planning_script', 'run_persistent_query')] + self.mc_timeout_definitions(module)
+        with TemporaryDirectory() as folder:
+            prefix = str(Path(folder) / 'generated')
+            for config in ['_primary', '_fallback']:
+                Path(prefix + config).mkdir()
+                (Path(prefix + config) / 'script.cmd').write_text('msat_check_invar_bmc -k 30\n')
+            marker = Path(prefix + '_fallback') / 'mc_timeout.txt'
+            native_timeout = []
+
+            def native_call(script, result, size):
+                if script.startswith(b'@{config.json}@'):
+                    self.assertFalse(marker.exists())
+                    if native_timeout:
+                        marker.write_text('300')  # As the native live job does when nuXmv hits its limit.
+                return b''
+
+            library = SimpleNamespace(expandScript=Mock(side_effect=native_call))
+            pool = SimpleNamespace(check=Mock(), timeout=300)
+            namespace = {'args': SimpleNamespace(live=False, dryrun=False), 'global_counter': 0,
+                         'show_sim_status': Mock(), 'sizeof': sizeof, 'Path': Path,
+                         'viz_state': helper.VizState(), 'persistent_pool': pool,
+                         'morty_script_context': lambda **kwargs: contextlib.nullcontext(library),
+                         'ucd_config_prios_str': ['_primary', '_fallback'], 'generated_path_prefix': prefix}
+            exec(compile(ast.Module(body=functions, type_ignores=[]), '<mc timeouts>', 'exec'), namespace)
+            native = lambda: namespace['run_planning_script'](
+                '@{config.json}@.runMCJobs[16]', create_string_buffer(100), 'full plan', '_fallback')
+            persistent = lambda: namespace['run_persistent_query'](
+                'solve', 'output', create_string_buffer(100), 'full plan', '_primary')
+            timeouts = namespace['cycle_mc_timeouts']
+
+            marker.write_text('300')  # Stale marker of an earlier query.
+            native()
+            self.assertEqual(timeouts, [])
+            pool.check.side_effect = RuntimeError('nuXmv exited')
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                persistent()
+            self.assertEqual(timeouts, [])
+            self.assertIn('persistent nuXmv query failed for _primary: nuXmv exited', output.getvalue())
+
+            native_timeout.append(True)
+            pool.check.side_effect = TimeoutError('nuXmv did not answer within 300 s')
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                native()
+                persistent()
+            self.assertEqual(timeouts, ['_fallback', '_primary'])
+            self.assertFalse(marker.exists())
+            self.assertEqual(output.getvalue().splitlines(), [
+                f'Warning: nuXmv query for {name} timed out after 300 s; counting it as no plan.'
+                for name in timeouts])
+            self.assertEqual((Path(prefix + '_primary') / 'debug_trace_array.txt').read_text(), '')
+
+    def test_run_videos_are_renamed_without_touching_earlier_batches(self):
+        module = ast.parse(Path(__file__).with_name('morty.py').read_text())
+        functions = [node for node in module.body if isinstance(node, ast.FunctionDef)
+                     and node.name in ('_video_files', '_rename_recorded_videos')]
+        namespace = {'glob': glob, 'os': os}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), '<video names>', 'exec'), namespace)
+        with TemporaryDirectory(prefix='videos[1]') as folder:
+            earlier = ['vid_4-episode-0.mp4', 'vid_4.mp4', 'vid_4_blind1-episode-0.mp4', 'vid_4_crashed-episode-0.mp4',
+                       'vid_40-episode-0.mp4', 'vid_1-episode-0.mp4']
+            for name in earlier:
+                (Path(folder) / name).write_text('earlier batch')
+            before = namespace['_video_files'](folder, 'vid_4')
+            self.assertEqual(sorted(Path(path).name for path in before), ['vid_4-episode-0.mp4', 'vid_4.mp4'])
+
+            video = Path(folder) / 'vid_4-episode-0.mp4'  # The recorder overwrites the same-named earlier video.
+            video.write_text('this run')
+            os.utime(video, ns=(before[str(video)] + 10**9,) * 2)
+            renamed = namespace['_rename_recorded_videos'](folder, 'vid_4', '_blind1', before)
+            self.assertEqual(renamed, [str(Path(folder) / 'vid_4_blind1-episode-0.mp4')])
+            self.assertEqual(sorted(path.name for path in Path(folder).iterdir()),
+                             sorted(set(earlier) - {'vid_4-episode-0.mp4'}))
+            self.assertEqual((Path(folder) / 'vid_4_blind1-episode-0.mp4').read_text(), 'this run')
+            self.assertEqual((Path(folder) / 'vid_4_crashed-episode-0.mp4').read_text(), 'earlier batch')
 
     def test_selective_runtime_plots_use_current_cycle_measurements(self):
         import numpy as np
@@ -1955,7 +2414,8 @@ class LiveModeTests(unittest.TestCase):
                          'viz_state': helper.VizState(),
                          'morty_script_context': context,
                          'ucd_config_prios_str': configs, 'generated_path_prefix': prefix}
-            exec(compile(ast.Module(body=[function], type_ignores=[]), '<selected query>', 'exec'), namespace)
+            exec(compile(ast.Module(body=[function] + self.mc_timeout_definitions(module), type_ignores=[]),
+                         '<selected query>', 'exec'), namespace)
             result = namespace['run_planning_script']('@{config.json}@.runMCJobs[16]',
                                                      create_string_buffer(100), 'full plan', '_fallback')
             self.assertEqual(result, b'fresh result')
@@ -2893,7 +3353,7 @@ class LiveModeTests(unittest.TestCase):
                                                 allow_blind_steps=0, detailed_archive=False),
                         'res_str': 'FINISHED' if block is terminal_blocks[0] else '|;',
                         'found_shortcut': False, 'successed': False, 'empty_cex': '|;',
-                        'nocex_count': 0, 'good_ones': [], 'env': env, 'snapshot_path': path,
+                        'nocex_count': 0, 'cycle_mc_timeouts': [], 'good_ones': [], 'env': env, 'snapshot_path': path,
                         'run_id': 0, 'global_counter': 1, 'generated_path_prefix': '',
                         'ucd_config_prios_str': [], 'snapshot_hashes': {}, 'selected_config': None,
                         'show_sim_status': Mock(), 'archive': Mock(), 'print': Mock(),
