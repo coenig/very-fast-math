@@ -1620,6 +1620,76 @@ class LiveModeTests(unittest.TestCase):
                 geometry.main()
         self.assertIn('c03: simulation [67.6, 92.2, 116.8]  template constants [116.0, 92.0, 68.0]', output.getvalue())
 
+    def test_junction_geometry_mapping_errors_show_the_centre_line_arclength_off_on_outer_lanes(self):
+        from . import junction_conflict_geometry as geometry
+
+        errors = geometry.mapping_errors(self.junction_geometry(), 2.0)
+        for connector in ('c03', 'c21'):
+            self.assertLess(errors[connector, 1][0], 0.1)  # the centre lane is the centre line
+            for lane in (0, 2):
+                centre_line, scaled, _ = errors[connector, lane]
+                self.assertGreater(centre_line, 20.0)  # 23 to 24 units, almost 6 m, as the native mapping does it
+                self.assertLess(scaled, 2.0)  # best_rel x the car's own lane length is off by 1.4 units at most
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'envmodel_config.json'
+            path.write_text(json.dumps({geometry.DEFAULT_CONFIG_NAME: self.junction_geometry_config()}))
+            output = io.StringIO()
+            with patch('sys.argv', ['junction_conflict_geometry', 'mapping', '--config', str(path), '--step', '2']), \
+                    contextlib.redirect_stdout(output):
+                geometry.main()
+        self.assertRegex(output.getvalue(), r'c03 lane 0 \(length +67\.6 units\): centre-line arclength is off by up to +2\d\.\d units')
+
+    def test_turn_control_constants_mirror_the_live_loop(self):
+        try:
+            from . import evaluate_turn_control as control
+        except ImportError as error:
+            self.skipTest(f'highway_env is not installed: {error}')
+        source = (Path(__file__).parent / 'morty.py').read_text()
+        constant = lambda name: float(re.search(rf'^{name}\s*=\s*([\d.]+)', source, re.M).group(1))
+        for name in ('ACCEL_RANGE', 'POLICY_FREQUENCY', 'MIN_LOOKAHEAD', 'PP_WHEELBASE'):
+            self.assertEqual(getattr(control, name), constant(name), name)
+        self.assertEqual(control.SIMULATION_FREQUENCY, int(re.search(r'"simulation_frequency":\s*(\d+)', source).group(1)))
+        self.assertIn('"speed_range": [0, maxspeed]', source)
+        task = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())['!#TEMPLATE']
+        self.assertEqual(control.SPEED_RANGE, (0.0, float(task['MAXSPEEDNONEGO'])))
+        self.assertIn('section_frames[0 if cnt % 2 == 0 else 2]', source)  # SOURCE_SECTION: the start section per parity
+        self.assertEqual(control.SOURCE_SECTION, {0: 0, 1: 2})
+
+    def test_turn_control_vehicle_frame_follows_the_turns_the_section_frame_loses(self):
+        try:
+            from . import evaluate_turn_control as control
+        except ImportError as error:
+            self.skipTest(f'highway_env is not installed: {error}')
+        import numpy as np
+
+        junction = self.junction_geometry()
+        plan, source = control.synthetic_plan(junction, 'c03')
+        self.assertEqual((plan[0][3], plan[-1][3], source), ('s0', 's3', 0))
+        self.assertEqual(control.synthetic_plan(junction, 'c21')[1], 2)
+        labels = control.phases(plan)
+        self.assertEqual(labels[:4], ['straight'] * 4)  # the approach, up to one step before the connector
+        self.assertEqual(set(labels[4:]), {'turn'})  # the connector and the exit road
+        frame = junction.frames[source]
+
+        def errors(rows, phase):
+            return [entry['error'] for entry, label in zip(rows, labels) if label == phase]
+
+        for mode in (control.step_rows, control.follow_rows):
+            rows = {controller: mode(plan, controller, frame, junction.lat_center) for controller in control.CONTROLLERS}
+            # The two frames coincide on the straight approach, which the live loop drives today.
+            self.assertAlmostEqual(max(errors(rows['section'], 'straight')), max(errors(rows['vehicle'], 'straight')), delta=0.1)
+        step = {controller: control.step_rows(plan, controller, frame, junction.lat_center) for controller in control.CONTROLLERS}
+        self.assertLess(max(errors(step['section'], 'straight')), 0.01)
+        self.assertGreater(max(errors(step['section'], 'turn')), 1.5)  # 1.85 m measured
+        self.assertLess(max(errors(step['vehicle'], 'turn')), 1.0)  # 0.84 m measured
+        self.assertGreater(np.mean(errors(step['section'], 'turn')), 1.5 * np.mean(errors(step['vehicle'], 'turn')))
+        follow = {controller: control.follow_rows(plan, controller, frame, junction.lat_center)
+                  for controller in control.CONTROLLERS}
+        self.assertGreater(max(errors(follow['section'], 'turn')), 3.0)  # 4.28 m measured: the car leaves the plan
+        self.assertLess(max(errors(follow['vehicle'], 'turn')), 2.0)  # 1.49 m measured
+        straight_plan, _ = control.synthetic_plan(junction, 'c01')
+        self.assertEqual(set(control.phases(straight_plan)), {'straight'})
+
     @staticmethod
     def turn_observation(cars):
         """Observation block for [(on_straight_section, traversion_from, traversion_to)] per car."""

@@ -15,6 +15,8 @@ and reports:
   zones       how tightly K axis-aligned boxes in (position, position) space cover each conflict region,
   spacing     how far apart two cars on the same lane of the same seclet can be while their boxes still overlap,
               against the model's spacing rule (one vehicle length),
+  mapping     how far the native observation mapping (connector position = arclength of the centre line) is off on the
+              outer lanes of a turn, and the error of scaling the centre-line parameter by the car's own lane length,
   sizes       whether the zones of the largest vehicle box also cover every smaller configuration,
   witness     overlapping vehicle boxes in model-checking witnesses (every state, optionally also inside the steps).
 
@@ -29,6 +31,7 @@ Usage (repository root; --config defaults to the expanded configuration of the c
   python -m morty.junction_conflict_geometry rules --rules same,route_straight --zones c01:c03,s0:c03
   python -m morty.junction_conflict_geometry zones --max-k 3
   python -m morty.junction_conflict_geometry spacing
+  python -m morty.junction_conflict_geometry mapping
   python -m morty.junction_conflict_geometry witness <trace_NAME.txt next to main_NAME.smv, or next to main.smv> --fractions 0.25,0.5,0.75
 """
 
@@ -392,6 +395,32 @@ def spacing_gaps(junction, step=1.0, tolerance=NOISE):
     return result
 
 
+def mapping_errors(junction, step=1.0):
+    """{(turn connector, lane): (largest centre-line error, largest scaled error, mean scaled error)} in model units.
+
+    The native observation mapping (interactive_testing.cpp) projects a car on the centre line of a connector and
+    reports best_rel * the length of that centre line as its position, whereas the model counts positions along the
+    car's own lane (the simulation draws, and the extractor places, cars on that curve). `centre-line` is the error of
+    the former; `scaled` is the error of best_rel * the length of the car's own lane. Both are measured by placing a
+    car on the lane's curve every `step` units and mapping its pose back to the centre line (an odd number of
+    technical lanes is assumed, so that the middle lane is the centre line)."""
+    result = {}
+    for connector in ('c03', 'c21'):
+        points, lengths = junction.connector_curve(connector, junction.technical_lanes // 2)
+        centre_total = lengths[-1] * junction.units
+        for lane in range(junction.technical_lanes):
+            lane_length = junction.connector_units(connector, lane)
+            centre_line, scaled = [], []
+            for position in np.arange(0.0, lane_length, step):
+                centres, _ = junction.pose_along(connector, 2 * lane, [position])
+                nearest = int(np.argmin(np.hypot(points[:, 0] - centres[0, 0], points[:, 1] - centres[0, 1])))
+                mapped = lengths[nearest] * junction.units
+                centre_line.append(abs(mapped - position))
+                scaled.append(abs(mapped / centre_total * lane_length - position))
+            result[connector, lane] = (max(centre_line), max(scaled), float(np.mean(scaled)))
+    return result
+
+
 def car_seclet(state, prefix):
     section = state[prefix + 'on_straight_section']
     if section >= 0:
@@ -510,7 +539,7 @@ def substep_overlaps(junction, states, cars, fractions, tolerance):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('command', choices=['lengths', 'conflicts', 'rules', 'zones', 'spacing', 'sizes', 'witness'])
+    parser.add_argument('command', choices=['lengths', 'conflicts', 'rules', 'zones', 'spacing', 'mapping', 'sizes', 'witness'])
     parser.add_argument('traces', nargs='*', type=Path,
                         help='witness: nuXmv outputs trace_<name>.txt, each next to its main_<name>.smv (or main.smv)')
     parser.add_argument('--config', type=Path, default=DEFAULT_CONFIG)
@@ -561,6 +590,11 @@ def main():
                 print(f'{"GAP" if spacing > limit else "OK "} {seclet} lane {lane}: boxes overlap up to a spacing of {spacing} units')
         print('GAP: the rule misses these overlaps' if any(value > limit for value in gaps.values())
               else 'OK: the rule is exact for every lane')
+    elif args.command == 'mapping':
+        for (connector, lane), (centre_line, scaled, mean) in mapping_errors(junction, args.step).items():
+            print(f'{connector} lane {lane} (length {junction.connector_units(connector, lane):5.1f} units): '
+                  f'centre-line arclength is off by up to {centre_line:4.1f} units ({centre_line / junction.units:3.1f} m); '
+                  f'best_rel x lane length by up to {scaled:3.1f} units ({scaled / junction.units:4.2f} m), mean {mean:3.1f}')
     elif args.command == 'sizes':
         configs = {name: value for name, value in json.loads(args.config.read_text()).items() if name.startswith('_config')}
         junctions = {name: Junction(value) for name, value in configs.items()}
