@@ -35,23 +35,49 @@ def _update_recorded_cycle_frame(env):
         frames[-1] = frame
 
 
-_active_recording = None  # (RecordVideo env, video folder, video name prefix) of the current run.
+def _video_files(folder, prefix):
+    """Modification times of the videos named exactly like `prefix` (`prefix-episode-N.mp4` or `prefix.mp4`).
+
+    Suffixed names (`vid_4_blind1...`) and other run IDs (`vid_40...`) do not match."""
+    files = {}
+    for path in glob.glob(os.path.join(glob.escape(folder), glob.escape(prefix) + '[-.]*')):
+        try:
+            files[path] = os.stat(path).st_mtime_ns
+        except OSError:
+            pass
+    return files
+
+
+def _rename_recorded_videos(folder, prefix, suffix, files_before):
+    """Insert `suffix` after `prefix` in the names of the videos written since `files_before` was taken.
+
+    Files left unchanged from earlier batches (run IDs restart with --press) keep their names. A same-named
+    video of an earlier batch is replaced, as the recorder itself does for unsuffixed names."""
+    renamed = []
+    for path, mtime in _video_files(folder, prefix).items():
+        if files_before.get(path) == mtime:
+            continue
+        target = os.path.join(folder, prefix + suffix + os.path.basename(path)[len(prefix):])
+        os.replace(path, target)
+        renamed.append(target)
+    return renamed
+
+
+_active_recording = None  # (RecordVideo env, video folder, video name prefix, _video_files before recording).
 
 
 def _save_interrupted_recording():
     global _active_recording
     if _active_recording is None:
         return
-    env, folder, prefix = _active_recording
+    env, folder, prefix, files_before = _active_recording
     _active_recording = None
     if not getattr(env, 'recording', False):
         return
     print("Run interrupted; saving the video recorded so far...", flush=True)
     try:
         _stop_recording(env)
-        for video_file in glob.glob(f"{folder}/{prefix}[-.]*"):
-            name = os.path.basename(video_file).replace(prefix, f"{prefix}_interrupted", 1)
-            os.rename(video_file, os.path.join(folder, name))
+        _rename_recorded_videos(folder, prefix, "_interrupted", files_before)
         print(f"Saved {folder}/{prefix}_interrupted*", flush=True)
     except Exception as error:
         print(f"Could not save the interrupted video: {error}", flush=True)
@@ -67,7 +93,7 @@ from pathlib import Path
 import glob
 from time import perf_counter
 from .morty_helper import (
-    ensure_empty_file, min_max_curr, dpoint_following_angle,
+    ensure_empty_file, min_max_curr,
     _latest_nuxmv_runtime_seconds,
     _hash_file, _snapshot_configs, _save_configs_to_archive, _save_source_configs_to_archive,
     _save_merged_config_to_archive, archive, morty_script_context,
@@ -77,8 +103,9 @@ from .morty_helper import (
     clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound, shortcut_spec, evaluate_success_condition,
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
+    control_state, own_control_state, pure_pursuit_steering, FrameSteering,
     future_point_world_coords, last_matching_future_point,
-    junction_recycling_due, place_junction_wave, recycle_junction_vehicles, reset_world_surface_camera,
+    junction_exits, junction_recycling_due, place_junction_wave, recycle_junction_vehicles, reset_world_surface_camera,
     install_window_close_handler, install_x11_io_error_hook,
 )
 from .persistent_solver import PersistentSolverPool
@@ -212,7 +239,31 @@ def show_sim_status(text, mc_running=False):
         viz_state.set_status(env, text, mc_running=mc_running)
 
 
+MC_TIMEOUT_MARKER = 'mc_timeout.txt'  # Written by the native live MC job when nuXmv hits its time limit.
+cycle_mc_timeouts = []  # Configs whose MC query timed out in the current cycle (counted as "no plan").
+
+
+def report_mc_timeout(config_name, seconds):
+    cycle_mc_timeouts.append(config_name)
+    print(f"Warning: nuXmv query for {config_name} timed out after {seconds} s; counting it as no plan.")
+
+
+def clear_mc_timeout_markers(config_names):
+    for name in config_names:
+        Path(generated_path_prefix + name + '/' + MC_TIMEOUT_MARKER).unlink(missing_ok=True)
+
+
+def collect_mc_timeout_markers(config_names):
+    for name in config_names:
+        marker = Path(generated_path_prefix + name + '/' + MC_TIMEOUT_MARKER)
+        if marker.exists():
+            seconds = marker.read_text().strip()
+            marker.unlink()
+            report_mc_timeout(name, seconds)
+
+
 def run_planning_script(script, result, description, config_name=None):
+    live = args.live or config_name is not None
     if config_name is not None:
         if args.dryrun:
             raise ValueError('Selective model checking is unavailable during replay')
@@ -222,16 +273,20 @@ def run_planning_script(script, result, description, config_name=None):
         for name in ucd_config_prios_str:
             Path(generated_path_prefix + name + '/debug_trace_array.txt').write_text('')
         script = script.replace('.runMCJobs[16]', f'.runMCJob[{config_name}]', 1)
+    # Only live jobs have a time limit.
+    timeout_configs = [] if args.dryrun or not live else [config_name] if config_name is not None else ucd_config_prios_str
+    clear_mc_timeout_markers(timeout_configs)
     cycle = f"Cycle {global_counter + 1}"
     phase = "Replaying trace" if args.dryrun else "MC pipeline running"
     show_sim_status(f"{cycle} | {phase} ({description})", mc_running=not args.dryrun)
     try:
         with viz_state.measure_mc_query(enabled=not args.dryrun, config_name=config_name):
-            with morty_script_context(live=args.live or config_name is not None) as morty_lib:
+            with morty_script_context(live=live) as morty_lib:
                 output = morty_lib.expandScript(script.encode('utf-8'), result, sizeof(result))
     except BaseException:
         show_sim_status(f"{cycle} | Planning interrupted or failed")
         raise
+    collect_mc_timeout_markers(timeout_configs)
     show_sim_status(f"{cycle} | Processing results")
     return output
 
@@ -254,7 +309,10 @@ def run_persistent_query(solver_script, output_script, result, description, conf
             Path(generated_path_prefix + name + '/debug_trace_array.txt').write_text('')
         try:
             trace = persistent_pool.check(package, bmc_command) if bmc_command else None
-        except (TimeoutError, RuntimeError) as error:
+        except TimeoutError:
+            report_mc_timeout(config_name, persistent_pool.timeout)
+            trace = ''
+        except RuntimeError as error:
             print(f"Warning: persistent nuXmv query failed for {config_name}: {error}")
             trace = ''
         if trace is not None:
@@ -386,6 +444,8 @@ with open('morty/envmodel_config.json') as f:
     if exp_num == 11:
         # MC braking capability in m/s^2 (MC accel is in MC velocity units per MC step).
         recycle_brake_decel = -d[ucd_config_prios_str[0]]["MINACCELNONEGO"] / vel_scale * time_scale
+        # The exits each car may take (one if NONEGO_ALLOWED_SECTIONS fixes its route), for crossing and recycling.
+        junction_exit_sections = junction_exits(d[ucd_config_prios_str[0]], nonegos)
 
     if backward_driving_car_ids_str.endswith(')@'):
         backward_driving_car_ids_str = backward_driving_car_ids_str[:-2]
@@ -432,6 +492,9 @@ MIN_LOOKAHEAD = 1.0
 # model gives heading_rate ~ v * delta / L with L ~ vehicle LENGTH (5 m). Larger values
 # steer more gently, smaller values more aggressively.
 PP_WHEELBASE = 5.0
+# UCD_STEER_EVERY_FRAME: once the next plan point is less than this far ahead [m] (the car has nearly reached or
+# passed it), the per-frame steering aims this far ahead on the plan instead, so it never steers at a point behind.
+FRAME_STEERING_MIN_AHEAD = 0.25
 
 MAX_EXPs = args.num_runs
 
@@ -596,10 +659,11 @@ for run_id, seedo in scheduler:
     egos_x =        [0] * nonegos # Long pos of cars in m.
     egos_y =        [0] * nonegos # Lat pos of cars in m.
     egos_v =        [0] * nonegos # Absuolute (!) long vel of cars in m/s. Multiply with egos_backward to get the signed velocity as seen by the MC.
-    egos_headings = [0] * (nonegos + 1) # Angle rel. to long axis in rad.
     egos_backward = [1] * (nonegos + 1) # If the respective car is a forward (1) or backward (-1) driving car.
-    egos_frames = [IDENTITY_FRAME] * nonegos # Per-car control frame (long/lat along the car's start section).
+    egos_frames = [IDENTITY_FRAME] * nonegos # Per-car frame of the start section (long/lat along it).
+    controls = [None] * nonegos # Per-car ControlState: the frame in which the controller measures the plan.
     nocex_count = 0
+    mc_timeout_count = 0
     crashed_count = 0
     cex_length_history = []
     cnt_history = []
@@ -616,6 +680,10 @@ for run_id, seedo in scheduler:
     env.reset(seed=seedo)
     viz_state.car_colors = {id(vehicle): PLANNED_POSITION_COLORS[index % len(PLANNED_POSITION_COLORS)]
                             for index, vehicle in enumerate(env.unwrapped.controlled_vehicles)}
+    # UCD_STEER_EVERY_FRAME: forward-driving cars recompute their steering at every simulation frame.
+    frame_steering = [FrameSteering(vehicle, PP_WHEELBASE, MIN_LOOKAHEAD, FRAME_STEERING_MIN_AHEAD)
+                      if args.steer_every_frame and egos_backward[index] == 1 else None
+                      for index, vehicle in enumerate(env.unwrapped.controlled_vehicles)]
 
     # Calculate valid y range for initialization (same as used in pure pursuit later)
     LANE_WIDTH_HE = 4.0  # highway-env lane width in meters
@@ -668,7 +736,8 @@ for run_id, seedo in scheduler:
     # positions until they no longer collide (see randomize_until_collision_free); positions are mutated in place.
     if not (exp_num == 11 and place_junction_wave(
             env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
-            [base[1] for base in base_positions], collision_vehicles=env.unwrapped.road.vehicles,
+            [base[1] for base in base_positions], exits=junction_exit_sections,
+            collision_vehicles=env.unwrapped.road.vehicles,
             brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=rng,
             reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance,
             junction_margin=args.junction_recycle_junction_margin,
@@ -693,12 +762,14 @@ for run_id, seedo in scheduler:
             viz_state.pp_targets[id(vehicle)] = [float(vehicle.position[0]), float(vehicle.position[1])]
 
     if args.record_video:
-        env = RecordVideo(env, video_folder=f"{generated_path_prefix}/videos", name_prefix=f"vid_{run_id}",
+        video_folder = f"{generated_path_prefix}/videos"
+        videos_before_run = _video_files(video_folder, f"vid_{run_id}")
+        env = RecordVideo(env, video_folder=video_folder, name_prefix=f"vid_{run_id}",
                     episode_trigger=lambda e: True)  # record all episodes
         env.unwrapped.set_record_video_wrapper(env)
         # env.unwrapped.update_metadata(video_real_time_ratio=1)
         _start_recording(env, f"vid_{run_id}")
-        _active_recording = (env, f"{generated_path_prefix}/videos", f"vid_{run_id}")
+        _active_recording = (env, video_folder, f"vid_{run_id}", videos_before_run)
         try:
             import highway_env as _he
             _he._display_env = env
@@ -755,10 +826,10 @@ for run_id, seedo in scheduler:
         mcinput = ""
         i = 0
         for el in obs: # Use only el[0] because it contains the abs values from the resp. car's perspective.
-            frame_angle = egos_frames[i][0]
-            egos_x[i], egos_y[i] = world_to_frame(egos_frames[i], el[0][1], el[0][2], lat_center)
-            egos_v[i] = (el[0][3] * np.cos(frame_angle) + el[0][4] * np.sin(frame_angle)) * egos_backward[i]
-            egos_headings[i] = el[0][5] - frame_angle - np.pi * (1 - egos_backward[i]) / 2
+            state = control_state(egos_frames[i], lat_center, el[0], egos_backward[i])
+            egos_x[i], egos_y[i], egos_v[i] = state.x, state.y, state.v
+            # A junction car can turn by 90 degrees, which the frame of its start section does not follow.
+            controls[i] = own_control_state(el[0]) if exp_num == 11 and egos_backward[i] == 1 else state
             for num, val in enumerate(el[0]): # Generate input for model checker.
                 if egos_backward[i] == -1 and num == 5:
                     mcinput += str(-val) + ","
@@ -823,6 +894,7 @@ for run_id, seedo in scheduler:
             empty_cex += "|;"
         
         #### MODEL CHECKER CALL ####
+        cycle_mc_timeouts.clear()
         ## FOLLOW EXISTING PATH (shortcut) ##
         future_points_str = []
         cnt = 2 # The array starts at 0 with the first actual future point.
@@ -899,8 +971,9 @@ for run_id, seedo in scheduler:
         viz_state.selected_cnt = selected_cnt
         viz_state.shortcut_level = shortcut_index if found_shortcut else None
         
+        mc_timeout_count += len(cycle_mc_timeouts)
         if not args.live:
-            blind_stats += blind
+            blind_stats += "|T" if blind == "|X" and cycle_mc_timeouts else blind
 
         # Track latest nuXmv runtime per configured priority and update PDF each iteration.
         if selected_cnt is not None and 0 <= selected_cnt < len(ucd_config_prios_str):
@@ -1064,12 +1137,12 @@ for run_id, seedo in scheduler:
                         float(d[selected_config]['VEHICLE_WIDTH']) / 100.0, egos_frames[j][0]))
                 
                 if i <= 5: # second-next point (index 5) used as the pure-pursuit lookahead target for steering.
-                    frame_x, frame_y = world_to_frame(egos_frames[j], coord[0], coord[1], lat_center)
-                    coords_for_pp[j] = ((frame_x - egos_x[j]) * egos_backward[j], frame_y)
+                    frame_x, frame_y = world_to_frame(controls[j].frame, coord[0], coord[1], controls[j].lat_center)
+                    coords_for_pp[j] = ((frame_x - controls[j].x) * egos_backward[j], frame_y)
                     if not args.live:
                         print(f"Step {i}, Car {j}: abspos={abspos}, latpos={latpos}, coord={coord}")
                 if i == 2: # Immediate next distinct point (one MC step ahead).
-                    accel_target_dist[j] = (frame_x - egos_x[j]) * egos_backward[j]
+                    accel_target_dist[j] = (frame_x - controls[j].x) * egos_backward[j]
 
         # EO Find future positions.
 
@@ -1098,7 +1171,7 @@ for run_id, seedo in scheduler:
             break
 
         if res_str == empty_cex:
-            print("No CEX found")
+            print("No CEX found" + (f" ({len(cycle_mc_timeouts)} MC queries timed out)" if cycle_mc_timeouts else ""))
             if not args.live:
                 for i in range(nonegos):
                     if not env.unwrapped.controlled_vehicles[i].crashed:
@@ -1162,11 +1235,11 @@ for run_id, seedo in scheduler:
             # MCIMMEDIATE: instead of replaying the MC's explicit acceleration, compute the
             # exact longitudinal acceleration that lands the car on the immediate next MC
             # trajectory point after one step. From s = v0*t + 0.5*a*t^2 with s the distance
-            # along the heading and v0 = egos_v[i] the current heading speed,
+            # along the heading and v0 the current heading speed (both in the car's control frame),
             # a = 2*(s - v0*t)/t^2. Normalized into the [-1, 1] action range.
             if accel_target_dist[i] is not None:
                 s = accel_target_dist[i]
-                v0 = egos_v[i]
+                v0 = controls[i].v
                 a_phys = 2.0 * (s - v0 * mc_step_time) / (mc_step_time ** 2)
                 current_speed = max(0.0, float(env.unwrapped.controlled_vehicles[i].speed))
                 a_phys = max(a_phys, -current_speed / mc_step_time)
@@ -1198,7 +1271,7 @@ for run_id, seedo in scheduler:
 
             script_pp_distance = f"""@{{
             @{{{formula_pp_strategies}}}@.eval
-            @{{@velocity = {egos_v[i]}}}@.eval
+            @{{@velocity = {controls[i].v}}}@.eval
             @{{@min_time_between_lcs = {min_time_between_lcs}}}@.eval
             @{{@next_immediate_x = {dist_point_mc}}}@.eval
             }}@.nil
@@ -1233,17 +1306,14 @@ for run_id, seedo in scheduler:
                 vehicle = env.unwrapped.controlled_vehicles[i]
                 
                 pp_target_x, pp_target_y = map(float, frame_to_world(
-                    egos_frames[i], egos_x[i] + egos_backward[i] * pp_distance, pp_latshift, lat_center))
+                    controls[i].frame, controls[i].x + egos_backward[i] * pp_distance, pp_latshift, controls[i].lat_center))
                 viz_state.pp_targets[id(vehicle)] = [pp_target_x, pp_target_y]
 
             # Pure-pursuit curvature law: delta = atan(2 L sin(alpha) / L_d). A close target
             # (small L_d) drives the wheel angle toward full lock, so sharp turns are tracked
             # tightly instead of lagging like the old heading-proportional (/pi) law did.
-            ddist = max(pp_distance, MIN_LOOKAHEAD)
-            alpha = -dpoint_following_angle(pp_latshift, egos_y[i], egos_headings[i], ddist, egos_backward[i])
-            lookahead_dist = max(float(np.hypot(ddist, pp_latshift - egos_y[i])), MIN_LOOKAHEAD)
-            delta = np.arctan2(2.0 * PP_WHEELBASE * np.sin(alpha), lookahead_dist)
-            angle = float(np.clip(delta, -1.0, 1.0))
+            angle = pure_pursuit_steering(pp_latshift, controls[i].y, controls[i].heading, pp_distance, PP_WHEELBASE,
+                                          MIN_LOOKAHEAD, egos_backward[i])
 
             action_list.append([accel, angle])
         
@@ -1251,6 +1321,9 @@ for run_id, seedo in scheduler:
 
         # === APPLY MC INSTRUCTIONS ===
         show_sim_status(f"Cycle {global_counter + 1} | Stepping simulation")
+        for car, hook in enumerate(frame_steering):
+            if hook is not None:  # The plan points after the current one (positions holds every point twice).
+                hook.points = [step[car] for step in positions[2::2] if car < len(step)]
         # Intermediate frames are only shown by a regular window or recorded video.
         if args.live or (args.headless and not args.record_video):
             env.unwrapped.enable_auto_render = False
@@ -1265,14 +1338,15 @@ for run_id, seedo in scheduler:
             recycled = []
             if junction_recycling_due(env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center,
                                       dist_scale, plan_continues=plan_continues, threshold=recycle_threshold,
-                                      brake_decel=recycle_brake_decel, step_seconds=1.0 / POLICY_FREQUENCY):
+                                      brake_decel=recycle_brake_decel, step_seconds=1.0 / POLICY_FREQUENCY,
+                                      exits=junction_exit_sections):
                 recycled = recycle_junction_vehicles(
                     env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
                     threshold=recycle_threshold, collision_vehicles=env.unwrapped.road.vehicles,
                     brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=np.random,
                     reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance,
                     junction_margin=args.junction_recycle_junction_margin,
-                    preferred_offset=args.junction_recycle_preferred_offset)
+                    preferred_offset=args.junction_recycle_preferred_offset, exits=junction_exit_sections)
             if recycled:
                 recycled_last_step = True
                 selected_config = None
@@ -1338,7 +1412,8 @@ for run_id, seedo in scheduler:
     if not args.live:
         with open(f"{generated_path_prefix}/results.txt", "a") as f:
             outcome = "succeeded" if success else "failed"
-            f.write("{" + min_max_curr(len(good_ones), run_id + 1, MAX_EXPs) + "} " + f"{run_id} (seed {seedo})" + " " + outcome + " [" + str(nocex_count) + " blind; " + blind_stats + "|]\n")
+            timeouts = f"{mc_timeout_count} MC timeouts; " if mc_timeout_count else ""
+            f.write("{" + min_max_curr(len(good_ones), run_id + 1, MAX_EXPs) + "} " + f"{run_id} (seed {seedo})" + " " + outcome + " [" + str(nocex_count) + " blind; " + timeouts + blind_stats + "|]\n")
 
     if args.record_video:
         _stop_recording(env)
@@ -1348,10 +1423,7 @@ for run_id, seedo in scheduler:
         if nocex_count > 0:
             suffix += f"_blind{nocex_count}"
         if suffix:
-            import glob
-            for video_file in glob.glob(f"{generated_path_prefix}/videos/vid_{run_id}*"):
-                new_name = video_file.replace(f"vid_{run_id}", f"vid_{run_id}{suffix}", 1)
-                os.rename(video_file, new_name)
+            _rename_recorded_videos(video_folder, f"vid_{run_id}", suffix, videos_before_run)
 
     if args.detailed_archive:
         folder_path = f'{generated_path_prefix}/detailed_archive/run_{run_id}'

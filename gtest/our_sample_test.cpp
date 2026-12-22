@@ -697,6 +697,17 @@ TEST(SmvTemplateTests, Task11ConnectorOverspeedCanOnlyRecover) {
     EXPECT_EQ(model.find("next(veh___609___.is_traversing_from_sec_0_to_sec_1) = 1 -> veh___609___.lane_single;"), std::string::npos);
 }
 
+TEST(SmvTemplateTests, SlowVehicleBetweenLanesMayFinishLaneChangeWhileSpeedingUp) {
+    for (const bool compact : {false, true}) {
+        SCOPED_TRACE(compact ? "compact" : "legacy");
+        const auto model = expandCompactUcdTemplate(compact ? "" : "@{@UCD_COMPACT_ENCODING=false;}@***********.eval.nil");
+        ASSERT_EQ(model.find("@{"), std::string::npos);
+        EXPECT_NE(model.find("TRANS veh___609___.time_since_last_lc < min_time_between_lcs | abs(veh___609___.v) < 2 "
+            "& (veh___609___.lane_single | abs(next(veh___609___.v)) < 2) -> veh___609___.lane_unchanged;"), std::string::npos);
+        EXPECT_EQ(model.find("abs(veh___609___.v) < 2 -> veh___609___.lane_unchanged;"), std::string::npos);
+    }
+}
+
 TEST(SmvTemplateTests, SecletBoundaryOrderingRequiresLateralOverlap) {
     for (const bool compact : {false, true}) {
         SCOPED_TRACE(compact ? "compact" : "legacy");
@@ -791,6 +802,100 @@ TEST(SmvTemplateTests, FactoredCrossingDefinesExcludedLaneCasesAsFalse) {
     EXPECT_NE(model.find("DEFINE veh_1_crossing_0_1_2_3_lane_0_second := FALSE;"), std::string::npos);
     EXPECT_NE(model.find("veh_0_crossing_0_1_2_3_lane_1_first :=\n"), std::string::npos);
     EXPECT_NE(model.find("| (veh_0_crossing_0_1_2_3_lane_0_first & veh_1_crossing_0_1_2_3_lane_0_second)"), std::string::npos);
+}
+
+static std::string withoutWhitespace(const std::string& text) {
+    std::string result;
+    for (const unsigned char character : text) {
+        if (!std::isspace(character)) result += static_cast<char>(character);
+    }
+    return result;
+}
+
+static const std::string compact_location_settings =
+    "@{@NONEGOS=4; @MAXOUTGOINGCONNECTIONS=1; @ALLOW_ZEROLENGTH_SECTIONS=false;}@***********.eval.nil";
+
+// Cars 0 and 2 stay on the road 0 -> 1, cars 1 and 3 on the road 2 -> 3; cars without an entry may use every section.
+static const std::string alternating_allowed_sections =
+    "@{@(@(0)@@(@(0)@@(1)@)@)@@(@(1)@@(@(2)@@(3)@)@)@@(@(2)@@(@(0)@@(1)@)@)@@(@(3)@@(@(2)@@(3)@)@)@}@***********.stringToHeap[NONEGO_ALLOWED_SECTIONS].nil";
+
+TEST(SmvTemplateTests, CompactLocationStateIsOptIn) {
+    const auto model = expandCrossingTemplate(compact_location_settings + alternating_allowed_sections);
+    ASSERT_EQ(model.find("@{"), std::string::npos);
+    ASSERT_EQ(model.find("#error"), std::string::npos);
+    EXPECT_NE(model.find("VAR veh___609___.is_traversing_from_sec_1_to_sec_0 : 0..1;"), std::string::npos);
+    EXPECT_NE(model.find("VAR veh___609___.is_on_sec_2 : 0..1;"), std::string::npos);
+    EXPECT_EQ(model.find("on_same_seclet := FALSE"), std::string::npos);
+    EXPECT_NE(withoutWhitespace(model).find("DEFINEveh_1_and_veh_0_on_same_seclet:="
+        "veh___619___.on_straight_section=veh___609___.on_straight_section"), std::string::npos);
+}
+
+TEST(SmvTemplateTests, CompactLocationStateDropsConnectionsAbsentFromTheRoadGraph) {
+    const auto model = expandCrossingTemplate(compact_location_settings + "@{@COMPACT_LOCATION_STATE=true;}@***********.eval.nil");
+    ASSERT_EQ(model.find("@{"), std::string::npos);
+    ASSERT_EQ(model.find("#error"), std::string::npos);
+    EXPECT_NE(model.find("DEFINE veh___609___.is_traversing_from_sec_1_to_sec_0 := 0;"), std::string::npos);
+    EXPECT_EQ(model.find("VAR veh___609___.is_traversing_from_sec_1_to_sec_0"), std::string::npos);
+    EXPECT_EQ(model.find("next(veh___609___.is_traversing_from_sec_1_to_sec_0)"), std::string::npos);
+    EXPECT_NE(model.find("VAR veh___609___.is_traversing_from_sec_0_to_sec_1 : 0..1;"), std::string::npos);
+    EXPECT_NE(model.find("next(veh___609___.is_traversing_from_sec_0_to_sec_1) := case"), std::string::npos);
+    EXPECT_NE(model.find("VAR veh___609___.is_on_sec_2 : 0..1;"), std::string::npos);
+    EXPECT_EQ(model.find("on_same_seclet := FALSE"), std::string::npos);
+    EXPECT_LT(model.size(), expandCrossingTemplate(compact_location_settings).size());
+}
+
+TEST(SmvTemplateTests, NonegoAllowedSectionsKeepVehiclesOnTheirRoads) {
+    const std::string settings = "@{@NONEGOS=5; @MAXOUTGOINGCONNECTIONS=1; @ALLOW_ZEROLENGTH_SECTIONS=false;"
+        " @COMPACT_LOCATION_STATE=true;}@***********.eval.nil\n" + alternating_allowed_sections;
+    const auto model = expandCrossingTemplate(settings);
+    ASSERT_EQ(model.find("@{"), std::string::npos);
+    ASSERT_EQ(model.find("#error"), std::string::npos);
+    EXPECT_NE(model.find("VAR veh___609___.is_on_sec_0 : 0..1;"), std::string::npos);
+    EXPECT_NE(model.find("DEFINE veh___609___.is_on_sec_2 := 0;"), std::string::npos);
+    EXPECT_EQ(model.find("next(veh___609___.is_on_sec_2)"), std::string::npos);
+    EXPECT_NE(model.find("DEFINE veh___619___.is_on_sec_0 := 0;"), std::string::npos);
+    EXPECT_NE(model.find("VAR veh___619___.is_traversing_from_sec_2_to_sec_3 : 0..1;"), std::string::npos);
+    EXPECT_NE(model.find("DEFINE veh___609___.is_traversing_from_sec_2_to_sec_3 := 0;"), std::string::npos);
+    // Cars on different roads never share a seclet; all other pairs keep the comparison of their location variables.
+    EXPECT_NE(model.find("DEFINE veh_1_and_veh_0_on_same_seclet := FALSE;"), std::string::npos);
+    const auto normalized = withoutWhitespace(model);
+    EXPECT_NE(normalized.find("DEFINEveh_2_and_veh_0_on_same_seclet:="
+        "veh___629___.on_straight_section=veh___609___.on_straight_section"), std::string::npos);
+    // A car without an entry stays unrestricted.
+    EXPECT_NE(model.find("VAR veh___649___.is_on_sec_3 : 0..1;"), std::string::npos);
+    EXPECT_EQ(model.find("DEFINE veh_4_and_veh_0_on_same_seclet := FALSE"), std::string::npos);
+    EXPECT_NE(normalized.find("DEFINEveh_4_and_veh_1_on_same_seclet:="
+        "veh___649___.on_straight_section=veh___619___.on_straight_section"), std::string::npos);
+}
+
+TEST(SmvTemplateTests, NonegoAllowedSectionsAreIgnoredWithoutCompactLocationState) {
+    const auto model = expandCrossingTemplate("@{@NONEGOS=5; @MAXOUTGOINGCONNECTIONS=1;}@***********.eval.nil\n"
+        + alternating_allowed_sections);
+    ASSERT_EQ(model.find("@{"), std::string::npos);
+    EXPECT_NE(model.find("VAR veh___609___.is_on_sec_2 : 0..1;"), std::string::npos);
+    EXPECT_EQ(model.find("on_same_seclet := FALSE"), std::string::npos);
+}
+
+TEST(SmvTemplateTests, CompactLocationStateRequiresNoZeroLengthSections) {
+    const auto rejected = expandCrossingTemplate("@{@NONEGOS=2; @COMPACT_LOCATION_STATE=true;"
+        " @ALLOW_ZEROLENGTH_SECTIONS=true;}@***********.eval.nil");
+    EXPECT_NE(rejected.find("#error COMPACT_LOCATION_STATE requires ALLOW_ZEROLENGTH_SECTIONS = false"), std::string::npos);
+    const auto accepted = expandCrossingTemplate("@{@NONEGOS=2; @COMPACT_LOCATION_STATE=true;"
+        " @ALLOW_ZEROLENGTH_SECTIONS=false;}@***********.eval.nil");
+    EXPECT_EQ(accepted.find("#error"), std::string::npos);
+}
+
+TEST(SmvTemplateTests, FiniteLaneCoordinateUsesTheTechnicalLaneRange) {
+    const auto unbounded = expandCompactUcdTemplate();
+    const auto finite = expandCompactUcdTemplate("@{@FINITE_LANE_COORDINATE=true;}@***********.eval.nil");
+    const auto legacy = expandCompactUcdTemplate("@{@UCD_COMPACT_ENCODING=false; @FINITE_LANE_COORDINATE=true;}@***********.eval.nil");
+    ASSERT_EQ(finite.find("@{"), std::string::npos);
+    ASSERT_EQ(finite.find("#error"), std::string::npos);
+    EXPECT_NE(unbounded.find("veh___609___.lane_coordinate : integer;"), std::string::npos);
+    EXPECT_EQ(unbounded.find("lane_coordinate : 0 .. 22;"), std::string::npos);
+    EXPECT_NE(finite.find("veh___609___.lane_coordinate : 0 .. 22;"), std::string::npos);
+    EXPECT_EQ(finite.find("lane_coordinate : integer;"), std::string::npos);
+    EXPECT_EQ(legacy.find("lane_coordinate : 0 .. 22;"), std::string::npos);
 }
 
 TEST(SmvTemplateTests, AllVehiclesHavePositionUpdates) {
@@ -1408,6 +1513,46 @@ TEST_F(MortyLiveTests, Task11MapsApproachAndStraightConnectorWithoutTakingTurn) 
     EXPECT_NE(main.find("INIT env.veh___609___.on_straight_section = -1;"), std::string::npos);
     EXPECT_NE(main.find("INIT env.veh___609___.traversion_from = 2;"), std::string::npos);
     EXPECT_NE(main.find("INIT env.veh___609___.traversion_to = 3;"), std::string::npos);
+}
+
+TEST_F(MortyLiveTests, Task11MapsTheCarsOwnRouteAndMeasuresTurnsAlongTheirLane) {
+    // Car 0 may only turn right from section 0 onto section 3, car 1 only drive straight on to section 1.
+    auto& tpl = config["#TEMPLATE"];
+    tpl["UCD_EXP_NUM"] = 11;
+    tpl["COMPACT_LOCATION_STATE"] = true;
+    tpl["NONEGO_ALLOWED_SECTIONS"] = "@(@(0)@@(@(0)@@(3)@)@)@@(@(1)@@(@(0)@@(1)@)@)@";
+    tpl["FIXED_SECTION_IDs"] = "@(0)@@(1)@@(2)@@(3)@";
+    tpl["FIXED_SECTION_SOURCE_Xs"] = "@(0)@@(130)@@(115)@@(115)@";
+    tpl["FIXED_SECTION_SOURCE_Ys"] = "@(0)@@(0)@@(-115)@@(15)@";
+    tpl["FIXED_SECTION_ANGLEs"] = "@(0)@@(0)@@(90)@@(90)@";
+    tpl["FIXED_SECTION_LENGTHs"] = "@(100)@@(100)@@(100)@@(100)@";
+    tpl["FIXED_SECTION_CONNECTORS"] = "@(@(0)@@(@(1)@@(3)@)@)@@(@(1)@@(@(-1)@@(-1)@)@)@@(@(2)@@(@(3)@@(1)@)@)@@(@(3)@@(@(-1)@@(-1)@)@)@";
+    writeConfig();
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
+
+    // Lane 2 (lateral coordinate 0) runs on the outside of the turn from the end of section 0, (100, 0), to the start
+    // of section 3, (119, 19): 29.2 m, against 23.05 m on the centre line. Both cars are 95% along it.
+    const vfm::Vec2D origin{ 100, 0 }, origin_from{ 0, 0 }, target{ 119, 19 }, target_from{ 119, 119 };
+    const auto nice = vfm::bezier::getNiceBetweenPoints(origin, origin_from, target, target_from);
+    const float length = vfm::bezier::arcLength(1.0f, origin, nice[0], nice[2], target);
+    const vfm::Vec2D car = vfm::bezier::pointAtRatio(0.95f, origin, nice[0], nice[2], target);
+    const vfm::Vec2D ahead = vfm::bezier::pointAtRatio(0.96f, origin, nice[0], nice[2], target);
+    const float heading = std::atan2(ahead.y - car.y, ahead.x - car.x);
+    const std::string observation = "0," + std::to_string(car.x) + "," + std::to_string(car.y) + ","
+        + std::to_string(8 * std::cos(heading)) + "," + std::to_string(8 * std::sin(heading)) + "," + std::to_string(heading) + ";";
+    vfm::test::prepareInputForMortyUCD(observation + observation, 0.0f, 3, 3, "AUTO");
+
+    const auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(main.find("INIT env.veh___609___.traversion_from = 0;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.traversion_to = 3;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.lane_b2;"), std::string::npos);
+    const std::string position_prefix{ "INIT env.veh___609___.abs_pos = " };
+    const auto position_offset = main.find(position_prefix);
+    ASSERT_NE(position_offset, std::string::npos);
+    EXPECT_NEAR(std::stoi(main.substr(position_offset + position_prefix.size())), 0.95f * length * 4, 1.0f);
+    EXPECT_EQ(main.find("INIT env.veh___619___.traversion_to = 3;"), std::string::npos);
+    EXPECT_EQ(main.find("INIT env.veh___619___.on_straight_section = 3;"), std::string::npos);
 }
 
 TEST_F(MortyLiveTests, Task11MapsFirstObservationUsingTaskOverride) {

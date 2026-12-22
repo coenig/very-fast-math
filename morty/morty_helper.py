@@ -7,7 +7,7 @@ import hashlib
 import shutil
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import List, Dict, NamedTuple, Optional
 import numpy as np
 import platform
 import ctypes
@@ -322,6 +322,7 @@ def load_run_settings(template):
         'shortcut_bmc_slack': ('UCD_SHORTCUT_BMC_SLACK', None),
         'shortcut_probe_points': ('UCD_SHORTCUT_PROBE_POINTS', 0),
         'persistent_solver': ('UCD_PERSISTENT_SOLVER', False),
+        'steer_every_frame': ('UCD_STEER_EVERY_FRAME', False),
         'junction_batch_recycling': ('UCD_JUNCTION_BATCH_RECYCLING', False),
         'junction_recycle_reaction_time': ('UCD_JUNCTION_RECYCLE_REACTION_TIME', 1.0),
         'junction_recycle_clearance': ('UCD_JUNCTION_RECYCLE_CLEARANCE', 5.0),
@@ -333,7 +334,7 @@ def load_run_settings(template):
         value = template.get(key, default)
         if value is None and default is None:
             pass
-        elif name in ('persistent_solver', 'junction_batch_recycling'):
+        elif name in ('persistent_solver', 'steer_every_frame', 'junction_batch_recycling'):
             if type(value) is not bool:
                 raise ValueError(f'{key} must be true or false')
         elif name in ('junction_recycle_reaction_time', 'junction_recycle_clearance'):
@@ -470,6 +471,77 @@ def world_to_frame(frame, x, y, lat_center):
     dy = y - sy - lat_center * (1.0 - ca)
     return dx * ca + dy * sa, -dx * sa + dy * ca
 
+class ControlState(NamedTuple):
+    """The frame in which the controller measures a car's plan points (with the lateral center that
+    world_to_frame and frame_to_world rotate it about), and the car's long and lat position, long speed
+    (times its backward sign) and heading in that frame."""
+    frame: tuple
+    lat_center: float
+    x: float
+    y: float
+    v: float
+    heading: float
+
+def control_state(frame, lat_center, observation, backward=1):
+    """ControlState of an observed car (a kinematics row: presence, x, y, vx, vy, heading)."""
+    angle = frame[0]
+    x, y = world_to_frame(frame, observation[1], observation[2], lat_center)
+    v = (observation[3] * math.cos(angle) + observation[4] * math.sin(angle)) * backward
+    return ControlState(frame, lat_center, x, y, v, observation[5] - angle - math.pi * (1 - backward) / 2)
+
+def own_control_state(observation):
+    """ControlState of a forward-driving car in its own frame (x ahead along its heading). Unlike the fixed
+    frame of a section it follows the car through a turn; on a straight road both give the same steering."""
+    return control_state((float(observation[5]), float(observation[1]), float(observation[2])), 0.0, observation)
+
+def pure_pursuit_steering(target_y, ego_y, heading, distance, wheelbase, min_lookahead, backward=1):
+    """Steering angle in rad, clipped to the action range [-1, 1], of the pure-pursuit curvature law
+    delta = atan(2 L sin(alpha) / L_d) towards a target `distance` m ahead (at least `min_lookahead`) at the lateral
+    coordinate `target_y`, for a car at lateral coordinate `ego_y` with `heading`, all in the car's control frame."""
+    ddist = max(distance, min_lookahead)
+    alpha = -dpoint_following_angle(target_y, ego_y, heading, ddist, backward)
+    lookahead_dist = max(float(np.hypot(ddist, target_y - ego_y)), min_lookahead)
+    return float(np.clip(np.arctan2(2.0 * wheelbase * np.sin(alpha), lookahead_dist), -1.0, 1.0))
+
+def frame_steering_target(frame, points, minimum):
+    """The point that FrameSteering aims at from a car in its own `frame` (heading, x, y), given the next plan points
+    in world coordinates: the first one at least `minimum` m ahead of the car (interpolated on the polyline through
+    the points when it lies between two of them), or the last one if none is that far ahead."""
+    previous = None
+    for point in points:
+        ahead = world_to_frame(frame, point[0], point[1], 0.0)[0]
+        if ahead >= minimum:
+            if previous is None:
+                return point
+            (x0, y0), ahead0 = previous
+            fraction = (minimum - ahead0) / (ahead - ahead0)
+            return (x0 + fraction * (point[0] - x0), y0 + fraction * (point[1] - y0))
+        previous = (point, ahead)
+    return points[-1]
+
+class FrameSteering:
+    """Steering of a forward-driving car recomputed at every simulation frame (UCD_STEER_EVERY_FRAME).
+
+    highway-env applies a policy action in the first frame of a policy step and calls every vehicle's act() without an
+    action before each frame. Installed on a car, this keeps the stored acceleration and, at each of these calls,
+    replaces the steering by the pure-pursuit law in the car's own frame aimed at its next plan point (the one to reach
+    at the end of the policy step); once that point is less than `min_ahead` m ahead of the car, it aims at the point
+    that far ahead on the polyline through the following plan points. Without plan `points` the steering of the
+    policy action is kept."""
+
+    def __init__(self, vehicle, wheelbase, min_lookahead, min_ahead):
+        self.vehicle, self.wheelbase, self.min_lookahead, self.min_ahead = vehicle, wheelbase, min_lookahead, min_ahead
+        self.points = []  # Plan points after the current one, in world coordinates.
+        vehicle.act = self.act
+
+    def act(self, action=None):
+        type(self.vehicle).act(self.vehicle, action)
+        if self.points:
+            frame = (float(self.vehicle.heading), float(self.vehicle.position[0]), float(self.vehicle.position[1]))
+            ahead, lateral = world_to_frame(frame, *frame_steering_target(frame, self.points, self.min_ahead), 0.0)
+            self.vehicle.action['steering'] = pure_pursuit_steering(lateral, 0.0, 0.0, ahead, self.wheelbase,
+                                                                    self.min_lookahead)
+
 def same_future_point(first, second):
     """Whether two stored waypoints agree in everything but their velocity tolerance lines."""
     def fixed_lines(point):
@@ -538,50 +610,83 @@ def future_point_world_coords(future_point, nonegos, dist_scale, num_actual_lane
         coords.append([float(np.interp(along, lengths, points[:, 0])), float(np.interp(along, lengths, points[:, 1]))])
     return coords
 
+JUNCTION_EXITS = {0: (1, 3), 1: (3, 1)}  # parity of a junction vehicle -> (straight exit, turn exit)
+
 def junction_route(index):
     """Straight route (source section, exit section) of junction vehicle `index`: even IDs 0 -> 1, odd IDs 2 -> 3."""
     return (0, 1) if index % 2 == 0 else (2, 3)
 
+def allowed_sections(config):
+    """{car: set of section ids} of NONEGO_ALLOWED_SECTIONS, or {} if the model ignores it (it is only used with
+    COMPACT_LOCATION_STATE). Cars without an entry may use every section."""
+    if config.get('COMPACT_LOCATION_STATE') is not True:
+        return {}
+    entries = re.findall(r'@\(@\((-?\d+)\)@@\(((?:@\(-?\d+\)@)*)\)@\)@', str(config.get('NONEGO_ALLOWED_SECTIONS', '')))
+    return {int(car): {int(section) for section in re.findall(r'@\((-?\d+)\)@', sections)} for car, sections in entries}
+
+def junction_exits(config, nonegos):
+    """Exit sections each junction vehicle may end up on, straight exit first: those of its straight and turn exit that
+    its allowed sections contain. A route fixed by the allowed sections (for example 0 -> 3) has one exit."""
+    allowed = allowed_sections(config)
+    exits = []
+    for index in range(nonegos):
+        sections = allowed.get(index)
+        usable = tuple(exit_id for exit_id in JUNCTION_EXITS[index % 2] if sections is None or exit_id in sections)
+        if (sections is not None and junction_route(index)[0] not in sections) or not usable:
+            raise ValueError(f'NONEGO_ALLOWED_SECTIONS must give junction vehicle {index} its source section '
+                             f'{junction_route(index)[0]} and one of the exits {JUNCTION_EXITS[index % 2]}')
+        exits.append(usable)
+    return exits
+
+def furthest_exit(vehicle, exit_ids, section_frames, lat_center):
+    """(exit section, long, lat) in the frame of the exit along which the vehicle is furthest; a vehicle on one of
+    the junction's exits is behind the start of the other one."""
+    return max(((exit_id, *world_to_frame(section_frames[exit_id], *vehicle.position, lat_center)) for exit_id in exit_ids),
+               key=lambda entry: entry[1])
+
+def _vehicle_exits(index, exits):
+    return exits[index] if exits is not None else (junction_route(index)[1],)
+
 def junction_recycling_due(vehicles, section_frames, section_lengths, lat_center, dist_scale, plan_continues=False,
-                           threshold=10, brake_decel=3.0, step_seconds=0.5, margin=5.0):
+                           threshold=10, brake_decel=3.0, step_seconds=0.5, margin=5.0, exits=None):
     """Whether vehicles that crossed the junction should be recycled after this step.
 
     Recycling discards the stored plan. While it can still be followed (`plan_continues`), crossed vehicles
     stay on their exit roads and are recycled together once every vehicle is on its exit road (a query from
     a goal state would end the run) or once a crossed vehicle could otherwise not stop before the end of its
-    exit road, which the model does not let it pass."""
+    exit road, which the model does not let it pass. `exits` gives the exit sections per vehicle (see
+    junction_exits); without it, every vehicle drives straight."""
     if not plan_continues:
         return True
-    exits = []
+    progress = []
     for index, vehicle in enumerate(vehicles):
-        exit_id = junction_route(index)[1]
-        exit_long, _ = world_to_frame(section_frames[exit_id], *vehicle.position, lat_center)
-        exits.append((exit_id, exit_long, max(float(vehicle.speed), 0.0)))
-    if all(exit_long > 0 for _, exit_long, _ in exits):
+        exit_id, exit_long, _ = furthest_exit(vehicle, _vehicle_exits(index, exits), section_frames, lat_center)
+        progress.append((exit_id, exit_long, max(float(vehicle.speed), 0.0)))
+    if all(exit_long > 0 for _, exit_long, _ in progress):
         return True
     return any(exit_long * dist_scale > threshold
                and section_lengths[exit_id] - exit_long <= speed * step_seconds + speed ** 2 / (2.0 * brake_decel) + margin
-               for exit_id, exit_long, speed in exits)
+               for exit_id, exit_long, speed in progress)
 
 def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_center, dist_scale,
                               threshold=10, collision_vehicles=None, brake_decel=3.0, reaction_time=1.0,
                               lane_corridor=4.0, junction_margin=5.0, speed_range=None, rng=None, clearance=5.0,
-                              preferred_offset=20.0):
+                              preferred_offset=20.0, exits=None):
     """Teleport vehicles that crossed the junction back onto their source section.
 
-    A spawn spot keeps a static clearance (vehicle boxes enlarged by `clearance` meters in length and
-    width) to all vehicles and a speed-dependent following gap (reaction distance + braking-distance
-    difference at `brake_decel`) to same-direction vehicles within `lane_corridor` laterally, ahead
-    and behind. The recycled speed is capped so the vehicle can still stop `junction_margin` before
-    the junction from the section start. `preferred_offset` is the desired distance before the end
-    of the source section, subject to the stopping and collision constraints."""
+    A vehicle has crossed once it is `threshold` model units beyond the start of one of its exit sections (`exits`
+    per vehicle, see junction_exits; without it, the straight exit). A spawn spot keeps a static clearance (vehicle
+    boxes enlarged by `clearance` meters in length and width) to all vehicles and a speed-dependent following gap
+    (reaction distance + braking-distance difference at `brake_decel`) to same-direction vehicles within
+    `lane_corridor` laterally, ahead and behind. The recycled speed is capped so the vehicle can still stop
+    `junction_margin` before the junction from the section start. `preferred_offset` is the desired distance before
+    the end of the source section, subject to the stopping and collision constraints."""
     recycled = []
     collision_vehicles = vehicles if collision_vehicles is None else collision_vehicles
     for index, vehicle in enumerate(vehicles):
-        source_id, exit_id = junction_route(index)
+        source_id = junction_route(index)[0]
         source = section_frames[source_id]
-        target = section_frames[exit_id]
-        target_long, target_lat = world_to_frame(target, *vehicle.position, lat_center)
+        _, target_long, target_lat = furthest_exit(vehicle, _vehicle_exits(index, exits), section_frames, lat_center)
         if target_long * dist_scale <= threshold:
             continue
         section_length = section_lengths[source_id]
@@ -631,17 +736,17 @@ def recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_cen
             break
     return recycled
 
-def place_junction_wave(vehicles, section_frames, section_lengths, lat_center, dist_scale, laterals, **spawn):
-    """Place all junction vehicles on their approach roads like one recycled wave (`spawn` as in
+def place_junction_wave(vehicles, section_frames, section_lengths, lat_center, dist_scale, laterals, exits=None, **spawn):
+    """Place all junction vehicles on their approach roads like one recycled wave (`spawn` and `exits` as in
     recycle_junction_vehicles), keeping the given lateral positions. Returns False and leaves the
     vehicles unchanged if not all of them fit."""
     saved = [(vehicle.position.copy(), vehicle.heading, vehicle.speed) for vehicle in vehicles]
     for index, (vehicle, lateral) in enumerate(zip(vehicles, laterals)):
-        exit_id = junction_route(index)[1]
+        exit_id = _vehicle_exits(index, exits)[0]
         # Far apart beyond the junction, so that only vehicles placed before constrain a spawn spot.
         vehicle.position[:] = frame_to_world(section_frames[exit_id], 1000.0 + 100.0 * index, lateral, lat_center)
     if len(recycle_junction_vehicles(vehicles, section_frames, section_lengths, lat_center, dist_scale,
-                                     threshold=0, **spawn)) == len(vehicles):
+                                     threshold=0, exits=exits, **spawn)) == len(vehicles):
         return True
     for vehicle, (position, heading, speed) in zip(vehicles, saved):
         vehicle.position[:] = position
