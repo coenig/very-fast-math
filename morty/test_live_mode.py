@@ -1156,7 +1156,8 @@ class LiveModeTests(unittest.TestCase):
         self.assertIs(template['COMPACT_LOCATION_STATE'], True)
         self.assertIs(template['FINITE_LANE_COORDINATE'], True)
         entries = re.findall(r'@\(@\((\d+)\)@@\(@\((\d+)\)@@\((\d+)\)@\)@\)@', template['NONEGO_ALLOWED_SECTIONS'])
-        # Even cars drive 0 -> 1 and odd cars 2 -> 3, like the goal and the junction recycling.
+        # Even cars drive 0 -> 1 and odd cars 2 -> 3. The goal (every car on an exit) and the junction recycling
+        # (junction_exits) follow these sections.
         self.assertEqual([tuple(map(int, entry)) for entry in entries],
                          [(car, 2 * (car % 2), 2 * (car % 2) + 1) for car in range(template['NONEGOS'])])
 
@@ -1170,10 +1171,12 @@ class LiveModeTests(unittest.TestCase):
         env = SimpleNamespace(unwrapped=SimpleNamespace(controlled_vehicles=[], road=SimpleNamespace(vehicles=[])))
         scope = {'place_junction_wave': wave, 'args': args, 'env': env, 'section_frames': {},
                  'section_lengths': {}, 'lat_center': 0, 'dist_scale': 4, 'base_positions': [],
-                 'recycle_brake_decel': 3, 'min_start_speed': 10, 'max_start_speed': 15, 'rng': Mock()}
+                 'recycle_brake_decel': 3, 'min_start_speed': 10, 'max_start_speed': 15, 'rng': Mock(),
+                 'junction_exit_sections': [(3,)]}
         eval(compile(ast.Expression(wave_call), '<initial wave>', 'eval'), scope)
         self.assertEqual(wave.call_args.kwargs['junction_margin'], -3)
         self.assertEqual(wave.call_args.kwargs['preferred_offset'], 20)
+        self.assertEqual(wave.call_args.kwargs['exits'], [(3,)])
 
     def test_junction_recycling_leaves_braking_gap_to_slower_car_ahead(self):
         import numpy as np
@@ -1275,11 +1278,12 @@ class LiveModeTests(unittest.TestCase):
                      'junction_recycling_due': helper.junction_recycling_due, 'POLICY_FREQUENCY': 2,
                      'recycle_junction_vehicles': recycle_mock, 'section_frames': {}, 'section_lengths': {}, 'lat_center': 0,
                      'dist_scale': 4, 'recycle_brake_decel': 3.0, 'min_start_speed': 10, 'max_start_speed': 15,
-                     'max_speed': 70, 'np': SimpleNamespace(random=rng),
+                     'max_speed': 70, 'np': SimpleNamespace(random=rng), 'junction_exit_sections': [(3,)],
                      'viz_state': SimpleNamespace(trajectories={}), 'print': Mock()}
         exec(code, namespace)
         self.assertEqual(recycle_mock.call_args.kwargs['speed_range'], (10, 15))
         self.assertEqual(recycle_mock.call_args.kwargs['threshold'], 10)
+        self.assertEqual(recycle_mock.call_args.kwargs['exits'], [(3,)])
         self.assertEqual(recycle_mock.call_args.kwargs['reaction_time'], 0.5)
         self.assertEqual(recycle_mock.call_args.kwargs['clearance'], 1.0)
         self.assertEqual(recycle_mock.call_args.kwargs['junction_margin'], -3.0)
@@ -1311,6 +1315,44 @@ class LiveModeTests(unittest.TestCase):
         self.assertTrue(due(car(1, 51), approaching))
         self.assertTrue(due(car(1, 20), car(3, 1)))
 
+    def test_junction_exits_follow_the_allowed_sections(self):
+        template = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())['!#TEMPLATE']
+        self.assertEqual(helper.junction_exits(template, 8), [(1,), (3,)] * 4)
+        # Car 0 may only turn, car 1 may take either exit (straight first), car 2 has no entry and may use every section.
+        config = {'COMPACT_LOCATION_STATE': True,
+                  'NONEGO_ALLOWED_SECTIONS': '@(@(0)@@(@(0)@@(3)@)@)@@(@(1)@@(@(2)@@(1)@@(3)@)@)@'}
+        self.assertEqual(helper.junction_exits(config, 3), [(3,), (3, 1), (1, 3)])
+        # The model ignores the allowed sections without the compact location state.
+        self.assertEqual(helper.junction_exits(dict(config, COMPACT_LOCATION_STATE=False), 2), [(1, 3), (3, 1)])
+        for sections in ('@(0)@', '@(1)@@(3)@'):  # no exit, no source section
+            with self.subTest(sections=sections), self.assertRaisesRegex(ValueError, 'junction vehicle 0'):
+                helper.junction_exits(dict(config, NONEGO_ALLOWED_SECTIONS=f'@(@(0)@@({sections})@)@'), 1)
+
+    def test_junction_recycling_detects_cars_that_turned(self):
+        from highway_env.vehicle.kinematics import Vehicle
+
+        frames = helper.fixed_section_frames({
+            'FIXED_SECTION_IDs': '@(0)@@(1)@@(2)@@(3)@', 'FIXED_SECTION_SOURCE_Xs': '@(0)@@(130)@@(115)@@(115)@',
+            'FIXED_SECTION_SOURCE_Ys': '@(0)@@(0)@@(-115)@@(15)@', 'FIXED_SECTION_ANGLEs': '@(0)@@(0)@@(90)@@(90)@'})
+        lengths = {section: 100.0 for section in frames}
+
+        def car(section, long_pos):
+            return Vehicle(None, helper.frame_to_world(frames[section], long_pos, 4, 4), frames[section][0], 10)
+
+        # Car 0 turned right onto section 3 and car 1 drove straight on to it: both are on their exits.
+        turned, straight = car(3, 20), car(3, 50)
+        due = lambda exits: helper.junction_recycling_due([turned, straight], frames, lengths, 4, 4, plan_continues=True,
+                                                          exits=exits)
+        self.assertFalse(due(None))  # the straight exit of car 0 is section 1, which it never reaches
+        self.assertTrue(due([(3,), (3,)]))
+        self.assertTrue(due([(1, 3), (3, 1)]))
+        self.assertEqual(helper.recycle_junction_vehicles([turned], frames, lengths, 4, 4), [])
+        self.assertEqual(helper.recycle_junction_vehicles([turned], frames, lengths, 4, 4, exits=[(3,)]), [0])
+        long_pos, lat_pos = helper.world_to_frame(frames[0], *turned.position, 4)
+        self.assertTrue(0 <= long_pos <= 100)
+        self.assertAlmostEqual(lat_pos, 4)  # back on its source section, on the lane it left the turn on
+        self.assertEqual(turned.heading, frames[0][0])
+
     def test_junction_recycling_waits_while_stored_plan_continues(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
         block = next(node for node in ast.walk(module) if isinstance(node, ast.If)
@@ -1332,11 +1374,13 @@ class LiveModeTests(unittest.TestCase):
                                  'generated_path_prefix': prefix, 'os': os, 'POLICY_FREQUENCY': 2,
                                  'junction_recycling_due': due, 'recycle_junction_vehicles': recycle,
                                  'section_frames': {}, 'section_lengths': {}, 'lat_center': 0, 'dist_scale': 4,
-                                 'recycle_brake_decel': 3.0, 'recycled_last_step': False}
+                                 'recycle_brake_decel': 3.0, 'recycled_last_step': False,
+                                 'junction_exit_sections': [(1,)]}
                     exec(code, namespace)
                     self.assertIs(due.call_args.kwargs['plan_continues'], expected)
                     self.assertEqual(due.call_args.kwargs['step_seconds'], 0.5)
                     self.assertEqual(due.call_args.kwargs['threshold'], 0 if batching else 10)
+                    self.assertEqual(due.call_args.kwargs['exits'], [(1,)])
                     recycle.assert_not_called()
                     self.assertFalse(namespace['recycled_last_step'])
 
@@ -1492,20 +1536,19 @@ class LiveModeTests(unittest.TestCase):
 
         return Junction(self.junction_geometry_config())
 
-    def test_junction_geometry_connector_lengths_and_the_templates_mirrored_lanes(self):
+    def test_junction_geometry_connector_lengths_match_the_templates_lane_order(self):
         from .junction_conflict_geometry import template_connector_units
 
         junction = self.junction_geometry()
         simulation = {name: [round(junction.connector_units(name, lane)) for lane in range(3)]
                       for name in ('c01', 'c03', 'c23', 'c21')}
         self.assertEqual(simulation, {'c01': [120] * 3, 'c23': [120] * 3, 'c03': [68, 92, 117], 'c21': [117, 92, 68]})
-        # arclength_from_sec_0_to_sec_3_on_lane_k of the generated task-11 model is 116, 92, 68 (68, 92, 116 for
-        # 2 to 1): the length of the opposite lane, rounded to whole metres, because the template passes the lane
-        # index unmirrored to the native function.
-        for name, generated in (('c03', [116, 92, 68]), ('c21', [68, 92, 116])):
+        # arclength_from_sec_0_to_sec_3_on_lane_k of the generated task-11 model is 68, 92, 116 (116, 92, 68 for
+        # 2 to 1): the length of the same lane, rounded to whole metres.
+        for name, generated in (('c03', [68, 92, 116]), ('c21', [116, 92, 68])):
             for lane, constant in enumerate(generated):
                 self.assertEqual(template_connector_units(junction, name, lane), constant)
-                self.assertEqual(junction.model_length_units(name, 2 - lane), constant)  # after the lane order is fixed
+                self.assertEqual(junction.model_length_units(name, lane), constant)
 
     def test_junction_geometry_spacing_rule_is_exact_on_straight_lanes_and_leaks_on_tight_curves(self):
         from .junction_conflict_geometry import spacing_gaps
@@ -1619,7 +1662,7 @@ class LiveModeTests(unittest.TestCase):
             with patch('sys.argv', ['junction_conflict_geometry', 'lengths', '--config', str(path)]), \
                     contextlib.redirect_stdout(output):
                 geometry.main()
-        self.assertIn('c03: simulation [67.6, 92.2, 116.8]  template constants [116.0, 92.0, 68.0]', output.getvalue())
+        self.assertIn('c03: simulation [67.6, 92.2, 116.8]  template constants [68.0, 92.0, 116.0]', output.getvalue())
 
     def test_junction_geometry_mapping_errors_show_the_centre_line_arclength_off_on_outer_lanes(self):
         from . import junction_conflict_geometry as geometry
@@ -1808,16 +1851,31 @@ class LiveModeTests(unittest.TestCase):
         # An observed overspeed on the turn must decrease towards the same limit.
         self.assertIn('veh___609___.v > 12 & next(veh___609___.v) < veh___609___.v', ' '.join(slow.split()))
 
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_junction_model_connector_lengths_follow_the_simulations_lanes(self):
+        from .evaluate_location_state import generate_model, load_library
+        from .evaluate_turn_encodings import FIXTURE
+
+        config = json.loads((FIXTURE / 'expanded_config.json').read_text())['_config_vehlen=9_vehwidth=9']
+        model = generate_model(load_library(), config, compact=True)
+        constants = {(int(a), int(b), int(lane)): int(value) for a, b, lane, value in
+                     re.findall(r'arclength_from_sec_(\d)_to_sec_(\d)_on_lane_(\d) := (\d+);', model)}
+        junction = self.junction_geometry()
+        for name, (origin, target) in (('c01', (0, 1)), ('c03', (0, 3)), ('c23', (2, 3)), ('c21', (2, 1))):
+            self.assertEqual([constants[origin, target, lane] for lane in range(3)],
+                             [junction.model_length_units(name, lane) for lane in range(3)], name)
+
     def test_turn_evaluator_mirrors_lanes_and_emits_zones_only_for_alive_flags(self):
         from .evaluate_turn_encodings import (mirror_connector_lanes, remove_turn_ban, route_variable_block,
                                               summarise_results, zone_block)
 
+        # lanes=raw: the constants of the template before its lane fix.
         constants = ''.join(f'arclength_from_sec_{a}_to_sec_{b}_on_lane_{lane} := {value};\n'
-                            for (a, b), values in {(0, 1): [120, 120, 120], (0, 3): [116, 92, 68]}.items()
+                            for (a, b), values in {(0, 1): [120, 120, 120], (0, 3): [68, 92, 116]}.items()
                             for lane, value in enumerate(values))
         mirrored = mirror_connector_lanes(constants)
-        self.assertIn('arclength_from_sec_0_to_sec_3_on_lane_0 := 68;', mirrored)
-        self.assertIn('arclength_from_sec_0_to_sec_3_on_lane_2 := 116;', mirrored)
+        self.assertIn('arclength_from_sec_0_to_sec_3_on_lane_0 := 116;', mirrored)
+        self.assertIn('arclength_from_sec_0_to_sec_3_on_lane_2 := 68;', mirrored)
         self.assertIn('arclength_from_sec_0_to_sec_1_on_lane_1 := 120;', mirrored)
 
         # Car 0 may use both exits, car 1 only its straight road, car 2 only the turn road of car 0.

@@ -5,7 +5,9 @@ library. The experiments are offline: no template, task overlay, native code or 
 make cars turn. Everything below was measured on the fixture
 [benchmarks/task_11_junction](benchmarks/task_11_junction/README.md) (twelve observation blocks of two live eight-car
 runs, 9x9 vehicle box of 16 x 3.58 m, bound 40). The controller and turn-speed results of
-[Controller and Turn Speed](#controller-and-turn-speed) are from 2026-12-21, measured on Linux.
+[Controller and Turn Speed](#controller-and-turn-speed) are from 2026-12-21, measured on Linux. The changes of
+[Route-aware Live Loop](#route-aware-live-loop) (2026-12-22, Linux) prepare the template, the input mapping, the goal
+and the recycling for turns; the cars still drive straight.
 
 ## Status
 
@@ -47,19 +49,20 @@ collision encoding could do that without much overhead.
   eight-car choice model took at least 7.3x with a timeout in one of six queries. The practical form is one model
   per query in which the cars that stand on their approach section either turn or go straight, as decided from
   outside. The consequence is that "no plan" only means that this assignment of routes has no plan.
-- **Three existing facts have to change before turning can run in the live loop**, none of which the bounding boxes
-  touch: the template computes the connector length of lane k as the length of lane 2 - k of the drawn curve, the
-  native observation mapping skips the turn connectors by hard-coded ids and measures the position on the centre
-  line, and the Python recycling and goal code assume the straight routes. They are listed under
-  [What Production Use Would Need](#what-production-use-would-need).
+- **Three existing facts had to change before turning can run in the live loop, and have (2026-12-22)**, none of
+  which the bounding boxes touch: the template computed the connector length of lane k as the length of lane 2 - k of
+  the drawn curve, the native observation mapping skipped the turn connectors by hard-coded ids and measured the
+  position on the centre line, and the Python recycling and goal code assumed the straight routes. All three now
+  follow the route that `NONEGO_ALLOWED_SECTIONS` fixes per car; see [Route-aware Live Loop](#route-aware-live-loop).
 - **Turning is not enabled.** The new files are the benchmark fixture, the evaluator
   [evaluate_turn_encodings.py](evaluate_turn_encodings.py), the geometry tool
   [junction_conflict_geometry.py](junction_conflict_geometry.py), the controller bench
   [evaluate_turn_control.py](evaluate_turn_control.py), the raw results
   [turning_rounds.json](benchmarks/task_11_junction/turning_rounds.json) (all 17 rounds) and tests in
-  `morty/test_live_mode.py`. The task-11 overlay still forbids the turn connectors; it sets
-  `UCD_JUNCTION_TURN_MAX_SPEED` to 8 m/s, which changes no model as long as the turns are forbidden. The one change to
-  the live loop is the controller frame of task-11 cars.
+  `morty/test_live_mode.py`. The task-11 overlay still forbids the turn connectors and lists the straight routes;
+  it sets `UCD_JUNCTION_TURN_MAX_SPEED` to 8 m/s, which changes no model as long as the turns are forbidden. The
+  changes to the live loop are the controller of task-11 cars (own frame, steering at every frame) and the
+  route-aware pieces above. What is missing is the zone generation for the live models.
 
 Limits of this evidence: twelve observations of one configuration, one repetition per query, offline solves only (no
 closed loop; the turns were driven only by the offline controller bench), eight cars, the ego vehicle not considered,
@@ -122,26 +125,38 @@ curve the boxes of neighbouring lanes overlap although the lane centres are 4 m 
 c03 against three on c01 x c01). Enumerating all seclet pairs finds 22 pairs with overlaps, 11 of them involving a
 turn.
 
-### 2. The template mirrors the lane of the turn connector length
+### 2. The template mirrored the lane of the turn connector length (fixed)
 
 `arclength_from_sec_a_to_sec_b_on_lane_k` is the connector length that decides when a car leaves the connector. The
-template passes the technical lane index to the native function `arclengthCubicBezierFromEndPoints` (search for it in
+template passed the technical lane index to the native function `arclengthCubicBezierFromEndPoints` (search for it in
 [EnvModel_Sections.tpl](../src/templates/EnvModel_Sections.tpl)), which offsets the lane the other way round and
 rounds to whole metres. The simulation draws lane k at lateral coordinate `lat_max - 4k` (lane 0 has the largest
 lateral coordinate). For the straight connectors every lane has the same length, so nothing is visible; for the turns:
 
 ```text
-c03: simulation [67.6, 92.2, 116.8]  template constants [116.0, 92.0, 68.0]
-c21: simulation [116.8, 92.2, 67.6]  template constants [68.0, 92.0, 116.0]
+c03: simulation [67.6, 92.2, 116.8]  template constants before the fix [116.0, 92.0, 68.0]
+c21: simulation [116.8, 92.2, 67.6]  template constants before the fix [68.0, 92.0, 116.0]
 ```
 
 (`python -m morty.junction_conflict_geometry lengths`; the template constants are a Python re-implementation of the
 native function, and equal the `arclength_from_sec_0_to_sec_3_on_lane_k` constants of a generated model.) A car on
-lane 0 of c03 would need 116 units in the model for a curve that is drawn 67.6 units long. The evaluator mirrors the lane
-order of the constants after generation (variant option `lanes=fixed`, the default; `lanes=raw` keeps the template's
-constants). Rounding costs up to half a metre per connector. Which side should change in the templates (the lane
-index passed to the native function or the lane numbering of the simulation) was not decided; the evaluator follows the
-simulation, because the zone geometry does.
+lane 0 of c03 needed 116 units in the model for a curve that is drawn 67.6 units long. Rounding costs up to half a
+metre per connector, here at most 0.2 m.
+
+Fixed on 2026-12-22 in the template: it passes the mirrored index (`NUM_TECHNICAL_LANES - 1 - [lane]`), so the
+constants are now 68, 92, 116 (c03) and 116, 92, 68 (c21) units. The cause is the direction of the y axis. The
+native function and the road graph painter (`lane_correction_length` in [road_graph.cpp](../src/road_graph.cpp))
+offset lane k along the ortho (y, -x) of the heading by (lanes - 1 - k - (lanes - 1) / 2) lane widths, which puts
+lane 0 on the right with the y axis pointing up. In highway-env the y axis points down, and the simulation, the input
+mapping and the trace extraction (`extractVehPosFromNusmvFile`) put lane k at `lat_max - 4k`: lane 0 is the right
+lane there too. So the same coordinates make c03 a left turn with lane 0 outside for the painter, and a right turn with
+lane 0 inside in the simulation. Only task 11 has fixed sections with a fixed connection, the branch of the template
+that calls this function; the generated task-11 model differs in 16 constant definitions (lanes 0 and 2 of the curved
+and of the unconnected section pairs) and in nothing else. The branch for random road graphs
+(`arclengthCubicBezierFromStreetTopology`) keeps the painter's lane order; no task uses it with turns. The evaluator's
+variant option `lanes=fixed` (the default) used to mirror the generated constants and now keeps them; `lanes=raw` now
+mirrors them back to the order of rounds R1 and R3. `test_junction_model_connector_lengths_follow_the_simulations_lanes`
+compares a generated model with the drawn curves.
 
 ### 3. The same-seclet spacing rule leaks on the tight turns
 
@@ -161,25 +176,27 @@ witnesses with two cars on one lane of c03 overlapping by 0.30 m, which is how i
 spacing band `abs(pos_i - pos_j) <= gap` for these lanes and nothing for the others (`python -m
 morty.junction_conflict_geometry spacing`).
 
-### 4. Other places that assume straight routes
+### 4. Other places that assumed straight routes
 
-- Native observation mapping, [interactive_testing.cpp](../src/interactive_testing.cpp) (search for `task11 &&` and
-  the TODO beside it): the connectors 0 to 3 and 2 to 1 are skipped for task 11 by hard-coded ids. The position on a
-  connector is `best_rel * total_len` of the centre line (lane 1), while the model counts the arclength of the car's
-  own lane. A round trip in the Python geometry (place a car at position p on lane k of a turn, project it onto the
-  centre line, read the arclength) gives errors of +22.8 units on the lane with the short curve (67.6 units) and
-  -24.0 units on the lane with the long curve (116.8 units), that is +5.7 m and -6.0 m, growing from zero at the start
-  of the connector, and none on lane 1 or on the straight connectors. This models the native code; it was not run
-  through it.
-- Python: `junction_route` and `recycle_junction_vehicles` in [morty_helper.py](morty_helper.py) treat a car as
-  having crossed the junction when it is beyond the start of the straight exit section of its parity; a car that
-  turned never satisfies that, so it would not be recycled. The goal in
-  [task_11.tpl.json](master_templates/task_11.tpl.json) (`SPEC`) is "every car on its straight exit".
-- Model: `UCD_ADDONS` forbids the two turn connectors and `NONEGO_ALLOWED_SECTIONS` lists only the straight route.
-  Every connector of task 11 has a speed limit of 20 m/s (the `UCD_EXP_NUM == 11` branch in
-  [EnvModel_Behavior_Nonego.tpl](../src/templates/EnvModel_Behavior_Nonego.tpl), next to "An observed overspeed on a
-  connector must decrease"); it applies to the turns. A lower limit for the turns is a parameter now, see
-  [Controller and Turn Speed](#controller-and-turn-speed).
+All but the add-on that forbids the turns now follow the route of each car; see
+[Route-aware Live Loop](#route-aware-live-loop).
+
+- Native observation mapping, [interactive_testing.cpp](../src/interactive_testing.cpp) (fixed): the connectors 0 to 3
+  and 2 to 1 were skipped for task 11 by hard-coded ids. The position on a connector was `best_rel * total_len` of the
+  centre line (lane 1), while the model counts the arclength of the car's own lane. A round trip in the Python geometry
+  (place a car at position p on lane k of a turn, project it onto the centre line, read the arclength) gives errors of
+  +22.8 units on the lane with the short curve (67.6 units) and -24.0 units on the lane with the long curve (116.8
+  units), that is +5.7 m and -6.0 m, growing from zero at the start of the connector, and none on lane 1 or on the
+  straight connectors (`python -m morty.junction_conflict_geometry mapping` models this former mapping).
+- Python (fixed): `junction_route` and `recycle_junction_vehicles` in [morty_helper.py](morty_helper.py) treated a car
+  as having crossed the junction when it was beyond the start of the straight exit section of its parity; a car that
+  turned never satisfied that, so it would not have been recycled. The goal in
+  [task_11.tpl.json](master_templates/task_11.tpl.json) (`SPEC`) was "every car on its straight exit".
+- Model: `UCD_ADDONS` forbids the two turn connectors (still, until the zones are part of the generated models) and
+  `NONEGO_ALLOWED_SECTIONS` lists only the straight routes. Every connector of task 11 has a speed limit of 20 m/s
+  (the `UCD_EXP_NUM == 11` branch in [EnvModel_Behavior_Nonego.tpl](../src/templates/EnvModel_Behavior_Nonego.tpl),
+  next to "An observed overspeed on a connector must decrease"); it applies to the turns. A lower limit for the turns
+  is a parameter now, see [Controller and Turn Speed](#controller-and-turn-speed).
 - Controller, [morty.py](morty.py): the acceleration and steering of every car were computed in the frame of its start
   section, which a turning car leaves by 90 degrees. Task-11 cars now use their own frame (same section).
 
@@ -275,7 +292,9 @@ witness, "turn" the number of cars that use a turn connector in the witness.
 ### Final matrix (round R11)
 
 Variant names read `a<N>k<K>`: `a3` cars 0 and 1 may turn, `a2` cars 0, 1, 4, 5, `a1` all approaching cars; `k1`/`k4`
-zones with K boxes per lane pair. All use exact zones, spacing bands and mirrored lane constants.
+zones with K boxes per lane pair. All use exact zones, spacing bands and the connector lengths in the simulation's lane
+order (the evaluator mirrored the template's constants then; the template has them in that order since finding 2 was
+fixed).
 
 | Query | base | a3k1 | a3k4 | a2k4 | a1k1 | a1k4 |
 |---|---|---|---|---|---|---|
@@ -537,6 +556,58 @@ central config; tasks 0 to 4 use 0.5 s and 10 m/s). The car at 2.6 m/s followed 
 off the road and touched the car beside it, while the model places both boxes along the lane. The held steering
 smoothed such zig-zags out. Restricting the lane changes of task 11 would address the plans themselves; it was not
 tried.
+
+## Route-aware Live Loop
+
+Date: 2026-12-22, Linux. The places of findings 2 and 4 that assumed the straight routes now follow a route that
+`NONEGO_ALLOWED_SECTIONS` fixes per car (it is used with `COMPACT_LOCATION_STATE`, which task 11 sets). A car listed
+with its source section and one exit has that route (sections 0 and 1: straight on; 0 and 3: right turn), a car listed
+with both exits may take either, and a car without an entry may use every section. The task-11 overlay still lists the
+straight routes and forbids the turn connectors, so apart from the turn lengths the live models are the ones before.
+
+- **Connector lengths per lane**: the template no longer mirrors the lane (finding 2).
+- **Input mapping** (`prepareInputForMortyUCD` in [interactive_testing.cpp](../src/interactive_testing.cpp)): instead
+  of skipping the two turn connectors by id, the mapping considers only the sections and connectors of each car's
+  allowed sections, so it never places a car on a seclet for which the model has no state. On a curved connector the
+  position is the arclength along the car's own lane, as the model counts it and as the trace extraction and
+  `future_point_world_coords` place a car: the car is projected onto that lane's curve. The lane itself still comes
+  from the centre line, whose lateral offset is within 0.17 m of the lane's on the turns, so that no lane decision
+  changes. Straight connectors and sections are mapped as before. Check through the native library: cars placed at 5%
+  to 95% of every lane of the four connectors (60 placements, two cars each) were mapped onto the connector and lane
+  they were on and within 0.6 units of the exact position if the connector is on their route (the centre line was off
+  by up to 24 units on the turns), and onto their own route otherwise. The native test
+  `Task11MapsTheCarsOwnRouteAndMeasuresTurnsAlongTheirLane` places a turning car 95% along the outer lane of the
+  right turn and a straight car at the same pose; the former mapping fails it, and not only by the position: it puts
+  the straight car onto the other road's connector 2 to 3, where the model has no state for it.
+- **Recycling and goal**: `junction_exits` in [morty_helper.py](morty_helper.py) takes the exits of each car from the
+  allowed sections, and a car has crossed the junction once it is beyond the start of one of them (`furthest_exit`),
+  so a car that turned is recycled (it never was). The goal of the overlay is "every car on section 1 or 3" instead of
+  "even cars on 1, odd cars on 3"; the location flag of a section outside a car's allowed ones is the constant 0, so
+  this is each car's own exit. On the twelve fixture queries the shipped model gives the same plans (same depths)
+  with both goals, in 66.5 s against 67.1 s.
+- **Native tests on Linux**: 75 of the 76 tests of [our_sample_test.cpp](../gtest/our_sample_test.cpp) pass, the first
+  run on Linux, built with `TESTING_ENABLED` in a separate build directory. `nuXmvTests.basicRun` needs a
+  `tmp/envmodel_config.tpl.json` and the build directory as working directory and aborts the run without them.
+
+Live run with the straight routes (seed 111, `--live`, the setup of the four-seed comparison above, run alone): the
+same crash in the same cycle as before these changes (cycle 40, cars 1 and 7 near the end of section 2), with no
+blind step and 12 recycling events before it; `main.smv` carries the new goal. For the straight routes the changes
+are invisible, as intended.
+
+The same seed with a fixed right turn for car 0 (sections 0 and 3), a fixed left turn for car 1 (2 and 1) and the
+turn ban removed, without zones: the input mapping put both cars onto their turn connectors as they entered (cycles 3
+and 4), along their lanes and without a blind step, and their speeds came down towards the 8 m/s of the turns. In
+cycle 7 car 1, at the end of its left turn, crashed into car 2, which drove straight on into section 1. The plan of
+that cycle already overlaps the two by a full box width (c21 against c01, a pair the straight rules miss, finding 1),
+and car 0 on its turn with car 6 on section 0 by 2.57 m (15 overlapping pairs in the plan,
+`junction_conflict_geometry witness`): the missing zones, not the live loop. That run ended before a turned car
+reached its exit, so the recycling of turned cars is checked only by the unit test.
+
+Before a car can turn live, the zones have to become part of the generated models (item 3 of
+[What Production Use Would Need](#what-production-use-would-need)); then the add-on that forbids the turns can go for
+the cars that have them. The routes are fixed for a run: choosing them per query (item 1) needs a model per
+assignment.
+
 ## Limitations and Open Items
 
 - Twelve observations, one configuration (9x9), eight cars, one repetition per query; two solver processes ran
@@ -555,8 +626,9 @@ tried.
 - Vehicle sizes: the matrices used only the 9x9 model. Round R15 solved the five queries without a plan for some
   variant with the next three configurations of the priority list. The zones of the largest vehicle cover the smaller
   ones (checked exhaustively).
-- The cars that turn are picked by car id in the evaluation. There is no policy, and the planner's goal for turning
-  cars (every car on its assigned exit) is not the task-11 goal.
+- The cars that turn are picked by car id in the evaluation. There is no policy. The task-11 goal (every car on an
+  exit) is the evaluator's goal for turning cars (every car on its assigned exit) whenever the allowed sections fix
+  the routes.
 - The turn speed of the overlay (8 m/s) was measured only offline (R17, together with 6 m/s). No clearance
   margin around the boxes beyond the model's own spacing rule.
 - The earlier rounds R1 to R10 were produced by an untracked scratch harness; their definitions are recorded in the
@@ -566,29 +638,32 @@ tried.
   with the commands below. A rerun of the variants of R1 and R3 that the evaluator can express (`mode=choice`,
   `lanes=raw`, no zones) on three queries gave the same plan or no plan, depth and number of turning cars in all 9
   pairs.
-- The native tests for the earlier compact-location templates still have not been run on Linux. The turn speed
-  parameter is checked through the native library by a Python test
-  (`test_junction_turn_speed_limits_only_the_turn_connectors`), not by a native test.
+- The native tests ran on Linux for the first time on 2026-12-22 (75 of 76 pass; see
+  [Route-aware Live Loop](#route-aware-live-loop)). The turn speed parameter and the connector lengths are checked
+  through the native library by Python tests (`test_junction_turn_speed_limits_only_the_turn_connectors`,
+  `test_junction_model_connector_lengths_follow_the_simulations_lanes`), not by native tests.
 
 ## What Production Use Would Need
 
 In the order in which the dependencies run. Done so far: the controller of task-11 cars measures in their own frame
-and steers at every simulation frame (`UCD_STEER_EVERY_FRAME`, with `UCD_HEADING_ADAPTATION: 0`), and the task-11
-overlay limits the turns to 8 m/s (`UCD_JUNCTION_TURN_MAX_SPEED`).
+and steers at every simulation frame (`UCD_STEER_EVERY_FRAME`, with `UCD_HEADING_ADAPTATION: 0`), the task-11
+overlay limits the turns to 8 m/s (`UCD_JUNCTION_TURN_MAX_SPEED`), and items 2, 4 and 5 below
+([Route-aware Live Loop](#route-aware-live-loop)), for routes fixed per car by `NONEGO_ALLOWED_SECTIONS`.
 
 1. Decide which cars turn: a policy that supplies the routes per query (and retries another assignment on "no plan"),
    and the goal for the turning cars (`SPEC` of the overlay). A car must get its turn early enough to slow down to the
-   turn speed: in the fixture 8 of 67 approaching cars could not at 8 m/s (18 at 6 m/s).
-2. Fix the connector length of the turns in the template (lane index mirror and rounding, finding 2). The same
-   template code generates these constants for every task with several sections; which other overlays depend on the
-   current lane order was not checked. No native test mentions the `arclength_from_sec_*` constants.
+   turn speed: in the fixture 8 of 67 approaching cars could not at 8 m/s (18 at 6 m/s). For now a route is fixed per
+   car for the whole run, and the goal accepts either exit.
+2. Done: fix the connector length of the turns in the template (lane index mirror, finding 2). Only task 11 has fixed
+   connectors; the rounding to whole metres stays (at most 0.2 m here).
 3. Generate the zone text during model generation, per vehicle-size configuration and per route assignment (the
    evaluator appends it to the generated `EnvModel.smv`; model expansion plus zones is about 3 s per assignment and
    could be cached), together with the spacing bands, and remove the turn ban from `UCD_ADDONS` for the cars that may
    turn.
-4. Make the native observation mapping route-aware: no hard-coded skip of the turn connectors, and the position on a
-   connector from the arclength of the car's own lane (the centre-line mapping is off by up to 6 m on the outer lanes).
-5. Make the Python recycling, the crossing detection and the goal route-aware (`junction_route`).
+4. Done: make the native observation mapping route-aware: no hard-coded skip of the turn connectors, and the position
+   on a connector from the arclength of the car's own lane (the centre-line mapping was off by up to 6 m on the outer
+   lanes).
+5. Done: make the Python recycling, the crossing detection and the goal route-aware (`junction_exits`).
 6. Then a closed-loop evaluation with blind and crashed step counts and the minimum clearance in the simulation, and
    a decision on the between-step overlaps.
 
@@ -669,7 +744,17 @@ python -m morty.evaluate_turn_control tmp/turn_speed_6/a1k4/trace_s110_c0.txt tm
 
 # Python checks
 python -m unittest morty.test_live_mode -k junction_geometry -k junction_zone -k junction_witness -k turn_evaluator `
-    -k turn_control -k own_control_state -k junction_turn_speed -k frame_steering
+    -k turn_control -k own_control_state -k junction_turn_speed -k frame_steering -k junction_model_connector `
+    -k junction_exits -k cars_that_turned
+```
+
+Native tests (Linux; the build writes `lib/` and `bin/` of the source tree like the regular build; about four minutes
+for a fresh build directory and one for the tests):
+
+```bash
+cmake -S . -B build-tests -DFLTK_BUILD_GL=OFF -DCMAKE_BUILD_TYPE=Release -DTESTING_ENABLED=ON -DENABLE_COVERAGE=OFF
+cmake --build build-tests --target runTests --parallel 16
+./bin/runTests --gtest_filter=-nuXmvTests.basicRun
 ```
 
 The native library writes many `NOTE` lines; the results are the lines starting with `QUERY` and `SUMMARY` and the files
@@ -687,4 +772,6 @@ with an assertion if a witness of a zone variant has an overlap deeper than 0.1 
 | [junction_conflict_geometry.py](junction_conflict_geometry.py) | Connector geometry, overlap enumeration, rule coverage, zone tightness, vehicle-size check, spacing, witness and sub-step check. |
 | [evaluate_turn_control.py](evaluate_turn_control.py) | Controller bench: morty.py's acceleration and pure-pursuit steering (start-section or own frame) with highway-env's kinematic vehicle on witnesses or synthetic drives. |
 | [benchmarks/task_11_junction/](benchmarks/task_11_junction/README.md) | Fixture: observation blocks, generated package, expanded configuration, raw results of all rounds. |
-| `test_live_mode.py` | Tests with the prefixes `test_junction_geometry`, `test_junction_zone`, `test_junction_witness`, `test_turn_evaluator`, `test_turn_control`, `test_own_control_state`, `test_frame_steering` and `test_junction_turn_speed`. |
+| [interactive_testing.cpp](../src/interactive_testing.cpp) | Input mapping (`prepareInputForMortyUCD`): only the seclets of a car's allowed sections, position on a curved connector along the car's own lane. |
+| [our_sample_test.cpp](../gtest/our_sample_test.cpp) | Native test `MortyLiveTests.Task11MapsTheCarsOwnRouteAndMeasuresTurnsAlongTheirLane`. |
+| `test_live_mode.py` | Tests with the prefixes `test_junction_geometry`, `test_junction_zone`, `test_junction_witness`, `test_turn_evaluator`, `test_turn_control`, `test_own_control_state`, `test_frame_steering`, `test_junction_turn_speed`, `test_junction_model_connector_lengths`, `test_junction_exits` and `test_junction_recycling_detects_cars_that_turned`. |

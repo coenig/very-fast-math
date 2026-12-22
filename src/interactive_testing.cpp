@@ -1816,6 +1816,31 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
    const float lat_pos_shift_to_plan{ shift_to_plan("UCD_SHIFT_TO_PLAN_LAT_POS") };
    const float vel_shift_to_plan{ shift_to_plan("UCD_SHIFT_TO_PLAN_VEL") };
 
+   // With COMPACT_LOCATION_STATE, a non-ego listed in NONEGO_ALLOWED_SECTIONS has no state on other sections or on
+   // connectors leading to or from them, so only its own seclets are candidates (cars without an entry may use all).
+   std::map<int, std::set<int>> allowed_sections{};
+   if (template_root.contains("#TEMPLATE")) {
+      const auto& tpl{ template_root["#TEMPLATE"] };
+      const bool compact_location_state{ tpl.contains("COMPACT_LOCATION_STATE") && tpl["COMPACT_LOCATION_STATE"].is_boolean()
+         && tpl["COMPACT_LOCATION_STATE"].get<bool>() };
+      if (compact_location_state && tpl.contains("NONEGO_ALLOWED_SECTIONS") && tpl["NONEGO_ALLOWED_SECTIONS"].is_string()) {
+         static const std::regex entry_regex{ R"(@\(@\((-?[0-9]+)\)@@\(((?:@\(-?[0-9]+\)@)*)\)@\)@)" };
+         static const std::regex section_regex{ R"(@\((-?[0-9]+)\)@)" };
+         const std::string value{ tpl["NONEGO_ALLOWED_SECTIONS"].get<std::string>() };
+         for (std::sregex_iterator it{ value.begin(), value.end(), entry_regex }, end{}; it != end; ++it) {
+            auto& sections_of_car{ allowed_sections[std::stoi((*it)[1].str())] };
+            const std::string list{ (*it)[2].str() };
+            for (std::sregex_iterator s{ list.begin(), list.end(), section_regex }; s != end; ++s) {
+               sections_of_car.insert(std::stoi((*s)[1].str()));
+            }
+         }
+      }
+   }
+   const auto may_use = [&allowed_sections](const int car, const int section) {
+      const auto entry{ allowed_sections.find(car) };
+      return entry == allowed_sections.end() || entry->second.count(section) > 0;
+   };
+
    auto cars = StaticHelper::split(input_str, ";");
    int null_pos{};
 
@@ -2057,6 +2082,7 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
 
       // ---- Straight sections: invert to_global and measure distance to the on-road band. ----
       for (const auto& sec : sections) {
+         if (!may_use(i, sec.id)) continue;
          const float angle_rad{ sec.angle_deg * 3.14159265358979323846f / 180.0f };
          const float ca{ std::cos(angle_rad) };
          const float sa{ std::sin(angle_rad) };
@@ -2084,9 +2110,11 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
       }
 
       // ---- Connector arcs: nearest point on the reconstructed Bezier centerline. ----
+      const SectionGeom* best_connector_from{ nullptr };
+      const SectionGeom* best_connector_to{ nullptr };
+      float best_connector_length{ 0.0f };
       for (const auto& con : connectors) {
-         // TODO: Replace this task-11-specific straight-through assumption with route-aware mapping.
-         if (task11 && ((con.first == 0 && con.second == 3) || (con.first == 2 && con.second == 1))) continue;
+         if (!may_use(i, con.first) || !may_use(i, con.second)) continue;
          const SectionGeom* f{ nullptr };
          const SectionGeom* t{ nullptr };
          for (const auto& sec : sections) {
@@ -2148,6 +2176,9 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
             best_lat = lat_here;
             best_lat_vel = lat_vel_here;
             best_long_vel = long_vel_here;
+            best_connector_from = f;
+            best_connector_to = t;
+            best_connector_length = total_len;
          }
       }
 
@@ -2156,6 +2187,46 @@ void vfm::test::prepareInputForMortyUCD(const std::string& input_str, const floa
       if (planned_next != planned_next_states.end() // abs_pos is seclet-relative, so only compare on the same seclet.
          && planned_next->second.first == std::make_tuple(best_on_section, best_from, best_to)) {
          planned = planned_next->second.second;
+      }
+
+      // The model counts the position on a connector along the car's own lane, and the trace extraction places the car
+      // on that lane's curve. On a turn the lanes are metres shorter or longer than the centre line that picked the
+      // seclet, so the position is measured on the lane's curve there. The lane still comes from the centre line, whose
+      // lateral offset is within 0.2 m of the lane's on the task-11 turns. Connectors have no half lanes: an odd lane
+      // coordinate puts the car on the lower lane (see the lane flags below).
+      if (best_on_section < 0 && best_connector_from && best_connector_to) {
+         const int lane{ convertHEToMC({ best_long_pos, best_long_vel, best_lat, best_lat_vel }, planned, conversion).on_lane / 2 };
+         const float lane_lat{ (2.0f * num_technical_lanes - 1.0f - 2.0f * lane) * road_width / (2.0f * num_technical_lanes) - LANE_WIDTH / 2.0f };
+         const SectionGeom& f{ *best_connector_from };
+         const SectionGeom& t{ *best_connector_to };
+         const Vec2D arc_origin     { to_global(f.end, lane_lat, f.angle_deg, f.sx, f.sy) };
+         const Vec2D arc_origin_from{ to_global(0.0f,  lane_lat, f.angle_deg, f.sx, f.sy) };
+         const Vec2D arc_target     { to_global(0.0f,  lane_lat, t.angle_deg, t.sx, t.sy) };
+         const Vec2D arc_target_from{ to_global(t.end, lane_lat, t.angle_deg, t.sx, t.sy) };
+         const auto nice = bezier::getNiceBetweenPoints(arc_origin, arc_origin_from, arc_target, arc_target_from);
+         const float lane_length{ bezier::arcLength(1.0f, arc_origin, nice[0], nice[2], arc_target) };
+
+         if (std::abs(lane_length - best_connector_length) > 1e-3f) { // Straight connectors are equally long on every lane.
+            constexpr int SAMPLES{ 200 };
+            float lane_rel{ 0.0f };
+            float lane_d2{ (std::numeric_limits<float>::max)() };
+            Vec2D lane_pt{ arc_origin };
+            for (int k = 0; k <= SAMPLES; ++k) {
+               const float rel{ (float)k / SAMPLES };
+               const Vec2D pt{ bezier::pointAtRatio(rel, arc_origin, nice[0], nice[2], arc_target) };
+               const float d2{ pt.distanceSquare(P) };
+               if (d2 < lane_d2) { lane_d2 = d2; lane_rel = rel; lane_pt = pt; }
+            }
+
+            const float eps{ 1.0f / (2.0f * SAMPLES) };
+            const Vec2D pt_a{ bezier::pointAtRatio((std::max)(0.0f, lane_rel - eps), arc_origin, nice[0], nice[2], arc_target) };
+            const Vec2D pt_b{ bezier::pointAtRatio((std::min)(1.0f, lane_rel + eps), arc_origin, nice[0], nice[2], arc_target) };
+            const float tx{ pt_b.x - pt_a.x };
+            const float ty{ pt_b.y - pt_a.y };
+            const float tlen{ std::sqrt(tx * tx + ty * ty) };
+            const float along{ tlen > 1e-6f ? ((x - lane_pt.x) * tx + (y - lane_pt.y) * ty) / tlen : 0.0f };
+            best_long_pos = (std::max)(0.0f, (std::min)(lane_length, lane_rel * lane_length + along));
+         }
       }
       const MCVehicleState mc_state{ convertHEToMC({ best_long_pos, best_long_vel, best_lat, best_lat_vel }, planned, conversion) };
 

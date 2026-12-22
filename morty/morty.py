@@ -105,7 +105,7 @@ from .morty_helper import (
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
     control_state, own_control_state, pure_pursuit_steering, FrameSteering,
     future_point_world_coords, last_matching_future_point,
-    junction_recycling_due, place_junction_wave, recycle_junction_vehicles, reset_world_surface_camera,
+    junction_exits, junction_recycling_due, place_junction_wave, recycle_junction_vehicles, reset_world_surface_camera,
     install_window_close_handler, install_x11_io_error_hook,
 )
 from .persistent_solver import PersistentSolverPool
@@ -444,6 +444,8 @@ with open('morty/envmodel_config.json') as f:
     if exp_num == 11:
         # MC braking capability in m/s^2 (MC accel is in MC velocity units per MC step).
         recycle_brake_decel = -d[ucd_config_prios_str[0]]["MINACCELNONEGO"] / vel_scale * time_scale
+        # The exits each car may take (one if NONEGO_ALLOWED_SECTIONS fixes its route), for crossing and recycling.
+        junction_exit_sections = junction_exits(d[ucd_config_prios_str[0]], nonegos)
 
     if backward_driving_car_ids_str.endswith(')@'):
         backward_driving_car_ids_str = backward_driving_car_ids_str[:-2]
@@ -734,7 +736,8 @@ for run_id, seedo in scheduler:
     # positions until they no longer collide (see randomize_until_collision_free); positions are mutated in place.
     if not (exp_num == 11 and place_junction_wave(
             env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
-            [base[1] for base in base_positions], collision_vehicles=env.unwrapped.road.vehicles,
+            [base[1] for base in base_positions], exits=junction_exit_sections,
+            collision_vehicles=env.unwrapped.road.vehicles,
             brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=rng,
             reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance,
             junction_margin=args.junction_recycle_junction_margin,
@@ -1335,14 +1338,15 @@ for run_id, seedo in scheduler:
             recycled = []
             if junction_recycling_due(env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center,
                                       dist_scale, plan_continues=plan_continues, threshold=recycle_threshold,
-                                      brake_decel=recycle_brake_decel, step_seconds=1.0 / POLICY_FREQUENCY):
+                                      brake_decel=recycle_brake_decel, step_seconds=1.0 / POLICY_FREQUENCY,
+                                      exits=junction_exit_sections):
                 recycled = recycle_junction_vehicles(
                     env.unwrapped.controlled_vehicles, section_frames, section_lengths, lat_center, dist_scale,
                     threshold=recycle_threshold, collision_vehicles=env.unwrapped.road.vehicles,
                     brake_decel=recycle_brake_decel, speed_range=(min_start_speed, max_start_speed), rng=np.random,
                     reaction_time=args.junction_recycle_reaction_time, clearance=args.junction_recycle_clearance,
                     junction_margin=args.junction_recycle_junction_margin,
-                    preferred_offset=args.junction_recycle_preferred_offset)
+                    preferred_offset=args.junction_recycle_preferred_offset, exits=junction_exit_sections)
             if recycled:
                 recycled_last_step = True
                 selected_config = None

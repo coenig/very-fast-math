@@ -293,12 +293,15 @@ These were established by probing the native library with small scripts:
   variables, so plan extraction is unaffected. A live flag turned into a `DEFINE` would need that to be re-checked.
 - [interactive_testing.cpp](../src/interactive_testing.cpp) maps observations to the `INIT on_straight_section` and
   `INIT traversion_from` lines, and the penalty for seclets not reachable from the last plan uses the derived
-  variables, not the flags. The mapping skips the turn connectors 0 to 3 and 2 to 1 for task 11 by hard-coded ids
-  (a `TODO` there asks for route-aware mapping), which agrees with the allowed sections.
+  variables, not the flags. The mapping skipped the turn connectors 0 to 3 and 2 to 1 for task 11 by hard-coded ids
+  (a `TODO` there asked for route-aware mapping), which agreed with the allowed sections.
 - Consequence for turns: three places must change together, the add-on `UCD_ADDONS`, the allowed sections and the
   hard-coded skip in the observation mapping. The offline turn evaluation
   ([JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md)) adds two more: the mapped position on a connector
-  is the arclength of the centre line, and the template's connector lengths of the turns are mirrored by lane.
+  is the arclength of the centre line, and the template's connector lengths of the turns are mirrored by lane. Since
+  2026-12-22 the mapping follows each car's allowed sections instead of the hard-coded skip and measures along the
+  car's own lane, and the template's lane order is fixed; the add-on and the allowed sections still keep every car
+  straight.
 
 ### The equivalence argument in detail
 

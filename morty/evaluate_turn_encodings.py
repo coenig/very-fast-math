@@ -22,7 +22,9 @@ Variants (--variant NAME=key=value,key=value, several times; without --variant a
            pairs along thin diagonals, so that one box flags 80 times its area; same or K >= 1. Default: same.
   zone_set all (connector x connector and section x connector pairs) or conn. Default: all.
   goal     choice mode only: straight (every car on its straight exit) or any (every car on an exit). Default: straight.
-  lanes    fixed (mirror the connector lane lengths of the template, see the evaluation) or raw. Default: fixed.
+  lanes    fixed (the connector lane lengths as the template generates them, in the simulation's lane order) or raw
+           (the lane order of the template before its lane mirror was fixed: the constant of lane k is the length of
+           lane lanes - 1 - k, as in rounds R1 and R3, see the evaluation). Default: fixed.
   turn_speed  none (the template's limit for turns, 20 m/s like every connector) or the speed limit in m/s on the two
            turn connectors (UCD_JUNCTION_TURN_MAX_SPEED). A car is then only assigned its turn if it can still slow
            down to that speed before the end of its approach section (the model brakes by at most a_min per step);
@@ -188,10 +190,11 @@ def alive_flags(model):
 
 
 def mirror_connector_lanes(model):
-    """Reverse the lane order of the arclength constants of every connector.
+    """Reverse the lane order of the arclength constants of every connector (variant option lanes=raw).
 
-    The template passes the technical lane index unmirrored to Script::arclengthCubicBezierFromEndPoints, so the
-    constant of lane k is the length of the simulation's lane (lanes - 1 - k). Straight connectors are unaffected."""
+    This restores the constants of the template before its lane mirror was fixed, which passed the technical lane
+    index unmirrored to Script::arclengthCubicBezierFromEndPoints, so that the constant of lane k was the length of
+    the simulation's lane (lanes - 1 - k). Straight connectors are unaffected."""
     pattern = r'arclength_from_sec_(\d)_to_sec_(\d)_on_lane_(\d) := (\d+)'
     values = {}
     for origin, target, lane, value in re.findall(pattern, model):
@@ -364,7 +367,7 @@ class ModelFactory:
                options['lanes'], options['turn_speed'])
         if key not in self.finished:
             model = self.generate(heap, options['turn_speed'])
-            if options['lanes'] == 'fixed':
+            if options['lanes'] == 'raw':
                 model = mirror_connector_lanes(model)
             if options['mode'] == 'frozen':
                 model += route_variable_block(model)

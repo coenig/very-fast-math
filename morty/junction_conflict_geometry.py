@@ -15,8 +15,9 @@ and reports:
   zones       how tightly K axis-aligned boxes in (position, position) space cover each conflict region,
   spacing     how far apart two cars on the same lane of the same seclet can be while their boxes still overlap,
               against the model's spacing rule (one vehicle length),
-  mapping     how far the native observation mapping (connector position = arclength of the centre line) is off on the
-              outer lanes of a turn, and the error of scaling the centre-line parameter by the car's own lane length,
+  mapping     how far the former native observation mapping (connector position = arclength of the centre line; it now
+              measures along the car's own lane) was off on the outer lanes of a turn, and the error of scaling the
+              centre-line parameter by the car's own lane length,
   sizes       whether the zones of the largest vehicle box also cover every smaller configuration,
   witness     overlapping vehicle boxes in model-checking witnesses (every state, optionally also inside the steps).
 
@@ -105,9 +106,9 @@ class Junction:
         return float(self.connector_curve(connector, lane)[1][-1]) * self.units
 
     def model_length_units(self, connector, lane):
-        """Length of a connector lane as the model's constant `arclength_from_sec_a_to_sec_b_on_lane_<lane>` has it,
-        once the lane order is fixed: the native function rounds to whole metres before scaling, so the model's
-        connector can be up to half a metre longer or shorter than the drawn curve."""
+        """Length of a connector lane as the model's constant `arclength_from_sec_a_to_sec_b_on_lane_<lane>` has it:
+        the native function rounds to whole metres before scaling, so the model's connector can be up to half a metre
+        longer or shorter than the drawn curve."""
         return math.floor(self.connector_units(connector, lane) / self.units + 0.5) * self.units
 
     def positions(self, seclet, normalized_lane, step):
@@ -196,19 +197,19 @@ def box_depth(corners_a, headings_a, corners_b, headings_b):
 
 def template_connector_units(junction, connector, lane):
     """Connector length per lane as the template computes it, in units: a re-implementation of
-    Script::arclengthCubicBezierFromEndPoints (including its rounding to whole metres), which the template calls with
-    the technical lane index.
+    Script::arclengthCubicBezierFromEndPoints (including its rounding to whole metres).
 
-    The native function measures lane `lane` mirrored (offset of lane `num_lanes - 1 - lane` along the ortho of the
-    heading), so for a curved connector the template's constant of lane k is the length of the simulation's lane
-    num_lanes - 1 - k."""
+    The native function measures the lane it is given mirrored (offset of lane `num_lanes - 1 - k` along the ortho of
+    the heading, like the road graph painter, whose y axis points up). The template passes the mirrored index, so the
+    constant of lane k is the length of the simulation's lane k. Before that was fixed, the template passed k itself,
+    and on a curved connector the constant of lane k was the length of lane num_lanes - 1 - k."""
     origin, target = CONNECTORS[connector]
     centre = junction.lat_center
     world = lambda section, long_pos: np.array(frame_to_world(junction.frames[section], long_pos, centre, centre))
     out_start, out_end = world(origin, 0.0), world(origin, junction.section_lengths[origin])
     in_start, in_end = world(target, 0.0), world(target, junction.section_lengths[target])
     source_direction, target_direction = out_end - out_start, in_end - in_start
-    offset = (junction.technical_lanes - lane - 1 - (junction.technical_lanes - 1.0) / 2.0) * junction.lane_width
+    offset = (lane - (junction.technical_lanes - 1.0) / 2.0) * junction.lane_width
     ortho = lambda v: np.array([v[1], -v[0]]) / np.hypot(*v)
     start, end = out_end + ortho(source_direction) * offset, in_start + ortho(target_direction) * offset
     handle = np.hypot(*(end - start)) / 3.0
@@ -398,12 +399,12 @@ def spacing_gaps(junction, step=1.0, tolerance=NOISE):
 def mapping_errors(junction, step=1.0):
     """{(turn connector, lane): (largest centre-line error, largest scaled error, mean scaled error)} in model units.
 
-    The native observation mapping (interactive_testing.cpp) projects a car on the centre line of a connector and
-    reports best_rel * the length of that centre line as its position, whereas the model counts positions along the
-    car's own lane (the simulation draws, and the extractor places, cars on that curve). `centre-line` is the error of
-    the former; `scaled` is the error of best_rel * the length of the car's own lane. Both are measured by placing a
-    car on the lane's curve every `step` units and mapping its pose back to the centre line (an odd number of
-    technical lanes is assumed, so that the middle lane is the centre line)."""
+    The native observation mapping (interactive_testing.cpp) projected a car on the centre line of a connector and
+    reported best_rel * the length of that centre line as its position (it now projects the car onto its own lane),
+    whereas the model counts positions along the car's own lane (the simulation draws, and the extractor places, cars
+    on that curve). `centre-line` is the error of the former; `scaled` is the error of best_rel * the length of the
+    car's own lane. Both are measured by placing a car on the lane's curve every `step` units and mapping its pose back
+    to the centre line (an odd number of technical lanes is assumed, so that the middle lane is the centre line)."""
     result = {}
     for connector in ('c03', 'c21'):
         points, lengths = junction.connector_curve(connector, junction.technical_lanes // 2)

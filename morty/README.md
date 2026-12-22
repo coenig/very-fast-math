@@ -39,7 +39,11 @@ the end of the source section, in meters. It may be negative; the default is
 before that section's end, with a default of `20.0`. Negative values prefer a
 position past the section end; stopping and collision constraints still limit
 the actual spawn position. Both settings apply to the initial wave and
-subsequent recycling.
+subsequent recycling. A vehicle has crossed the junction once it is beyond the
+start of one of its exits, which follow `NONEGO_ALLOWED_SECTIONS` (see
+[Compact Junction Location State](#compact-junction-location-state)): a car whose
+sections are 0 and 3 is recycled after its right turn, a car without an entry after
+either exit.
 
 #### Single Central Template
 
@@ -502,9 +506,11 @@ For a single run starting at the template's seed:
 python3 -m morty.morty --live --num_runs 1
 ```
 
-For task 11, input mapping assumes the existing straight-through routes (0 to 1 and
-2 to 3); it does not support turning through the junction (see
-[JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md)). If an observed vehicle
+For task 11, the input mapping considers only the seclets of each car's route
+(`NONEGO_ALLOWED_SECTIONS`, see [Compact Junction Location State](#compact-junction-location-state))
+and measures the position on a connector along the car's own lane, as the model and the trace
+extraction count it. The task overlay keeps every car on its straight route (0 to 1 and 2 to 3);
+turning is not enabled (see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md)). If an observed vehicle
 is already above the connector speed limit, the model requires it to slow down
 while remaining on that connector; entering above the limit is still forbidden.
 
@@ -664,9 +670,11 @@ native parameter template, so every other task generates the same model as befor
   ordering constraints. Requires `ALLOW_ZEROLENGTH_SECTIONS` to be `false`.
 - `NONEGO_ALLOWED_SECTIONS`: optional map from car id to the sections that car can ever occupy,
   in the nesting of `FIXED_SECTION_CONNECTORS`. Task 11 lists cars 0, 2, 4 and 6 on sections 0 and 1 and
-  cars 1, 3, 5 and 7 on sections 2 and 3, matching the goal and the recycling. Cars without an entry
-  stay unrestricted, so raising `NONEGOS` stays correct, only less pruned. A car observed outside its
-  sections has no initial state, so such a query is infeasible (a blind step) rather than unsafe.
+  cars 1, 3, 5 and 7 on sections 2 and 3. The goal (every car on an exit), the input mapping and the recycling
+  follow these sections. Cars without an entry
+  stay unrestricted, so raising `NONEGOS` stays correct, only less pruned. The input mapping places an observed car
+  on the nearest seclet of its own sections; a car outside them would have no initial state, so such a query would
+  be infeasible (a blind step) rather than unsafe.
 - `FINITE_LANE_COORDINATE`: with `UCD_COMPACT_ENCODING`, declares the lane coordinate as `0 .. 2 * (lanes - 1)`
   instead of an unbounded integer with bounds.
 
@@ -680,11 +688,13 @@ model set `COMPACT_LOCATION_STATE` and `FINITE_LANE_COORDINATE` to `false` in th
 turning revisited, and more: see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md), which evaluates a
 bounding-box collision encoding for the two turns offline (no overlapping vehicle boxes in any witness checked; about
 3x to 7x the model-checking time of a straight query at a turn speed of 8 m/s, 4x to 12x at 6 m/s, because slow
-turns make the plans deeper) and lists what a live run still lacks. Turning is not enabled. Three parts of it are in
-place: task-11 cars steer in their own frame, which the straight routes do not notice and turns need; they steer at
-every simulation frame (`UCD_STEER_EVERY_FRAME`, see [Run Configuration](#run-configuration)); and
-`UCD_JUNCTION_TURN_MAX_SPEED` (m/s, default 20 like every connector) limits the speed on the turn connectors; task 11
-sets 8 m/s, which changes no model while its add-on forbids the turns.
+turns make the plans deeper) and lists what a live run still lacks. Turning is not enabled. In place: task-11 cars
+steer in their own frame, which the straight routes do not notice and turns need; they steer at
+every simulation frame (`UCD_STEER_EVERY_FRAME`, see [Run Configuration](#run-configuration));
+`UCD_JUNCTION_TURN_MAX_SPEED` (m/s, default 20 like every connector) limits the speed on the turn connectors (task 11
+sets 8 m/s); the model's connector lengths follow the simulation's lanes; and the input mapping, the goal and the
+recycling follow the route that `NONEGO_ALLOWED_SECTIONS` fixes per car. Missing are the bounding-box zones in the
+generated models (until then the task-11 add-on forbids the turns) and a closed-loop evaluation.
 
 #### Safety and Configuration-Pool Evaluation
 The subsequent 40-trial study found blind initial states even with all 16 configurations,

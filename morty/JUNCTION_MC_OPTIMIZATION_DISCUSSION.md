@@ -1,5 +1,17 @@
 # Junction Model-Checking Optimization Discussion
 
+## Handoff: Route-aware Live Loop
+
+Status from this conversation, December 22, 2026. It continues the handoff below.
+
+The places that assumed the straight routes now follow a route that `NONEGO_ALLOWED_SECTIONS` fixes per car (a car listed with its source and one exit has that route, with both exits either). The template no longer mirrors the lane of the turn connector lengths: the native function measures the lanes with the y axis pointing up, highway-env draws them with the y axis pointing down, and only task 11 has fixed connectors. The native input mapping considers only the seclets of a car's allowed sections instead of skipping the turn connectors by id, and measures a position on a curved connector along the car's own lane. The recycling detects a car on any of its exits (`junction_exits`), so a car that turned is recycled. The goal accepts either exit, which with the allowed sections is each car's own exit (same plans on the fixture). The overlay still keeps every car straight, and a live run reproduces the run before these changes up to its crash. The native tests ran on Linux for the first time (75 of 76 pass; `nuXmvTests.basicRun` needs a special working directory). With a fixed turn route for cars 0 and 1 and the turn ban removed, but no zones, the live loop mapped and drove both turns without a blind step until a car at the end of its turn collided with a straight car, which the plan had already overlapped. Details: [Route-aware Live Loop](JUNCTION_TURNING_EVALUATION.md#route-aware-live-loop).
+
+**Open before continuing:** the zones in the generated models (per vehicle-size configuration, for the cars whose turn connectors are alive, with the spacing bands), after which the turn ban of `UCD_ADDONS` can go for those cars, and then a closed-loop run with fixed turn routes. Still open from the handoff below: the lane changes at walking speed, the turn speed, a goal that does not wait for the slowest turning car, and a route policy.
+
+```bash
+python3 -m unittest morty.test_live_mode -k junction_model_connector -k junction_exits -k cars_that_turned -k junction_geometry -k turn_evaluator
+```
+
 ## Handoff: Controller and Turn Speed
 
 Status from this conversation, December 21, 2026. It continues the turning handoff below.

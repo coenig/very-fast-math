@@ -1515,6 +1515,46 @@ TEST_F(MortyLiveTests, Task11MapsApproachAndStraightConnectorWithoutTakingTurn) 
     EXPECT_NE(main.find("INIT env.veh___609___.traversion_to = 3;"), std::string::npos);
 }
 
+TEST_F(MortyLiveTests, Task11MapsTheCarsOwnRouteAndMeasuresTurnsAlongTheirLane) {
+    // Car 0 may only turn right from section 0 onto section 3, car 1 only drive straight on to section 1.
+    auto& tpl = config["#TEMPLATE"];
+    tpl["UCD_EXP_NUM"] = 11;
+    tpl["COMPACT_LOCATION_STATE"] = true;
+    tpl["NONEGO_ALLOWED_SECTIONS"] = "@(@(0)@@(@(0)@@(3)@)@)@@(@(1)@@(@(0)@@(1)@)@)@";
+    tpl["FIXED_SECTION_IDs"] = "@(0)@@(1)@@(2)@@(3)@";
+    tpl["FIXED_SECTION_SOURCE_Xs"] = "@(0)@@(130)@@(115)@@(115)@";
+    tpl["FIXED_SECTION_SOURCE_Ys"] = "@(0)@@(0)@@(-115)@@(15)@";
+    tpl["FIXED_SECTION_ANGLEs"] = "@(0)@@(0)@@(90)@@(90)@";
+    tpl["FIXED_SECTION_LENGTHs"] = "@(100)@@(100)@@(100)@@(100)@";
+    tpl["FIXED_SECTION_CONNECTORS"] = "@(@(0)@@(@(1)@@(3)@)@)@@(@(1)@@(@(-1)@@(-1)@)@)@@(@(2)@@(@(3)@@(1)@)@)@@(@(3)@@(@(-1)@@(-1)@)@)@";
+    writeConfig();
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_primary/main.smv");
+    vfm::StaticHelper::writeTextToFile("MODULE main\n--ADDONS\n--EO-ADDONS\n--EO-SPEC-STUFF\n", "generated_config_fallback/main.smv");
+
+    // Lane 2 (lateral coordinate 0) runs on the outside of the turn from the end of section 0, (100, 0), to the start
+    // of section 3, (119, 19): 29.2 m, against 23.05 m on the centre line. Both cars are 95% along it.
+    const vfm::Vec2D origin{ 100, 0 }, origin_from{ 0, 0 }, target{ 119, 19 }, target_from{ 119, 119 };
+    const auto nice = vfm::bezier::getNiceBetweenPoints(origin, origin_from, target, target_from);
+    const float length = vfm::bezier::arcLength(1.0f, origin, nice[0], nice[2], target);
+    const vfm::Vec2D car = vfm::bezier::pointAtRatio(0.95f, origin, nice[0], nice[2], target);
+    const vfm::Vec2D ahead = vfm::bezier::pointAtRatio(0.96f, origin, nice[0], nice[2], target);
+    const float heading = std::atan2(ahead.y - car.y, ahead.x - car.x);
+    const std::string observation = "0," + std::to_string(car.x) + "," + std::to_string(car.y) + ","
+        + std::to_string(8 * std::cos(heading)) + "," + std::to_string(8 * std::sin(heading)) + "," + std::to_string(heading) + ";";
+    vfm::test::prepareInputForMortyUCD(observation + observation, 0.0f, 3, 3, "AUTO");
+
+    const auto main = vfm::StaticHelper::readFile("generated_config_primary/main.smv");
+    EXPECT_NE(main.find("INIT env.veh___609___.traversion_from = 0;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.traversion_to = 3;"), std::string::npos);
+    EXPECT_NE(main.find("INIT env.veh___609___.lane_b2;"), std::string::npos);
+    const std::string position_prefix{ "INIT env.veh___609___.abs_pos = " };
+    const auto position_offset = main.find(position_prefix);
+    ASSERT_NE(position_offset, std::string::npos);
+    EXPECT_NEAR(std::stoi(main.substr(position_offset + position_prefix.size())), 0.95f * length * 4, 1.0f);
+    EXPECT_EQ(main.find("INIT env.veh___619___.traversion_to = 3;"), std::string::npos);
+    EXPECT_EQ(main.find("INIT env.veh___619___.on_straight_section = 3;"), std::string::npos);
+}
+
 TEST_F(MortyLiveTests, Task11MapsFirstObservationUsingTaskOverride) {
     config["#TEMPLATE"]["!UCD"] = true;
     config["#TEMPLATE"]["!UCD_EXP_NUM"] = 11;
