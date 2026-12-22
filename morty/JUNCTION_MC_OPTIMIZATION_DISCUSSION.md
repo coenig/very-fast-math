@@ -1,5 +1,17 @@
 # Junction Model-Checking Optimization Discussion
 
+## Handoff: Controller and Turn Speed
+
+Status from this conversation, December 21, 2026. It continues the turning handoff below.
+
+A review of the turning evaluation found two things missing from its list of remaining work. The controller in morty.py measured the plan points in the frame of each car's start section, so a car could not follow a turn (following the witnesses' plans it ended up to 39 m off them). And the model allows 20 m/s on the turns, which the live loop cannot track because the steering is held for 0.5 s. Task-11 cars now steer in their own frame (unchanged on the straight routes), and the new template parameter `UCD_JUNCTION_TURN_MAX_SPEED` limits the speed on the turn connectors (default 20 m/s; the task-11 overlay sets 8 m/s, which changes no model while its add-on forbids the turns). At 6 or 8 m/s the turns are tracked as well as straight driving, but the plans get 2.4 to 7 steps deeper. Over the queries with a plan, the variants then take 3.1x to 6.7x (8 m/s) or 4.0x to 12.2x (6 m/s) the time of the straight model, against 2.0x to 3.1x at 20 m/s, with two timeouts at 6 m/s. The final matrix repeated on Linux gave identical outcomes. Details are in [Controller and Turn Speed](JUNCTION_TURNING_EVALUATION.md#controller-and-turn-speed) (rounds R16 and R17).
+
+**Open before continuing:** whether the deeper plans need attention first, for example a goal that does not wait for the slowest turning car. The overlay uses 8 m/s: on the witnesses both limits are tracked alike, while 6 m/s costs about twice as much and timed out twice; 6 m/s keeps the constant-speed tracking error within the 0.79 m lateral reserve of the 9x9 box, if that margin matters more. Otherwise the remaining steps are unchanged: a route policy that assigns turns early enough to slow down, the lane mirror of the turn lengths in the template, zone generation, route-aware observation mapping and recycling, and a closed-loop run.
+
+```bash
+python3 -m unittest morty.test_live_mode -k turn_control -k own_control_state -k turn_evaluator -k junction_turn_speed
+```
+
 ## Handoff: Turning (Offline Evaluation)
 
 Status from this conversation, December 18, 2026. It continues the second handoff below and changes no template, overlay or native code: nothing about turning is enabled.

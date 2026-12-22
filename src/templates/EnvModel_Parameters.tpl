@@ -75,6 +75,7 @@
 @{FACTORED_CROSSING_CHECKS}@*******.defaultValue[false]
 @{COMPACT_LOCATION_STATE}@*******.defaultValue[false]    -- Model only the locations non-egos can occupy: location flags of connections certainly absent from the fixed road graph and, per car, of sections outside NONEGO_ALLOWED_SECTIONS are constant 0 (no variables, rules or constraints), and cars without a common section are never on the same seclet. Requires ALLOW_ZEROLENGTH_SECTIONS = false.
 @{FINITE_LANE_COORDINATE}@*******.defaultValue[false]   -- UCD_COMPACT_ENCODING only: declare the lane coordinate with its finite range instead of an unbounded integer plus bounds.
+@{UCD_JUNCTION_TURN_MAX_SPEED}@*******.defaultValue[20]   -- UCD_EXP_NUM 11 only: speed limit in m/s on connectors between sections of different angles (turns); straight connectors keep 20.
 @{NONEGOS}@*******.defaultValue[5]
 @{LEFTLC}@*******.defaultValue[true]
 @{RIGHTLC}@*******.defaultValue[false]

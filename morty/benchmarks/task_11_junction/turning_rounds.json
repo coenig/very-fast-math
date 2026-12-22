@@ -2,7 +2,7 @@
  "date": "2026-12-18",
  "environment": "Windows, AMD Ryzen 5 5600X (6 cores), nuXmv 2.1.0 (external/win32), persistent backend, bound 40, 9x9 vehicle configuration (16 x 3.58 m box)",
  "fixture": "morty/benchmarks/task_11_junction (12 observation blocks, seeds 110 and 111)",
- "note": "One repetition per query and variant. One or two solver processes ran at the same time depending on the round, so the same base queries take 77 to 107 s in different rounds: compare variants only within a round, never across rounds. Seconds are the wall-clock time of one query on a fresh nuXmv session, including the session start-up (go_msat, 0.2 to 0.5 s for all models, measured separately), so the first query of a model costs what a warm persistent session saves. Variant definitions and conclusions: morty/JUNCTION_TURNING_EVALUATION.md.",
+ "note": "One repetition per query and variant. One or two solver processes ran at the same time depending on the round (R16 and R17: six and twelve, on another machine, see their tool field), so the same base queries take 77 to 107 s in different rounds: compare variants only within a round, never across rounds. Seconds are the wall-clock time of one query on a fresh nuXmv session, including the session start-up (go_msat, 0.2 to 0.5 s for all models, measured separately), so the first query of a model costs what a warm persistent session saves. Variant definitions and conclusions: morty/JUNCTION_TURNING_EVALUATION.md.",
  "rounds": {
   "R1": {
    "title": "Turn capability for all cars with the template's own rules (no zones), raw lane constants",
@@ -4877,6 +4877,2060 @@
       "shallow_overlaps": 0,
       "max_overlap": 0.0,
       "turning_cars": 3
+     }
+    }
+   ]
+  },
+  "R16": {
+   "title": "Repetition of the final matrix (R11) on another machine",
+   "tool": "python -m morty.evaluate_turn_encodings --substeps with the five variants of R11; Linux, Intel Core i7-13850HX (14 cores, 28 threads), nuXmv 2.1.0 (external/linux64); six workers (two queries each) ran at the same time",
+   "variants": {
+    "base": "shipped compact model (every car straight)",
+    "a3k1": "approaching cars 0,1 turn, zones K=1, margin 1 and spacing bands",
+    "a3k4": "approaching cars 0,1 turn, zones K=4, margin 1 and spacing bands",
+    "a2k4": "approaching cars 0,1,4,5 turn, zones K=4, margin 1 and spacing bands",
+    "a1k1": "all approaching cars turn, zones K=1, margin 1 and spacing bands",
+    "a1k4": "all approaching cars turn, zones K=4, margin 1 and spacing bands"
+   },
+   "rows": [
+    {
+     "query": "s110_c0",
+     "base": {
+      "seconds": 11.6,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 31.4,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 2
+     },
+     "a3k4": {
+      "seconds": 35.5,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 6,
+      "turning_cars": 2
+     },
+     "a2k4": {
+      "seconds": 30.8,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 4
+     },
+     "a1k1": {
+      "seconds": 24.2,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 4,
+      "turning_cars": 8
+     },
+     "a1k4": {
+      "seconds": 24.9,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 5,
+      "turning_cars": 8
+     }
+    },
+    {
+     "query": "s110_c1",
+     "base": {
+      "seconds": 7.2,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 11,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 3.5,
+      "sat": false,
+      "depth": null
+     },
+     "a3k4": {
+      "seconds": 4.1,
+      "sat": false,
+      "depth": null
+     },
+     "a2k4": {
+      "seconds": 5.3,
+      "sat": false,
+      "depth": null
+     },
+     "a1k1": {
+      "seconds": 13.9,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 3,
+      "turning_cars": 8
+     },
+     "a1k4": {
+      "seconds": 29.1,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 4,
+      "turning_cars": 8
+     }
+    },
+    {
+     "query": "s110_c2",
+     "base": {
+      "seconds": 7.7,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 31.7,
+      "sat": true,
+      "depth": 16,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 11,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 43.6,
+      "sat": true,
+      "depth": 16,
+      "overlaps": 0,
+      "shallow_overlaps": 7,
+      "max_overlap": 0.04,
+      "substep_overlaps": 1,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 43.0,
+      "sat": true,
+      "depth": 13,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 10,
+      "turning_cars": 3
+     },
+     "a1k1": {
+      "seconds": 4.2,
+      "sat": false,
+      "depth": null
+     },
+     "a1k4": {
+      "seconds": 5.1,
+      "sat": false,
+      "depth": null
+     }
+    },
+    {
+     "query": "s111_c0",
+     "base": {
+      "seconds": 12.7,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 6,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 14.8,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 4,
+      "turning_cars": 2
+     },
+     "a3k4": {
+      "seconds": 21.9,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 7,
+      "turning_cars": 2
+     },
+     "a2k4": {
+      "seconds": 33.2,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 4
+     },
+     "a1k1": {
+      "seconds": 14.7,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 4,
+      "turning_cars": 8
+     },
+     "a1k4": {
+      "seconds": 17.3,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 3,
+      "turning_cars": 8
+     }
+    },
+    {
+     "query": "s111_c1",
+     "base": {
+      "seconds": 11.8,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 16.4,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 5,
+      "turning_cars": 2
+     },
+     "a3k4": {
+      "seconds": 24.3,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 6,
+      "turning_cars": 2
+     },
+     "a2k4": {
+      "seconds": 31.2,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 3,
+      "turning_cars": 4
+     },
+     "a1k1": {
+      "seconds": 14.6,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 2,
+      "turning_cars": 8
+     },
+     "a1k4": {
+      "seconds": 17.8,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 0,
+      "turning_cars": 8
+     }
+    },
+    {
+     "query": "s111_c2",
+     "base": {
+      "seconds": 7.1,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 19.5,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 11,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 18.3,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 14,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 42.3,
+      "sat": true,
+      "depth": 13,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 14,
+      "turning_cars": 2
+     },
+     "a1k1": {
+      "seconds": 25.9,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 2,
+      "turning_cars": 6
+     },
+     "a1k4": {
+      "seconds": 15.4,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 9,
+      "turning_cars": 6
+     }
+    },
+    {
+     "query": "s111_c3",
+     "base": {
+      "seconds": 5.2,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base"
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a2k4": {
+      "seconds": 13.9,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 5,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 18.0,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 5,
+      "turning_cars": 5
+     },
+     "a1k4": {
+      "seconds": 20.7,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 2,
+      "turning_cars": 5
+     }
+    },
+    {
+     "query": "s111_c4",
+     "base": {
+      "seconds": 7.4,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base"
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a2k4": {
+      "seconds": 21.1,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 4,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 5.8,
+      "sat": false,
+      "depth": null
+     },
+     "a1k4": {
+      "seconds": 13.0,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 1,
+      "turning_cars": 5
+     }
+    },
+    {
+     "query": "s111_c5",
+     "base": {
+      "seconds": 2.3,
+      "sat": true,
+      "depth": 7,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 6,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base"
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a2k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a1k1": {
+      "seconds": 11.6,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 8,
+      "turning_cars": 3
+     },
+     "a1k4": {
+      "seconds": 11.9,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 3
+     }
+    },
+    {
+     "query": "s111_c6",
+     "base": {
+      "seconds": 3.3,
+      "sat": true,
+      "depth": 8,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 4,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 4.3,
+      "sat": true,
+      "depth": 8,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 7,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 6.2,
+      "sat": true,
+      "depth": 8,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 3,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 6.4,
+      "sat": true,
+      "depth": 8,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 3,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 3.9,
+      "sat": false,
+      "depth": null
+     },
+     "a1k4": {
+      "seconds": 4.8,
+      "sat": false,
+      "depth": null
+     }
+    },
+    {
+     "query": "s111_c7",
+     "base": {
+      "seconds": 5.3,
+      "sat": true,
+      "depth": 8,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 3.8,
+      "sat": true,
+      "depth": 7,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 7,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 4.2,
+      "sat": true,
+      "depth": 7,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 5,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 4.5,
+      "sat": true,
+      "depth": 7,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 5,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 4.2,
+      "sat": false,
+      "depth": null
+     },
+     "a1k4": {
+      "seconds": 4.7,
+      "sat": true,
+      "depth": 7,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 3
+     }
+    },
+    {
+     "query": "s111_c8",
+     "base": {
+      "seconds": 2.1,
+      "sat": true,
+      "depth": 7,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 1.9,
+      "sat": true,
+      "depth": 6,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 2.2,
+      "sat": true,
+      "depth": 6,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 5,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 2.4,
+      "sat": true,
+      "depth": 6,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 5,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 1.9,
+      "sat": true,
+      "depth": 6,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 3,
+      "turning_cars": 2
+     },
+     "a1k4": {
+      "seconds": 1.9,
+      "sat": true,
+      "depth": 5,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 2,
+      "turning_cars": 2
+     }
+    }
+   ]
+  },
+  "R17": {
+   "title": "Turn speed limit: the final matrix with UCD_JUNCTION_TURN_MAX_SPEED 6 and 8 m/s on the turn connectors",
+   "tool": "python -m morty.evaluate_turn_encodings --substeps with the five variants of R11 plus turn_speed=6 or turn_speed=8; Linux, Intel Core i7-13850HX (14 cores, 28 threads), nuXmv 2.1.0 (external/linux64); twelve workers (two queries each, six per turn speed) ran at the same time",
+   "variants": {
+    "base": "shipped compact model (every car straight)",
+    "a3k1": "approaching cars 0,1 turn, zones K=1, margin 1 and spacing bands, turn speed limit (turn_speed)",
+    "a3k4": "approaching cars 0,1 turn, zones K=4, margin 1 and spacing bands, turn speed limit (turn_speed)",
+    "a2k4": "approaching cars 0,1,4,5 turn, zones K=4, margin 1 and spacing bands, turn speed limit (turn_speed)",
+    "a1k1": "all approaching cars turn, zones K=1, margin 1 and spacing bands, turn speed limit (turn_speed)",
+    "a1k4": "all approaching cars turn, zones K=4, margin 1 and spacing bands, turn speed limit (turn_speed)"
+   },
+   "fields": {
+    "turn_speed": "speed limit in m/s on the turn connectors c03 and c21 (straight connectors: 20 m/s)",
+    "late_turners": "cars of the variant on their approach section that cannot slow down to the turn speed before the connector (braking by at most a_min per step) and therefore keep their straight exit",
+    "error": "the query hit the 300 s solver timeout"
+   },
+   "rows": [
+    {
+     "query": "s110_c0",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 12.1,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base",
+      "late_turners": 2
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base",
+      "late_turners": 2
+     },
+     "a2k4": {
+      "seconds": 72.6,
+      "sat": true,
+      "depth": 14,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 15,
+      "turning_cars": 2,
+      "late_turners": 2
+     },
+     "a1k1": {
+      "seconds": 225.2,
+      "sat": true,
+      "depth": 20,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 18,
+      "turning_cars": 6,
+      "late_turners": 2
+     },
+     "a1k4": {
+      "seconds": 194.3,
+      "sat": true,
+      "depth": 20,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 6,
+      "turning_cars": 6,
+      "late_turners": 2
+     }
+    },
+    {
+     "query": "s110_c1",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 7.7,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 11,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 84.3,
+      "sat": true,
+      "depth": 17,
+      "overlaps": 0,
+      "shallow_overlaps": 7,
+      "max_overlap": 0.04,
+      "substep_overlaps": 7,
+      "turning_cars": 1,
+      "late_turners": 1
+     },
+     "a3k4": {
+      "seconds": 68.0,
+      "sat": true,
+      "depth": 15,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 1,
+      "late_turners": 1
+     },
+     "a2k4": {
+      "seconds": 79.4,
+      "sat": true,
+      "depth": 16,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 3,
+      "late_turners": 1
+     },
+     "a1k1": {
+      "seconds": 300.2,
+      "error": "nuXmv did not answer within 300 s",
+      "late_turners": 2
+     },
+     "a1k4": {
+      "seconds": 146.0,
+      "sat": true,
+      "depth": 20,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 6,
+      "turning_cars": 6,
+      "late_turners": 2
+     }
+    },
+    {
+     "query": "s110_c2",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 8.1,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base",
+      "late_turners": 1
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base",
+      "late_turners": 1
+     },
+     "a2k4": {
+      "seconds": 39.2,
+      "sat": true,
+      "depth": 13,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 2,
+      "late_turners": 1
+     },
+     "a1k1": {
+      "seconds": 87.8,
+      "sat": true,
+      "depth": 17,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 3,
+      "turning_cars": 4,
+      "late_turners": 3
+     },
+     "a1k4": {
+      "seconds": 68.2,
+      "sat": true,
+      "depth": 17,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 6,
+      "turning_cars": 4,
+      "late_turners": 3
+     }
+    },
+    {
+     "query": "s111_c0",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 14.6,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 6,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base",
+      "late_turners": 2
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base",
+      "late_turners": 2
+     },
+     "a2k4": {
+      "seconds": 150.1,
+      "sat": true,
+      "depth": 20,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 9,
+      "turning_cars": 1,
+      "late_turners": 3
+     },
+     "a1k1": {
+      "seconds": 211.9,
+      "sat": true,
+      "depth": 24,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 10,
+      "turning_cars": 5,
+      "late_turners": 3
+     },
+     "a1k4": {
+      "seconds": 159.2,
+      "sat": true,
+      "depth": 23,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 5,
+      "turning_cars": 5,
+      "late_turners": 3
+     }
+    },
+    {
+     "query": "s111_c1",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 13.9,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 28.1,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 17,
+      "turning_cars": 1,
+      "late_turners": 1
+     },
+     "a3k4": {
+      "seconds": 34.4,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 12,
+      "turning_cars": 1,
+      "late_turners": 1
+     },
+     "a2k4": {
+      "seconds": 71.7,
+      "sat": true,
+      "depth": 15,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 3,
+      "turning_cars": 3,
+      "late_turners": 1
+     },
+     "a1k1": {
+      "seconds": 104.9,
+      "sat": true,
+      "depth": 19,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 6,
+      "turning_cars": 7,
+      "late_turners": 1
+     },
+     "a1k4": {
+      "seconds": 163.4,
+      "sat": true,
+      "depth": 18,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 3,
+      "turning_cars": 7,
+      "late_turners": 1
+     }
+    },
+    {
+     "query": "s111_c2",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 8.4,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 20.6,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 6,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 23.5,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 11,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 48.5,
+      "sat": true,
+      "depth": 14,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 11,
+      "turning_cars": 2
+     },
+     "a1k1": {
+      "seconds": 173.4,
+      "sat": true,
+      "depth": 20,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 6,
+      "turning_cars": 6
+     },
+     "a1k4": {
+      "seconds": 88.1,
+      "sat": true,
+      "depth": 16,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 8,
+      "turning_cars": 6
+     }
+    },
+    {
+     "query": "s111_c3",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 6.6,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base"
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a2k4": {
+      "seconds": 17.7,
+      "sat": true,
+      "depth": 13,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 300.2,
+      "error": "nuXmv did not answer within 300 s",
+      "late_turners": 2
+     },
+     "a1k4": {
+      "seconds": 59.9,
+      "sat": true,
+      "depth": 15,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 9,
+      "turning_cars": 3,
+      "late_turners": 2
+     }
+    },
+    {
+     "query": "s111_c4",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 8.4,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base"
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a2k4": {
+      "seconds": 39.5,
+      "sat": true,
+      "depth": 15,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 11,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 6.0,
+      "sat": false,
+      "depth": null,
+      "late_turners": 1
+     },
+     "a1k4": {
+      "seconds": 28.2,
+      "sat": true,
+      "depth": 14,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 8,
+      "turning_cars": 4,
+      "late_turners": 1
+     }
+    },
+    {
+     "query": "s111_c5",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 2.2,
+      "sat": true,
+      "depth": 7,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 6,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base"
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a2k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a1k1": {
+      "seconds": 11.8,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 10,
+      "turning_cars": 2,
+      "late_turners": 1
+     },
+     "a1k4": {
+      "seconds": 18.1,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 11,
+      "turning_cars": 2,
+      "late_turners": 1
+     }
+    },
+    {
+     "query": "s111_c6",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 5.0,
+      "sat": true,
+      "depth": 8,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 4,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 18.6,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 7,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 17.7,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 18.0,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 21.5,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 7,
+      "turning_cars": 2,
+      "late_turners": 2
+     },
+     "a1k4": {
+      "seconds": 25.7,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 2,
+      "late_turners": 2
+     }
+    },
+    {
+     "query": "s111_c7",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 3.4,
+      "sat": true,
+      "depth": 8,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 10.5,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 9.4,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 5,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 9.6,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 5,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 11.7,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 2,
+      "late_turners": 1
+     },
+     "a1k4": {
+      "seconds": 12.3,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 4,
+      "turning_cars": 2,
+      "late_turners": 1
+     }
+    },
+    {
+     "query": "s111_c8",
+     "turn_speed": 6,
+     "base": {
+      "seconds": 2.5,
+      "sat": true,
+      "depth": 7,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 11.1,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 6,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 10.5,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 10.1,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 7.8,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 6,
+      "turning_cars": 2
+     },
+     "a1k4": {
+      "seconds": 18.0,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 10,
+      "turning_cars": 2
+     }
+    },
+    {
+     "query": "s110_c0",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 16.8,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 8.3,
+      "sat": false,
+      "depth": null
+     },
+     "a3k4": {
+      "seconds": 10.0,
+      "sat": false,
+      "depth": null
+     },
+     "a2k4": {
+      "seconds": 12.1,
+      "sat": false,
+      "depth": null
+     },
+     "a1k1": {
+      "seconds": 11.6,
+      "sat": false,
+      "depth": null
+     },
+     "a1k4": {
+      "seconds": 14.0,
+      "sat": false,
+      "depth": null
+     }
+    },
+    {
+     "query": "s110_c1",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 10.5,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 11,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 86.0,
+      "sat": true,
+      "depth": 16,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 1,
+      "late_turners": 1
+     },
+     "a3k4": {
+      "seconds": 56.1,
+      "sat": true,
+      "depth": 14,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 11,
+      "turning_cars": 1,
+      "late_turners": 1
+     },
+     "a2k4": {
+      "seconds": 61.0,
+      "sat": true,
+      "depth": 14,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 3,
+      "late_turners": 1
+     },
+     "a1k1": {
+      "seconds": 133.5,
+      "sat": true,
+      "depth": 17,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 6,
+      "late_turners": 2
+     },
+     "a1k4": {
+      "seconds": 85.8,
+      "sat": true,
+      "depth": 16,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 2,
+      "turning_cars": 6,
+      "late_turners": 2
+     }
+    },
+    {
+     "query": "s110_c2",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 11.2,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 37.8,
+      "sat": true,
+      "depth": 16,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 6,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 59.0,
+      "sat": true,
+      "depth": 16,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 48.6,
+      "sat": true,
+      "depth": 14,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 3
+     },
+     "a1k1": {
+      "seconds": 6.7,
+      "sat": false,
+      "depth": null,
+      "late_turners": 1
+     },
+     "a1k4": {
+      "seconds": 7.8,
+      "sat": false,
+      "depth": null,
+      "late_turners": 1
+     }
+    },
+    {
+     "query": "s111_c0",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 19.2,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 6,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 5.8,
+      "sat": false,
+      "depth": null
+     },
+     "a3k4": {
+      "seconds": 8.0,
+      "sat": false,
+      "depth": null
+     },
+     "a2k4": {
+      "seconds": 10.5,
+      "sat": false,
+      "depth": null
+     },
+     "a1k1": {
+      "seconds": 7.3,
+      "sat": false,
+      "depth": null
+     },
+     "a1k4": {
+      "seconds": 11.5,
+      "sat": false,
+      "depth": null
+     }
+    },
+    {
+     "query": "s111_c1",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 17.6,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 28.6,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 8,
+      "max_overlap": 0.04,
+      "substep_overlaps": 5,
+      "turning_cars": 1,
+      "late_turners": 1
+     },
+     "a3k4": {
+      "seconds": 28.2,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 12,
+      "turning_cars": 1,
+      "late_turners": 1
+     },
+     "a2k4": {
+      "seconds": 50.2,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 3,
+      "late_turners": 1
+     },
+     "a1k1": {
+      "seconds": 76.5,
+      "sat": true,
+      "depth": 15,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 16,
+      "turning_cars": 7,
+      "late_turners": 1
+     },
+     "a1k4": {
+      "seconds": 73.4,
+      "sat": true,
+      "depth": 14,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 0,
+      "turning_cars": 7,
+      "late_turners": 1
+     }
+    },
+    {
+     "query": "s111_c2",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 10.7,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 21.4,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 2,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 20.6,
+      "sat": true,
+      "depth": 11,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 4,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 49.5,
+      "sat": true,
+      "depth": 13,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 12,
+      "turning_cars": 2
+     },
+     "a1k1": {
+      "seconds": 66.3,
+      "sat": true,
+      "depth": 15,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 8,
+      "turning_cars": 6
+     },
+     "a1k4": {
+      "seconds": 56.2,
+      "sat": true,
+      "depth": 13,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 5,
+      "turning_cars": 6
+     }
+    },
+    {
+     "query": "s111_c3",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 7.4,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base"
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a2k4": {
+      "seconds": 21.8,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 73.0,
+      "sat": true,
+      "depth": 17,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 6,
+      "turning_cars": 4,
+      "late_turners": 1
+     },
+     "a1k4": {
+      "seconds": 33.9,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 4,
+      "turning_cars": 4,
+      "late_turners": 1
+     }
+    },
+    {
+     "query": "s111_c4",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 10.9,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base"
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a2k4": {
+      "seconds": 33.5,
+      "sat": true,
+      "depth": 13,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 9,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 6.3,
+      "sat": false,
+      "depth": null,
+      "late_turners": 1
+     },
+     "a1k4": {
+      "seconds": 31.1,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 4,
+      "late_turners": 1
+     }
+    },
+    {
+     "query": "s111_c5",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 3.8,
+      "sat": true,
+      "depth": 7,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 6,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "note": "no approach car turns, same as base"
+     },
+     "a3k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a2k4": {
+      "note": "no approach car turns, same as base"
+     },
+     "a1k1": {
+      "seconds": 22.0,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 9,
+      "turning_cars": 3
+     },
+     "a1k4": {
+      "seconds": 26.0,
+      "sat": true,
+      "depth": 12,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 9,
+      "turning_cars": 3
+     }
+    },
+    {
+     "query": "s111_c6",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 4.7,
+      "sat": true,
+      "depth": 8,
+      "overlaps": 0,
+      "shallow_overlaps": 5,
+      "max_overlap": 0.04,
+      "substep_overlaps": 4,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 13.8,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 10,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 11.2,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 2,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 11.2,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 4,
+      "max_overlap": 0.04,
+      "substep_overlaps": 2,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 5.7,
+      "sat": false,
+      "depth": null,
+      "late_turners": 1
+     },
+     "a1k4": {
+      "seconds": 6.1,
+      "sat": false,
+      "depth": null,
+      "late_turners": 1
+     }
+    },
+    {
+     "query": "s111_c7",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 4.7,
+      "sat": true,
+      "depth": 8,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 13,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 11.2,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 9.7,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 3,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 9.8,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 1,
+      "max_overlap": 0.04,
+      "substep_overlaps": 3,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 11.8,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 6,
+      "turning_cars": 2,
+      "late_turners": 1
+     },
+     "a1k4": {
+      "seconds": 11.8,
+      "sat": true,
+      "depth": 10,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 9,
+      "turning_cars": 2,
+      "late_turners": 1
+     }
+    },
+    {
+     "query": "s111_c8",
+     "turn_speed": 8,
+     "base": {
+      "seconds": 3.9,
+      "sat": true,
+      "depth": 7,
+      "overlaps": 0,
+      "shallow_overlaps": 3,
+      "max_overlap": 0.04,
+      "substep_overlaps": 8,
+      "turning_cars": 0
+     },
+     "a3k1": {
+      "seconds": 7.0,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 3,
+      "turning_cars": 1
+     },
+     "a3k4": {
+      "seconds": 9.2,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 5,
+      "turning_cars": 1
+     },
+     "a2k4": {
+      "seconds": 8.7,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 5,
+      "turning_cars": 1
+     },
+     "a1k1": {
+      "seconds": 8.8,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 2,
+      "turning_cars": 2
+     },
+     "a1k4": {
+      "seconds": 10.6,
+      "sat": true,
+      "depth": 9,
+      "overlaps": 0,
+      "shallow_overlaps": 0,
+      "max_overlap": 0.0,
+      "substep_overlaps": 7,
+      "turning_cars": 2
      }
     }
    ]

@@ -103,6 +103,7 @@ from .morty_helper import (
     clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound, shortcut_spec, evaluate_success_condition,
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
+    control_state, own_control_state,
     future_point_world_coords, last_matching_future_point,
     junction_recycling_due, place_junction_wave, recycle_junction_vehicles, reset_world_surface_camera,
     install_window_close_handler, install_x11_io_error_hook,
@@ -653,9 +654,9 @@ for run_id, seedo in scheduler:
     egos_x =        [0] * nonegos # Long pos of cars in m.
     egos_y =        [0] * nonegos # Lat pos of cars in m.
     egos_v =        [0] * nonegos # Absuolute (!) long vel of cars in m/s. Multiply with egos_backward to get the signed velocity as seen by the MC.
-    egos_headings = [0] * (nonegos + 1) # Angle rel. to long axis in rad.
     egos_backward = [1] * (nonegos + 1) # If the respective car is a forward (1) or backward (-1) driving car.
-    egos_frames = [IDENTITY_FRAME] * nonegos # Per-car control frame (long/lat along the car's start section).
+    egos_frames = [IDENTITY_FRAME] * nonegos # Per-car frame of the start section (long/lat along it).
+    controls = [None] * nonegos # Per-car ControlState: the frame in which the controller measures the plan.
     nocex_count = 0
     mc_timeout_count = 0
     crashed_count = 0
@@ -815,10 +816,10 @@ for run_id, seedo in scheduler:
         mcinput = ""
         i = 0
         for el in obs: # Use only el[0] because it contains the abs values from the resp. car's perspective.
-            frame_angle = egos_frames[i][0]
-            egos_x[i], egos_y[i] = world_to_frame(egos_frames[i], el[0][1], el[0][2], lat_center)
-            egos_v[i] = (el[0][3] * np.cos(frame_angle) + el[0][4] * np.sin(frame_angle)) * egos_backward[i]
-            egos_headings[i] = el[0][5] - frame_angle - np.pi * (1 - egos_backward[i]) / 2
+            state = control_state(egos_frames[i], lat_center, el[0], egos_backward[i])
+            egos_x[i], egos_y[i], egos_v[i] = state.x, state.y, state.v
+            # A junction car can turn by 90 degrees, which the frame of its start section does not follow.
+            controls[i] = own_control_state(el[0]) if exp_num == 11 and egos_backward[i] == 1 else state
             for num, val in enumerate(el[0]): # Generate input for model checker.
                 if egos_backward[i] == -1 and num == 5:
                     mcinput += str(-val) + ","
@@ -1126,12 +1127,12 @@ for run_id, seedo in scheduler:
                         float(d[selected_config]['VEHICLE_WIDTH']) / 100.0, egos_frames[j][0]))
                 
                 if i <= 5: # second-next point (index 5) used as the pure-pursuit lookahead target for steering.
-                    frame_x, frame_y = world_to_frame(egos_frames[j], coord[0], coord[1], lat_center)
-                    coords_for_pp[j] = ((frame_x - egos_x[j]) * egos_backward[j], frame_y)
+                    frame_x, frame_y = world_to_frame(controls[j].frame, coord[0], coord[1], controls[j].lat_center)
+                    coords_for_pp[j] = ((frame_x - controls[j].x) * egos_backward[j], frame_y)
                     if not args.live:
                         print(f"Step {i}, Car {j}: abspos={abspos}, latpos={latpos}, coord={coord}")
                 if i == 2: # Immediate next distinct point (one MC step ahead).
-                    accel_target_dist[j] = (frame_x - egos_x[j]) * egos_backward[j]
+                    accel_target_dist[j] = (frame_x - controls[j].x) * egos_backward[j]
 
         # EO Find future positions.
 
@@ -1224,11 +1225,11 @@ for run_id, seedo in scheduler:
             # MCIMMEDIATE: instead of replaying the MC's explicit acceleration, compute the
             # exact longitudinal acceleration that lands the car on the immediate next MC
             # trajectory point after one step. From s = v0*t + 0.5*a*t^2 with s the distance
-            # along the heading and v0 = egos_v[i] the current heading speed,
+            # along the heading and v0 the current heading speed (both in the car's control frame),
             # a = 2*(s - v0*t)/t^2. Normalized into the [-1, 1] action range.
             if accel_target_dist[i] is not None:
                 s = accel_target_dist[i]
-                v0 = egos_v[i]
+                v0 = controls[i].v
                 a_phys = 2.0 * (s - v0 * mc_step_time) / (mc_step_time ** 2)
                 current_speed = max(0.0, float(env.unwrapped.controlled_vehicles[i].speed))
                 a_phys = max(a_phys, -current_speed / mc_step_time)
@@ -1260,7 +1261,7 @@ for run_id, seedo in scheduler:
 
             script_pp_distance = f"""@{{
             @{{{formula_pp_strategies}}}@.eval
-            @{{@velocity = {egos_v[i]}}}@.eval
+            @{{@velocity = {controls[i].v}}}@.eval
             @{{@min_time_between_lcs = {min_time_between_lcs}}}@.eval
             @{{@next_immediate_x = {dist_point_mc}}}@.eval
             }}@.nil
@@ -1295,15 +1296,15 @@ for run_id, seedo in scheduler:
                 vehicle = env.unwrapped.controlled_vehicles[i]
                 
                 pp_target_x, pp_target_y = map(float, frame_to_world(
-                    egos_frames[i], egos_x[i] + egos_backward[i] * pp_distance, pp_latshift, lat_center))
+                    controls[i].frame, controls[i].x + egos_backward[i] * pp_distance, pp_latshift, controls[i].lat_center))
                 viz_state.pp_targets[id(vehicle)] = [pp_target_x, pp_target_y]
 
             # Pure-pursuit curvature law: delta = atan(2 L sin(alpha) / L_d). A close target
             # (small L_d) drives the wheel angle toward full lock, so sharp turns are tracked
             # tightly instead of lagging like the old heading-proportional (/pi) law did.
             ddist = max(pp_distance, MIN_LOOKAHEAD)
-            alpha = -dpoint_following_angle(pp_latshift, egos_y[i], egos_headings[i], ddist, egos_backward[i])
-            lookahead_dist = max(float(np.hypot(ddist, pp_latshift - egos_y[i])), MIN_LOOKAHEAD)
+            alpha = -dpoint_following_angle(pp_latshift, controls[i].y, controls[i].heading, ddist, egos_backward[i])
+            lookahead_dist = max(float(np.hypot(ddist, pp_latshift - controls[i].y)), MIN_LOOKAHEAD)
             delta = np.arctan2(2.0 * PP_WHEELBASE * np.sin(alpha), lookahead_dist)
             angle = float(np.clip(delta, -1.0, 1.0))
 

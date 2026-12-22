@@ -33,6 +33,13 @@
 }@**.for[[j], 0, @{NONEGOS - 1}@.eval]
 }@***.for[[i], 0, @{NONEGOS - 1}@.eval]
 
+-- Speed limit in m/s of each connector of the junction task: turns (between sections of different angles) have their own.
+@{
+@{
+   @{20 + (UCD_JUNCTION_TURN_MAX_SPEED - 20) * ((@{fixed_section_angle_[sec]}@.scriptVar[0]) != (@{fixed_section_angle_[sec2]}@.scriptVar[0]))}@.eval.setScriptVar[connector_max_speed_[sec]_[sec2]].nil
+}@*.for[[sec2], 0, @{SECTIONS - 1}@.eval]
+}@**.for[[sec], 0, @{SECTIONS - 1}@.eval]
+
    @{
 VAR
       ego.a : integer;  -- Mock EGO interface...
@@ -825,9 +832,9 @@ ASSIGN
           INVAR veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] = 1 -> veh___6[i]9___.lane_single;
           -- An observed overspeed on a connector must decrease until it reaches the limit.
           TRANS next(veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2]) = 1 ->
-             (next(veh___6[i]9___.v) <= @{20}@.velocityWorldToEnvModelConst
+             (next(veh___6[i]9___.v) <= @{connector_max_speed_[sec]_[sec2]}@.scriptVar.velocityWorldToEnvModelConst
               | (veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] = 1
-                 & veh___6[i]9___.v > @{20}@.velocityWorldToEnvModelConst
+                 & veh___6[i]9___.v > @{connector_max_speed_[sec]_[sec2]}@.scriptVar.velocityWorldToEnvModelConst
                  & next(veh___6[i]9___.v) < veh___6[i]9___.v));
              )@
              @(

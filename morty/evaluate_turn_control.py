@@ -1,16 +1,19 @@
 """Offline bench for the per-car controller of morty.py on task-11 plans (no simulation window; the solver is optional).
 
 morty.py turns the first points of a model-checking plan into one action per car and policy step: the acceleration that
-reaches the immediate next point (MCIMMEDIATE) and a pure-pursuit steering angle towards the second-next point. For
-task 11 it measures everything in the frame of the section the car started on (egos_frames: section 0 for even cars,
-section 2 for odd cars). That is exact as long as the car stays on the axis of that section, which holds for the
-straight routes. A turn leaves that axis by 90 degrees. This tool runs the controller and highway-env's kinematic
-vehicle (the class the live loop uses) on plans and reports how far the car ends up from the planned point.
+reaches the immediate next point (MCIMMEDIATE) and a pure-pursuit steering angle towards the second-next point. It used
+to measure everything in the frame of the section the car started on (egos_frames: section 0 for even cars, section 2
+for odd cars), which is exact only as long as the car stays on the axis of that section; a turn leaves that axis by 90
+degrees. Task-11 cars now measure in their own frame (morty_helper.own_control_state). This tool runs both controllers
+and highway-env's kinematic vehicle (the class the live loop uses) on plans and reports how far the car ends up from the
+planned point.
 
-Controllers:
-  section  the code of morty.py: measurements in the frame of the car's start section (constant per car).
-  vehicle  the same formulas in the car's own frame (x ahead along its heading, y to its side). The two frames
-           coincide on a straight route, so straight steps give the same result; on a turn the frame follows the car.
+Controllers (both through morty_helper.control_state, as morty.py computes them):
+  section  measurements in the frame of the car's start section (constant per car): morty.py before the turn
+           evaluation, kept for comparison; other tasks still use it (their cars do not turn).
+  vehicle  the same formulas in the car's own frame (x ahead along its heading, y to its side): morty.py for task 11.
+           The two frames coincide on a straight route, so straight steps give the same result; on a turn the frame
+           follows the car.
 
 Modes:
   step     reset the car exactly onto planned point k (planned heading and speed), compute one action from the plan,
@@ -27,7 +30,9 @@ needs no solver and no native library.
 A step belongs to the "turn" phase from the step that ends on a turn connector (c03, c21) to the end of the plan
 (including the exit road after the turn, where the section frame is rotated by 90 degrees to the car's heading); every
 other step, and every step of a car that does not turn, is a "straight" step. Position error is the distance between
-the car and the planned point after the step; speed error is the difference to the planned speed. The model advances a car
+the car and the planned point after the step, lateral error its component across the planned heading (the vehicle box
+of the 9x9 model leaves 0.79 m beside a 2 m wide car, but 5.5 m before and behind a 5 m long one); speed error is the
+difference to the planned speed. The model advances a car
 by its next speed times the step, so landing on the next plan point takes twice the model's acceleration (6 m/s^2 at the
 model's maximum of 3, the controller's limit): the controller saturates, and ends about 1.5 m/s too fast, on straight
 steps too, which is why turn steps are to be compared with the straight steps of the same run.
@@ -52,7 +57,7 @@ from highway_env.vehicle.kinematics import Vehicle
 from .evaluate_location_state import read_trace
 from .junction_conflict_geometry import (CONNECTORS, DEFAULT_CONFIG, DEFAULT_CONFIG_NAME, ROUTES, car_seclet, load_junction,
                                          trace_main)
-from .morty_helper import dpoint_following_angle, world_to_frame
+from .morty_helper import control_state, dpoint_following_angle, own_control_state, world_to_frame
 
 ACCEL_RANGE = 6.0  # morty.py: ACCEL_RANGE [m/s^2]
 POLICY_FREQUENCY = 2.0  # morty.py: POLICY_FREQUENCY [Hz]; also the MC steps per second (TIMESCALING / 1000)
@@ -111,31 +116,27 @@ def command(controller, vehicle, next_point, second_point, section_frame, lat_ce
     next_point is the immediate next plan point (acceleration target), second_point the one after it (steering target).
     lookahead=1 steers towards next_point instead, for experiments."""
     step_time = 1.0 / POLICY_FREQUENCY
+    observation = (1.0, *map(float, vehicle.position), *map(float, vehicle.velocity), float(vehicle.heading))
     if controller == 'section':
-        frame, centre = section_frame, lat_center
+        state = control_state(section_frame, lat_center, observation)
     elif controller == 'vehicle':
-        frame, centre = (float(vehicle.heading), float(vehicle.position[0]), float(vehicle.position[1])), 0.0
+        state = own_control_state(observation)
     else:
         raise ValueError(f'unknown controller {controller!r}')
-    frame_angle = frame[0]
-    ego_x, ego_y = world_to_frame(frame, *vehicle.position, centre)
-    velocity = vehicle.speed * np.array([math.cos(vehicle.heading), math.sin(vehicle.heading)])
-    ego_v = velocity[0] * math.cos(frame_angle) + velocity[1] * math.sin(frame_angle)
-    ego_heading = vehicle.heading - frame_angle
-    immediate_x = world_to_frame(frame, *next_point, centre)[0]
-    target_x, target_y = world_to_frame(frame, *(next_point if lookahead == 1 else second_point), centre)
-    accel_target = immediate_x - ego_x
-    distance, lateral = target_x - ego_x, target_y
+    immediate_x = world_to_frame(state.frame, *next_point, state.lat_center)[0]
+    target_x, target_y = world_to_frame(state.frame, *(next_point if lookahead == 1 else second_point), state.lat_center)
+    accel_target = immediate_x - state.x
+    distance, lateral = target_x - state.x, target_y
     if abs(distance) < 1e-4:
         distance = 0
     if abs(lateral) < 1e-4:
         lateral = 0
-    acceleration = 2.0 * (accel_target - ego_v * step_time) / step_time ** 2
+    acceleration = 2.0 * (accel_target - state.v * step_time) / step_time ** 2
     acceleration = max(acceleration, -max(0.0, float(vehicle.speed)) / step_time)
     acceleration = float(np.clip(acceleration / ACCEL_RANGE, -1.0, 1.0)) * ACCEL_RANGE
     ahead = max(distance, MIN_LOOKAHEAD)
-    alpha = -dpoint_following_angle(lateral, ego_y, ego_heading, ahead, 1)
-    lookahead_distance = max(float(np.hypot(ahead, lateral - ego_y)), MIN_LOOKAHEAD)
+    alpha = -dpoint_following_angle(lateral, state.y, state.heading, ahead, 1)
+    lookahead_distance = max(float(np.hypot(ahead, lateral - state.y)), MIN_LOOKAHEAD)
     steering = float(np.clip(np.arctan2(2.0 * PP_WHEELBASE * np.sin(alpha), lookahead_distance), -1.0, 1.0))
     return acceleration, steering
 
@@ -188,8 +189,10 @@ def follow_rows(plan, controller, section_frame, lat_center, offset=1.0, heading
 
 
 def row(vehicle, target, acceleration):
-    return {'error': float(np.hypot(*(vehicle.position - target[0]))), 'speed': float(vehicle.speed - target[2]),
-            'saturated': abs(acceleration) >= ACCEL_RANGE - 1e-9}
+    offset = vehicle.position - target[0]
+    return {'error': float(np.hypot(*offset)),
+            'lateral': abs(float(-offset[0] * math.sin(target[1]) + offset[1] * math.cos(target[1]))),
+            'speed': float(vehicle.speed - target[2]), 'saturated': abs(acceleration) >= ACCEL_RANGE - 1e-9}
 
 
 def car_ids(state):
@@ -228,9 +231,11 @@ def statistics(rows):
     if not rows:
         return 'none'
     errors = np.array([entry['error'] for entry in rows])
+    lateral = np.array([entry['lateral'] for entry in rows])
     speeds = np.array([abs(entry['speed']) for entry in rows])
     return (f'n={len(rows):3d} error mean {errors.mean():4.2f} median {np.median(errors):4.2f} '
-            f'p90 {np.percentile(errors, 90):4.2f} max {errors.max():4.2f} m | speed error mean {speeds.mean():3.1f} m/s '
+            f'p90 {np.percentile(errors, 90):4.2f} max {errors.max():4.2f} m | lateral p90 {np.percentile(lateral, 90):4.2f} '
+            f'max {lateral.max():4.2f} m | speed error mean {speeds.mean():3.1f} m/s '
             f'| full braking or throttle {sum(entry["saturated"] for entry in rows):2d}')
 
 

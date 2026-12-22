@@ -7,7 +7,7 @@ import hashlib
 import shutil
 from functools import lru_cache
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import List, Dict, NamedTuple, Optional
 import numpy as np
 import platform
 import ctypes
@@ -469,6 +469,29 @@ def world_to_frame(frame, x, y, lat_center):
     dx = x - sx - lat_center * sa
     dy = y - sy - lat_center * (1.0 - ca)
     return dx * ca + dy * sa, -dx * sa + dy * ca
+
+class ControlState(NamedTuple):
+    """The frame in which the controller measures a car's plan points (with the lateral center that
+    world_to_frame and frame_to_world rotate it about), and the car's long and lat position, long speed
+    (times its backward sign) and heading in that frame."""
+    frame: tuple
+    lat_center: float
+    x: float
+    y: float
+    v: float
+    heading: float
+
+def control_state(frame, lat_center, observation, backward=1):
+    """ControlState of an observed car (a kinematics row: presence, x, y, vx, vy, heading)."""
+    angle = frame[0]
+    x, y = world_to_frame(frame, observation[1], observation[2], lat_center)
+    v = (observation[3] * math.cos(angle) + observation[4] * math.sin(angle)) * backward
+    return ControlState(frame, lat_center, x, y, v, observation[5] - angle - math.pi * (1 - backward) / 2)
+
+def own_control_state(observation):
+    """ControlState of a forward-driving car in its own frame (x ahead along its heading). Unlike the fixed
+    frame of a section it follows the car through a turn; on a straight road both give the same steering."""
+    return control_state((float(observation[5]), float(observation[1]), float(observation[2])), 0.0, observation)
 
 def same_future_point(first, second):
     """Whether two stored waypoints agree in everything but their velocity tolerance lines."""

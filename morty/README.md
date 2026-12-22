@@ -667,8 +667,12 @@ dead ends behind it. To restore the previous
 model set `COMPACT_LOCATION_STATE` and `FINITE_LANE_COORDINATE` to `false` in the task overlay and regenerate
 (`NONEGO_ALLOWED_SECTIONS` is then ignored). Allowing cars to turn needs the sets and the add-on that forbids
 turning revisited, and more: see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md), which evaluates a
-bounding-box collision encoding for the two turns offline (about 1.7x to 2.8x the model-checking time of a straight
-query, no overlapping vehicle boxes in any of the 90 witnesses checked) and lists what a live run still lacks. Nothing of it is enabled.
+bounding-box collision encoding for the two turns offline (no overlapping vehicle boxes in any witness checked; about
+3x to 7x the model-checking time of a straight query at a turn speed of 8 m/s, 4x to 12x at 6 m/s, because slow
+turns make the plans deeper) and lists what a live run still lacks. Turning is not enabled. Two parts of it are in
+place: task-11 cars steer in their own frame, which the straight routes do not notice and turns need, and
+`UCD_JUNCTION_TURN_MAX_SPEED` (m/s, default 20 like every connector) limits the speed on the turn connectors; task 11
+sets 8 m/s, which changes no model while its add-on forbids the turns.
 
 #### Safety and Configuration-Pool Evaluation
 The subsequent 40-trial study found blind initial states even with all 16 configurations,

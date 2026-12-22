@@ -4,7 +4,8 @@ Date: 2026-12-18. Windows, AMD Ryzen 5 5600X (6 cores), bundled nuXmv 2.1.0 (`ex
 library. The experiments are offline: no template, task overlay, native code or Python planner code was changed to
 make cars turn. Everything below was measured on the fixture
 [benchmarks/task_11_junction](benchmarks/task_11_junction/README.md) (twelve observation blocks of two live eight-car
-runs, 9x9 vehicle box of 16 x 3.58 m, bound 40).
+runs, 9x9 vehicle box of 16 x 3.58 m, bound 40). The controller and turn-speed results of
+[Controller and Turn Speed](#controller-and-turn-speed) are from 2026-12-21, measured on Linux.
 
 ## Status
 
@@ -15,16 +16,28 @@ collision encoding could do that without much overhead.
 - **Bounding boxes work.** Axis-aligned boxes in the (position, position) plane of two seclets, generated from the
   real connector curves and vehicle box, cover every overlapping integer position pair of every pair of seclets
   (checked exhaustively). In rounds R11 to R14 the zone variants produced 90 witnesses, every one with at least one
-  turning car, and none contains two vehicle boxes that overlap by more than 0.1 m at any state. (64 distinct
+  turning car, and none contains two vehicle boxes that overlap by more than 0.1 m at any state (nor do the 126 of R16
+  and R17). (64 distinct
   combinations of query and zone configuration: R12 repeats 26 of the 44 plans of R11, and R13 and R14 add finer zones
   on queries that R11 already contains, so these are not 90 independent observations.) The same static models without
   zones produced overlapping boxes (deeper than 0.3 m) in 30 of 32 witnesses (round R8); a smoke run of the tracked
   evaluator measured up to 3.58 m, a full box width.
-- **The overhead is about 2x, not negligible.** With the routes of the approaching cars fixed per query ("static
+- **At 20 m/s on the turns the overhead is about 2x.** With the routes of the approaching cars fixed per query ("static
   route specialization"), a query takes 1.7x to 2.8x the model-checking time of the shipped all-straight compact model
   on the same observation (two cars may turn: 1.8x to 2.1x; all approaching cars turn: 1.7x to 2.1x; four cars:
   2.8x). Per plan the ratio ranges from 0.8x to 5.3x (median 2.2x). This gives back a part of the 5.7x that the
-  [compact location state](LOCATION_STATE_EVALUATION.md) gained, not all of it.
+  [compact location state](LOCATION_STATE_EVALUATION.md) gained, not all of it. The live loop cannot drive turns at
+  that speed, though (next two points).
+- **The live controller could not drive a turn; task-11 cars now steer in their own frame.** morty.py measured the plan
+  points in the frame of each car's start section, so after a turn a car saw no progress along that axis: following
+  the witnesses' plans it ended up to 39 m off them (8.3 m at p90, straight driving 1.4 m). In its own frame the turns
+  are tracked about as well as straight driving, and the straight routes are driven as before.
+- **A turn speed the car can follow is the real cost.** At the connector limit of 20 m/s that the witnesses use, the
+  corrected controller still ends up 2 to 3.5 m beside the plan. With a speed limit of 8 or 6 m/s on the turns (new
+  template parameter `UCD_JUNCTION_TURN_MAX_SPEED`) the turns are tracked like straight driving, but the plans get 2.4
+  to 7 steps deeper: over the queries with a plan, the five variants take 3.1x to 6.7x (8 m/s) or 4.0x to 12.2x
+  (6 m/s) the time of the straight model (per plan median 2.9x and 5.1x), with two timeouts of 300 s at 6 m/s. The
+  task-11 overlay uses 8 m/s.
 - **Letting the solver choose the route of every car is too expensive.** Capability alone (nobody turns in the plan)
   costs 1.7x for two cars, 2.8x for four and 3.7x for eight, and with zones and a goal that makes four cars turn the
   eight-car choice model took at least 7.3x with a timeout in one of six queries. The practical form is one model
@@ -35,15 +48,19 @@ collision encoding could do that without much overhead.
   native observation mapping skips the turn connectors by hard-coded ids and measures the position on the centre
   line, and the Python recycling and goal code assume the straight routes. They are listed under
   [What Production Use Would Need](#what-production-use-would-need).
-- **Nothing is enabled.** The new files are the benchmark fixture, the evaluator
+- **Turning is not enabled.** The new files are the benchmark fixture, the evaluator
   [evaluate_turn_encodings.py](evaluate_turn_encodings.py), the geometry tool
-  [junction_conflict_geometry.py](junction_conflict_geometry.py), the raw results
-  [turning_rounds.json](benchmarks/task_11_junction/turning_rounds.json) (all 14 rounds) and tests in
-  `morty/test_live_mode.py`. The task-11 overlay still forbids the turn connectors.
+  [junction_conflict_geometry.py](junction_conflict_geometry.py), the controller bench
+  [evaluate_turn_control.py](evaluate_turn_control.py), the raw results
+  [turning_rounds.json](benchmarks/task_11_junction/turning_rounds.json) (all 17 rounds) and tests in
+  `morty/test_live_mode.py`. The task-11 overlay still forbids the turn connectors; it sets
+  `UCD_JUNCTION_TURN_MAX_SPEED` to 8 m/s, which changes no model as long as the turns are forbidden. The one change to
+  the live loop is the controller frame of task-11 cars.
 
 Limits of this evidence: twelve observations of one configuration, one repetition per query, offline solves only (no
-closed loop, no simulation of the turns), eight cars, the ego vehicle not considered, and a geometry implementation
-that the zones and the witness check share. See [Limitations and Open Items](#limitations-and-open-items).
+closed loop; the turns were driven only by the offline controller bench), eight cars, the ego vehicle not considered,
+and a geometry implementation that the zones and the witness check share. See
+[Limitations and Open Items](#limitations-and-open-items).
 
 ## The Junction
 
@@ -157,7 +174,10 @@ morty.junction_conflict_geometry spacing`).
 - Model: `UCD_ADDONS` forbids the two turn connectors and `NONEGO_ALLOWED_SECTIONS` lists only the straight route.
   Every connector of task 11 has a speed limit of 20 m/s (the `UCD_EXP_NUM == 11` branch in
   [EnvModel_Behavior_Nonego.tpl](../src/templates/EnvModel_Behavior_Nonego.tpl), next to "An observed overspeed on a
-  connector must decrease"); it applies to the turns, and a lower speed for the turns was not evaluated.
+  connector must decrease"); it applies to the turns. A lower limit for the turns is a parameter now, see
+  [Controller and Turn Speed](#controller-and-turn-speed).
+- Controller, [morty.py](morty.py): the acceleration and steering of every car were computed in the frame of its start
+  section, which a turning car leaves by 90 degrees. Task-11 cars now use their own frame (same section).
 
 ## The Bounding-Box Encoding
 
@@ -347,6 +367,100 @@ step by 1.09 m. This is the existing limitation of the discretised model, not so
 shows in every witness of the shipped model. It means that "collision-free witness" here means collision-free at the
 model's sampling instants.
 
+## Controller and Turn Speed
+
+Measured on 2026-12-21 on Linux (Intel Core i7-13850HX, 14 cores, bundled nuXmv 2.1.0 `external/linux64`). The final
+matrix repeated there (round R16, six workers) reproduced R11: the same plan or no plan, depth and number of turning
+cars in all 66 pairs of query and variant, no overlap deeper than 0.1 m, 1.70x to 2.87x of base (plans only 2.00x to
+3.08x, median per plan 2.06x).
+
+### The controller followed the start section
+
+[morty.py](morty.py) turns the first plan points into one action per car: the acceleration that reaches the next point
+and a pure-pursuit steering angle towards the second-next one. It measured both in the frame of the section the car
+started on (`egos_frames`), so after a turn of 90 degrees the car saw no progress along that axis (and braked) and
+steered against an offset that was really its distance ahead. [evaluate_turn_control.py](evaluate_turn_control.py) runs
+the controller with highway-env's kinematic vehicle on plans: `step` puts the car onto every plan point first (as a
+full replan from the observed state does), `follow` starts it 1 m and 3 degrees off and never resets it (as following
+a stored plan does). On the 144 car plans of the a3k1 and a1k4 witnesses of R16 (turns at up to 20 m/s), position error
+after a step:
+
+| Controller | Turn, step p90 / max | Turn, follow p90 / max | Straight, follow p90 / max |
+|---|---|---|---|
+| Frame of the start section (before) | 2.31 / 3.70 m | 8.27 / 38.76 m | 1.41 / 2.76 m |
+| Own frame of the car (now) | 1.95 / 3.09 m | 2.18 / 3.63 m | 1.42 / 3.19 m |
+
+Task-11 cars now measure in their own frame (`own_control_state` in [morty_helper.py](morty_helper.py)); other tasks
+keep the section frame. On a straight road both frames give the same steering angle (the angle to the target minus the
+heading does not depend on the frame) and the same acceleration up to the cosine of the heading error, so the straight
+routes are driven as before. The bench and morty.py share `control_state`, and the bench's constants are checked
+against morty.py by a test.
+
+### Turn speed
+
+The model allows 20 m/s on every connector, and the witnesses use it: on the turn connectors the cars of the R16
+witnesses drive at 13 m/s in the median, 19 m/s at p90 and 20 m/s at most, on lane radii of 11 to 19 m. The steering
+command is held for a whole policy step (0.5 s), so the tracking error grows with the speed in the car's own frame
+too. Constant-speed drives along the real curves (`--synthetic`, both turns, lanes 0, 2 and 4), largest lateral error
+(across the planned heading); the straight connector at the same speed has none in `step` mode and 0.3 to 0.6 m in
+`follow` mode (the start offset):
+
+| Speed (m/s) | 4 | 5 | 6 | 7 | 8 | 10 | 12 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `step` | 0.54 m | 0.63 m | 0.71 m | 0.79 m | 0.81 m | 0.97 m | 1.17 m |
+| `follow` | 0.85 m | 1.03 m | 1.18 m | 1.32 m | 1.35 m | 1.67 m | 1.98 m |
+
+The box of the 9x9 model (16 x 3.58 m) leaves 0.79 m beside the simulated car (5 x 2 m) and 5.5 m before and behind it;
+the sixteen configurations leave 0.16 to 0.79 m beside it and 0 to 5.5 m before and behind. The frame of the start
+section ends up to 17 m (15 m/s) and 29 m (20 m/s) off the plan in `follow` mode.
+
+The template parameter `UCD_JUNCTION_TURN_MAX_SPEED` (m/s, task 11 only, default 20) is the speed limit on connectors
+between sections of different angles, including the rule that lets an observed overspeed decay
+([EnvModel_Behavior_Nonego.tpl](../src/templates/EnvModel_Behavior_Nonego.tpl), search for `connector_max_speed`).
+With the default, the generated models have the same statements as before (checked for the shipped model and a turning
+one). The task-11 overlay sets 8 m/s (see the end of the next section); while its add-on forbids the turns, the
+generated models are the same as with the default (checked for the 9x9 configuration).
+
+### Cost with a turn speed (round R17)
+
+The final matrix with the turn speed at 6 m/s (the highest at which the `step` error above stays within 0.79 m) and at
+8 m/s. With the evaluator option `turn_speed` a car is only assigned its turn if it can still slow down to that speed
+before the connector (the model brakes by at most 3 units per step and step); otherwise it goes straight. At 6 m/s, 18
+of the 67 approaching cars of the fixture could not (they were observed in straight runs, close to the junction at up
+to 15 m/s), at 8 m/s 8 could not. Ratios are to base over the queries with a plan, with plans / no plan in brackets;
+"+n" is the mean extra depth of the first witness. Twelve workers ran at the same time; R16 ran with six.
+
+| Variant | R16 (20 m/s) | 8 m/s | 6 m/s |
+|---|---|---|---|
+| a3k1 | 2.00x (8 / 1) | 3.25x, +2.7 (7 / 2) | 4.24x, +3.5 (6 / 0) |
+| a3k4 | 2.53x (8 / 1) | 3.06x, +2.4 (7 / 2) | 4.00x, +3.2 (6 / 0) |
+| a2k4 | 3.08x (10 / 1) | 3.61x, +2.8 (9 / 2) | 6.13x, +4.5 (11 / 0) |
+| a1k1 | 2.07x (8 / 4) | 6.69x, +4.7 (7 / 5) | 12.19x, +7.0 (9 / 1, 2 timeouts of 300 s) |
+| a1k4 | 2.15x (10 / 2) | 4.73x, +3.4 (8 / 4) | 10.56x, +6.5 (12 / 0) |
+| Per plan: median, max | 2.06x, 5.99x | 2.93x, 12.67x | 5.14x, 20.69x |
+
+At 6 m/s the variants with cars 0 and 1 run on 6 instead of 9 queries: in three more of them both cars are too late to
+turn. A slow turn
+makes the plans deeper, and the cost of a query grows steeply with its first satisfiable depth (see the
+[profile](JUNCTION_MC_PROFILE_AND_ABLATIONS.md#cost-profile)), so the turn speed costs more than the zones. Every witness
+keeps the limit on the turn connectors (at most 6.0 and 8.0 m/s) and none has an overlap deeper than 0.1 m.
+
+Tracking on these witnesses in the car's own frame (the straight steps include the model's lane changes, which move a
+car 2 m sideways within one step):
+
+| Witnesses | Turn, step p90 / max | Straight, step p90 / max | Turn, follow p90 / max | Straight, follow p90 / max |
+|---|---|---|---|---|
+| 6 m/s (352 car plans) | 1.25 / 2.31 m | 2.00 / 2.38 m | 1.35 / 4.30 m | 1.53 / 4.06 m |
+| 8 m/s (304 car plans) | 1.18 / 2.47 m | 2.00 / 2.48 m | 1.49 / 5.22 m | 1.49 / 5.64 m |
+
+The frame of the start section reaches 51 m and 34 m in `follow` mode on the same plans. With either limit the turns
+are tracked as well as the straight driving. The task-11 overlay therefore uses 8 m/s: on these plans the two limits
+are tracked alike, while 6 m/s doubles the model-checking cost and timed out twice. 6 m/s keeps the error of the
+constant-speed drives within the lateral reserve of the widest box (0.71 m against 0.79 m, 8 m/s: 0.81 m), and
+remains the choice if that margin matters more. The observations come from runs
+without turns, so the fixture overstates how many cars are late; a policy that assigns the routes when the cars spawn
+would avoid late turners, but not the deeper plans.
+
 ## Limitations and Open Items
 
 - Twelve observations, one configuration (9x9), eight cars, one repetition per query; two solver processes ran
@@ -354,33 +468,40 @@ model's sampling instants.
   start-up is included in every time.
 - The zones and the witness check share one geometry implementation (`Junction.pose_along`, `box_depth`). They are
   independent of the model checker and of the encoding, but a common error (for example in the lane offsets or the
-  heading) would pass both. The curve placement reuses the simulation's own functions; the Python port was not compared
-  with the native extraction for turns.
-- No closed-loop run, no simulation of the turns, no check of the animation. Turning was only solved offline.
+  heading) would pass both. The curve placement reuses the simulation's own functions. A reading of the native
+  extraction (`extractVehPosFromNusmvFile` in [script.h](../include/vfmacro/script.h)) found the same lane offsets,
+  control points and arclength placement (`pointAtRatio` turns the ratio into an arclength); the two were not compared
+  numerically.
+- No closed-loop run and no check of the animation. The turns were driven only by the controller bench (highway-env's
+  kinematic vehicle on one plan at a time, no other cars).
 - The ego vehicle is not part of the zones or the witness check. Cars that changed lane inside a step are interpolated
   linearly in the sub-step check only.
-- Vehicle sizes: only the 9x9 model was solved. The zones of the largest vehicle cover the smaller ones (checked
-  exhaustively), the solves for smaller vehicles were not run.
+- Vehicle sizes: the matrices used only the 9x9 model. Round R15 solved the five queries without a plan for some
+  variant with the next three configurations of the priority list. The zones of the largest vehicle cover the smaller
+  ones (checked exhaustively).
 - The cars that turn are picked by car id in the evaluation. There is no policy, and the planner's goal for turning
   cars (every car on its assigned exit) is not the task-11 goal.
-- No dedicated speed limit for the turns (the connector limit of 20 m/s applies), no clearance margin around the
-  boxes beyond the model's own spacing rule.
+- The turn speed of the overlay (8 m/s) was measured only offline (R17, together with 6 m/s). No clearance
+  margin around the boxes beyond the model's own spacing rule.
 - The earlier rounds R1 to R10 were produced by an untracked scratch harness; their definitions are recorded in the
   [round catalogue](#round-catalogue) and the raw data in `turning_rounds.json`. The rounds with zones among them (R4,
   R5, R6, R8, R9, R10) used the older coarse zones (2-unit grid, margin 4 units for K=1, no spacing band), which the
-  tracked generator replaced. Rounds R11 to R14 and the smoke run were produced by the tracked evaluator and reproduce
+  tracked generator replaced. Rounds R11 to R17 and the smoke run were produced by the tracked evaluator and reproduce
   with the commands below. A rerun of the variants of R1 and R3 that the evaluator can express (`mode=choice`,
   `lanes=raw`, no zones) on three queries gave the same plan or no plan, depth and number of turning cars in all 9
   pairs.
-- The native tests for the earlier compact-location templates still have not been run on Linux; nothing in this
-  evaluation touched the templates.
+- The native tests for the earlier compact-location templates still have not been run on Linux. The turn speed
+  parameter is checked through the native library by a Python test
+  (`test_junction_turn_speed_limits_only_the_turn_connectors`), not by a native test.
 
 ## What Production Use Would Need
 
-In the order in which the dependencies run; none of it is done.
+In the order in which the dependencies run. Done so far: the controller of task-11 cars measures in their own frame,
+and the task-11 overlay limits the turns to 8 m/s (`UCD_JUNCTION_TURN_MAX_SPEED`).
 
 1. Decide which cars turn: a policy that supplies the routes per query (and retries another assignment on "no plan"),
-   and the goal for the turning cars (`SPEC` of the overlay).
+   and the goal for the turning cars (`SPEC` of the overlay). A car must get its turn early enough to slow down to the
+   turn speed: in the fixture 8 of 67 approaching cars could not at 8 m/s (18 at 6 m/s).
 2. Fix the connector length of the turns in the template (lane index mirror and rounding, finding 2). The same
    template code generates these constants for every task with several sections; which other overlays depend on the
    current lane order was not checked. No native test mentions the `arclength_from_sec_*` constants.
@@ -394,14 +515,15 @@ In the order in which the dependencies run; none of it is done.
 6. Then a closed-loop evaluation with blind and crashed step counts and the minimum clearance in the simulation, and
    a decision on the between-step overlaps.
 
-The measured cost to expect from step 3 is 1.7x to 2.8x of the model-checking time of a straight query, plus a new
-solver session whenever the route assignment changes.
+The measured cost to expect is 3.1x to 6.7x (turns at 8 m/s) or 4.0x to 12.2x (6 m/s) of the model-checking time of a
+straight query (1.7x to 2.8x only with turns at 20 m/s, which the live loop cannot follow), plus a new solver session
+whenever the route assignment changes.
 
 ## Round Catalogue
 
 Every round used the twelve fixture queries unless stated. "x" is the time ratio to the base model of the same round
 over the queries the variant solved; plans/no plan/timeouts are counts of queries. The data (per query) are in
-[turning_rounds.json](benchmarks/task_11_junction/turning_rounds.json), keyed `R1` to `R14` with the variant
+[turning_rounds.json](benchmarks/task_11_junction/turning_rounds.json), keyed `R1` to `R17` with the variant
 definitions next to them.
 
 | Round | Question | Result |
@@ -420,6 +542,9 @@ definitions next to them.
 | R12 | Repetition of R11 (3 variants) | 1.84x, 1.88x, 2.17x; identical outcomes |
 | R13 | Finer zones for the queries without a plan (K=8, K=24) | see no-plan answers |
 | R14 | More boxes only for c03 x c21 (16 and 24) | see no-plan answers |
+| R15 | The five queries without a plan for a3k1 or a1k1, solved with configurations 2 to 4 of the priority list (12, 9 and 5 x 3.58 m) | 12 x 3.58 m: 5 of 9 have a plan; 9 x 3.58 m: 8 of 9 (not a1k1 on s111 c6); 5 x 3.58 m: all 9 |
+| R16 | Repetition of R11 on Linux (six workers) | identical outcomes in all 66 pairs; 1.84x, 2.33x, 2.87x, 1.70x, 1.98x for a3k1, a3k4, a2k4, a1k1, a1k4 |
+| R17 | The final matrix with a turn speed of 6 and 8 m/s (`turn_speed`), late turners go straight | see [Controller and Turn Speed](#controller-and-turn-speed) |
 
 The variants of R1 to R7 are text edits of the generated `EnvModel.smv` (allowed sections by `NONEGO_ALLOWED_SECTIONS`,
 the turn ban removed from `main.smv`, the goal replaced). Those of R1 and R3 that make every car free or fix all goals
@@ -457,14 +582,23 @@ python -m morty.evaluate_turn_encodings --output tmp/turn_comparison --substeps 
 # Re-check the witnesses of a finished run (each trace_<query>.txt lies next to its main_<query>.smv)
 python -m morty.junction_conflict_geometry witness tmp/turn_comparison/a1k4/trace_s111_c1.txt --fractions 0.25,0.5,0.75
 
+# Turn speed (R17): the same five variants with turn_speed=6 (or 8) appended to each, for example
+python -m morty.evaluate_turn_encodings --output tmp/turn_speed_6 --substeps `
+    --variant a1k4=mode=static,turners=all,zones=4,turn_speed=6
+
+# Controller bench (highway_env; --synthetic needs no solver and no native library)
+python -m morty.evaluate_turn_control --synthetic c03 c21 c01 --speed 6
+python -m morty.evaluate_turn_control tmp/turn_speed_6/a1k4/trace_s110_c0.txt tmp/turn_speed_6/a1k4/trace_s111_c1.txt
+
 # Python checks
-python -m unittest morty.test_live_mode -k junction_geometry -k junction_zone -k junction_witness -k turn_evaluator
+python -m unittest morty.test_live_mode -k junction_geometry -k junction_zone -k junction_witness -k turn_evaluator `
+    -k turn_control -k own_control_state -k junction_turn_speed
 ```
 
 The native library writes many `NOTE` lines; the results are the lines starting with `QUERY` and `SUMMARY` and the files
 `summary.json`, `<variant>/trace_<query>.txt` and `<variant>/main_<query>.smv` in the output directory. The run fails
 with an assertion if a witness of a zone variant has an overlap deeper than 0.1 m. Other variant options (`mode`,
-`turners`, `zones`, `margin`, `sliver`, `zone_set`, `goal`, `lanes`) are explained at the top of
+`turners`, `zones`, `margin`, `sliver`, `zone_set`, `goal`, `lanes`, `turn_speed`) are explained at the top of
 [evaluate_turn_encodings.py](evaluate_turn_encodings.py). To use the observations of another live run pass `--package`,
 `--config` and `--queries` as for [evaluate_location_state.py](evaluate_location_state.py).
 
@@ -474,5 +608,6 @@ with an assertion if a witness of a zone variant has an overlap deeper than 0.1 
 |---|---|
 | [evaluate_turn_encodings.py](evaluate_turn_encodings.py) | Builds the turn variants (static, choice, frozen), appends the zones, solves the queries with the persistent backend, checks every witness. |
 | [junction_conflict_geometry.py](junction_conflict_geometry.py) | Connector geometry, overlap enumeration, rule coverage, zone tightness, vehicle-size check, spacing, witness and sub-step check. |
+| [evaluate_turn_control.py](evaluate_turn_control.py) | Controller bench: morty.py's acceleration and pure-pursuit steering (start-section or own frame) with highway-env's kinematic vehicle on witnesses or synthetic drives. |
 | [benchmarks/task_11_junction/](benchmarks/task_11_junction/README.md) | Fixture: observation blocks, generated package, expanded configuration, raw results of all rounds. |
-| `test_live_mode.py` | Tests with the prefixes `test_junction_geometry`, `test_junction_zone`, `test_junction_witness`, `test_turn_evaluator`. |
+| `test_live_mode.py` | Tests with the prefixes `test_junction_geometry`, `test_junction_zone`, `test_junction_witness`, `test_turn_evaluator`, `test_turn_control`, `test_own_control_state` and `test_junction_turn_speed`. |

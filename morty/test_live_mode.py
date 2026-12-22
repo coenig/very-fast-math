@@ -3,6 +3,7 @@ import contextlib
 import glob
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -1654,6 +1655,22 @@ class LiveModeTests(unittest.TestCase):
         self.assertEqual(control.SPEED_RANGE, (0.0, float(task['MAXSPEEDNONEGO'])))
         self.assertIn('section_frames[0 if cnt % 2 == 0 else 2]', source)  # SOURCE_SECTION: the start section per parity
         self.assertEqual(control.SOURCE_SECTION, {0: 0, 1: 2})
+        self.assertIn('own_control_state(el[0]) if exp_num == 11', source)  # the 'vehicle' controller is task 11's
+
+    def test_own_control_state_follows_a_car_through_its_turn(self):
+        # An even car after its right turn: on section 3, heading +90 degrees, 6 m/s; its next plan point 3 m ahead.
+        observation = (1.0, 111.0, 30.0, 0.0, 6.0, math.pi / 2)
+        own = helper.own_control_state(observation)
+        self.assertEqual((own.x, own.y, own.heading), (0.0, 0.0, 0.0))
+        self.assertAlmostEqual(own.v, 6.0)
+        ahead = helper.world_to_frame(own.frame, 111.0, 33.0, own.lat_center)
+        self.assertAlmostEqual(ahead[0], 3.0)
+        self.assertAlmostEqual(ahead[1], 0.0)
+        # The frame of its start section (0) sees no speed and no progress along its axis, so the car would brake.
+        section = helper.control_state((0.0, 0.0, 0.0), 4.0, observation)
+        self.assertAlmostEqual(section.v, 0.0)
+        self.assertAlmostEqual(helper.world_to_frame(section.frame, 111.0, 33.0, section.lat_center)[0] - section.x, 0.0)
+        self.assertAlmostEqual(section.heading, math.pi / 2)
 
     def test_turn_control_vehicle_frame_follows_the_turns_the_section_frame_loses(self):
         try:
@@ -1676,7 +1693,7 @@ class LiveModeTests(unittest.TestCase):
 
         for mode in (control.step_rows, control.follow_rows):
             rows = {controller: mode(plan, controller, frame, junction.lat_center) for controller in control.CONTROLLERS}
-            # The two frames coincide on the straight approach, which the live loop drives today.
+            # The two frames coincide on the straight approach, so switching task 11 to the vehicle frame keeps it.
             self.assertAlmostEqual(max(errors(rows['section'], 'straight')), max(errors(rows['vehicle'], 'straight')), delta=0.1)
         step = {controller: control.step_rows(plan, controller, frame, junction.lat_center) for controller in control.CONTROLLERS}
         self.assertLess(max(errors(step['section'], 'straight')), 0.01)
@@ -1721,6 +1738,41 @@ class LiveModeTests(unittest.TestCase):
         for invalid in ('x=mode=sideways', 'x=colour=red', 'x=zones=0'):
             with self.assertRaises(ValueError):
                 parse_variant(invalid)
+
+    def test_turn_evaluator_turns_only_cars_that_can_still_slow_down_to_the_turn_speed(self):
+        from .evaluate_turn_encodings import assign_routes, can_slow_down, parse_variant
+
+        # Braking from 29 to at most 12 units per step (14.5 to 6 m/s) by 3 per step covers 26 + 23 + 20 + 17 + 14 = 100
+        # units before the speed is low enough: from 300 the car reaches the end of the section (400) just in time.
+        self.assertTrue(can_slow_down(300, 29, 400, 12, 3))
+        self.assertFalse(can_slow_down(301, 29, 400, 12, 3))
+        self.assertTrue(can_slow_down(399, 12, 400, 12, 3))
+        block = self.turn_observation([(0, -1, -1), (2, -1, -1)]).replace('-- EO INIT', ''.join(
+            f'INIT env.veh___6{car}9___.abs_pos = {position};\nINIT env.veh___6{car}9___.v = 29;\n'
+            for car, position in ((0, 300), (1, 301))) + '-- EO INIT')
+        can_turn = lambda car, position, speed: can_slow_down(position, speed, 400, 12, 3)
+        self.assertEqual(assign_routes(block, {0, 1}, 2), [3, 1])
+        self.assertEqual(assign_routes(block, {0, 1}, 2, can_turn), [3, 3])  # car 1 is too fast to turn: straight
+        self.assertEqual((parse_variant('x=zones=1')[1]['turn_speed'], parse_variant('x=turn_speed=6')[1]['turn_speed']),
+                         ('none', '6'))
+        with self.assertRaises(ValueError):
+            parse_variant('x=turn_speed=0')
+
+    @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
+    def test_junction_turn_speed_limits_only_the_turn_connectors(self):
+        from .evaluate_location_state import generate_model, load_library
+        from .evaluate_turn_encodings import FIXTURE, allowed_sections_heap
+
+        config = json.loads((FIXTURE / 'expanded_config.json').read_text())['_config_vehlen=9_vehwidth=9']
+        # Car 0 may only turn right (0 -> 3), car 1 only drive straight (2 -> 3). 6 m/s are 12 model units per step.
+        config = dict(config, NONEGOS=2, NONEGO_ALLOWED_SECTIONS=allowed_sections_heap({0: [0, 3], 1: [2, 3]}))
+        library = load_library()
+        limits = lambda model: dict(re.findall(r'next\((veh___6\d9___)\.v\) <= (\d+)', model))
+        self.assertEqual(limits(generate_model(library, config, compact=True)), {'veh___609___': '40', 'veh___619___': '40'})
+        slow = generate_model(library, dict(config, UCD_JUNCTION_TURN_MAX_SPEED=6), compact=True)
+        self.assertEqual(limits(slow), {'veh___609___': '12', 'veh___619___': '40'})
+        # An observed overspeed on the turn must decrease towards the same limit.
+        self.assertIn('veh___609___.v > 12 & next(veh___609___.v) < veh___609___.v', ' '.join(slow.split()))
 
     def test_turn_evaluator_mirrors_lanes_and_emits_zones_only_for_alive_flags(self):
         from .evaluate_turn_encodings import (mirror_connector_lanes, remove_turn_ban, route_variable_block,

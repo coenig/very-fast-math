@@ -13,7 +13,7 @@ by [evaluate_location_state.py](../../evaluate_location_state.py),
 | `queries/s111_c0.txt` to `s111_c8.txt` | The same for cycles 0 to 8 of seed 111. |
 | `package/` | The generated package of the 9x9 vehicle configuration of those runs: `main.smv` (with the task add-ons that forbid the turn connectors and the junction minimum speed, and the last query's observation block, which tools replace) and the planner translation. The `EnvModel.smv` is not kept; tools generate it. |
 | `expanded_config.json` | The expanded `morty/envmodel_config.json` of those runs: all sixteen vehicle-size configurations of the task-11 overlay, with `COMPACT_LOCATION_STATE`, `FINITE_LANE_COORDINATE` and the alternating `NONEGO_ALLOWED_SECTIONS`. |
-| `turning_rounds.json` | Raw per-query results (seconds, plan or no plan, depth, turning cars, overlap counts) of the 14 measurement rounds of the turning evaluation, with the definition of every variant. Rounds R1 to R10 come from an untracked scratch harness, R11 to R14 from `evaluate_turn_encodings.py`. |
+| `turning_rounds.json` | Raw per-query results (seconds, plan or no plan, depth, turning cars, overlap counts) of the 17 measurement rounds of the turning evaluation, with the definition of every variant. Rounds R1 to R10 come from an untracked scratch harness, R11 to R17 from `evaluate_turn_encodings.py` (R16 and R17 on another machine). |
 
 How the queries arose: the runs used the original (non-compact) model and the settings of the task-11 overlay of
 2026-12-17 (`UCD_USE_SHORTCUT` on, `UCD_JUNCTION_BATCH_RECYCLING` off, 40 cycles planned). The shortcut missed in

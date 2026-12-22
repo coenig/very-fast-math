@@ -23,6 +23,10 @@ Variants (--variant NAME=key=value,key=value, several times; without --variant a
   zone_set all (connector x connector and section x connector pairs) or conn. Default: all.
   goal     choice mode only: straight (every car on its straight exit) or any (every car on an exit). Default: straight.
   lanes    fixed (mirror the connector lane lengths of the template, see the evaluation) or raw. Default: fixed.
+  turn_speed  none (the template's limit for turns, 20 m/s like every connector) or the speed limit in m/s on the two
+           turn connectors (UCD_JUNCTION_TURN_MAX_SPEED). A car is then only assigned its turn if it can still slow
+           down to that speed before the end of its approach section (the model brakes by at most a_min per step);
+           otherwise it keeps its straight exit, and the row counts it as `late_turners`. Default: none.
 The variant named `base` (the shipped model, all cars straight) is always solved first. Every witness of every variant
 is checked against the real vehicle boxes at all states; a witness of a zone variant that contains an overlap deeper
 than OVERLAP_LIMIT makes the run fail (shallower ones are counted separately: the shipped model itself leaves up to
@@ -74,7 +78,7 @@ def parse_variant(text):
     """'name=key=value,key=value' -> (name, options with defaults)."""
     name, _, spec = text.partition('=')
     options = {'mode': 'static', 'turners': 'all', 'zones': 'none', 'margin': '1', 'sliver': 'same', 'zone_set': 'all',
-               'goal': 'straight', 'lanes': 'fixed'}
+               'goal': 'straight', 'lanes': 'fixed', 'turn_speed': 'none'}
     for item in filter(None, spec.split(',')):
         key, _, value = item.partition('=')
         if key not in options:
@@ -91,6 +95,8 @@ def parse_variant(text):
     if options['zone_set'] not in ('all', 'conn') or options['goal'] not in ('straight', 'any') \
             or options['lanes'] not in ('fixed', 'raw'):
         raise ValueError(f'invalid variant {text!r}')
+    if options['turn_speed'] != 'none' and float(options['turn_speed']) <= 0:
+        raise ValueError('turn_speed must be none or positive')
     return name, options
 
 
@@ -101,29 +107,43 @@ def turner_set(text, cars):
 
 
 def observed_cars(block, cars):
-    """[(on_straight_section, traversion_from, traversion_to)] per car from an observation block (None if absent)."""
+    """[(on_straight_section, traversion_from, traversion_to, abs_pos, v)] per car from an observation block (None if
+    absent)."""
     result = []
     for car in range(cars):
         values = []
-        for name in ('on_straight_section', 'traversion_from', 'traversion_to'):
+        for name in ('on_straight_section', 'traversion_from', 'traversion_to', 'abs_pos', 'v'):
             match = re.search(rf'INIT env\.veh___6{car}9___\.{name} = (-?\d+);', block)
             values.append(int(match.group(1)) if match else None)
         result.append(tuple(values))
     return result
 
 
-def assign_routes(block, turners, cars):
+def can_slow_down(position, speed, end, limit, deceleration):
+    """Whether a car at `position` with `speed` (model units, units per step) can be at or below `limit` when it passes
+    `end`: per step the model lowers the speed by at most `deceleration` and then advances by the new speed."""
+    while speed > limit:
+        speed -= deceleration
+        position += speed
+        if position > end and speed > limit:
+            return False
+    return True
+
+
+def assign_routes(block, turners, cars, can_turn=None):
     """Exit section per car: cars past the divergence keep the exit they are heading to, cars still on their approach
-    section take the turn exit if they are in `turners`, everyone else the straight exit."""
+    section take the turn exit if they are in `turners` and `can_turn(car, abs_pos, v)` holds (if given), everyone else
+    the straight exit."""
     exits = []
-    for car, (section, _, target) in enumerate(observed_cars(block, cars)):
+    for car, (section, _, target, position, speed) in enumerate(observed_cars(block, cars)):
         straight, turn = EXITS[car % 2]
         if section in (1, 3):
             exits.append(section)
         elif section == -1 and target in (1, 3):
             exits.append(target)
         else:
-            exits.append(turn if car in turners and section == SOURCE[car % 2] else straight)
+            turns = car in turners and section == SOURCE[car % 2] and (can_turn is None or can_turn(car, position, speed))
+            exits.append(turn if turns else straight)
     return exits
 
 
@@ -330,18 +350,20 @@ class ModelFactory:
         """The model of the configuration as it is (the task overlay's allowed sections)."""
         return generate_model(self.library, self.config, compact=True)
 
-    def generate(self, heap):
-        if heap not in self.generated:
+    def generate(self, heap, turn_speed='none'):
+        if (heap, turn_speed) not in self.generated:
             config = copy.deepcopy(self.config)
             config['NONEGO_ALLOWED_SECTIONS'] = heap
-            self.generated[heap] = generate_model(self.library, config, compact=True)
-        return self.generated[heap]
+            if turn_speed != 'none':
+                config['UCD_JUNCTION_TURN_MAX_SPEED'] = float(turn_speed)
+            self.generated[heap, turn_speed] = generate_model(self.library, config, compact=True)
+        return self.generated[heap, turn_speed]
 
     def model(self, options, heap):
         key = (heap, options['mode'], options['zones'], options['margin'], options['sliver'], options['zone_set'],
-               options['lanes'])
+               options['lanes'], options['turn_speed'])
         if key not in self.finished:
-            model = self.generate(heap)
+            model = self.generate(heap, options['turn_speed'])
             if options['lanes'] == 'fixed':
                 model = mirror_connector_lanes(model)
             if options['mode'] == 'frozen':
@@ -395,6 +417,8 @@ def evaluate(args):
     pool = PersistentSolverPool(REPO / 'external', timeout=args.timeout)
     command = f'msat_check_invar_bmc -i -a falsification -k {args.bound or config["BMC_CNT"]}'
     base_model = factory.shipped()
+    deceleration = -int(re.search(r'\ba_min\s*:=\s*(-?\d+)', base_model).group(1))
+    approach_ends = {parity: junction.section_lengths[section] * junction.units for parity, section in SOURCE.items()}
     straight = [EXITS[car % 2][0] for car in range(cars)]
     results = []
     try:
@@ -402,15 +426,24 @@ def evaluate(args):
             block = observation_block(query)
             row = {'query': query.name}
             for name in ['base'] + (list(variants) if index % 2 == 0 else list(variants)[::-1]):
+                late = {}
                 if name == 'base':
                     model, goal, pins = base_model, exit_goal(straight), ''
                 else:
                     options = variants[name]
                     turners = turner_set(options['turners'], cars)
-                    exits = assign_routes(block, turners, cars)
+                    can_turn = None
+                    if options['turn_speed'] != 'none':
+                        limit = round(float(options['turn_speed']) * float(config['DISTANCESCALING'])
+                                      / float(config['TIMESCALING']))
+                        can_turn = lambda car, position, speed, limit=limit: can_slow_down(
+                            position, speed, approach_ends[car % 2], limit, deceleration)
+                    exits = assign_routes(block, turners, cars, can_turn)
+                    dropped = sum(a != b for a, b in zip(exits, assign_routes(block, turners, cars)))
+                    late = {'late_turners': dropped} if dropped else {}
                     if options['mode'] == 'static':
                         if exits == straight:
-                            row[name] = {'note': 'no approach car turns, same as base'}
+                            row[name] = {'note': 'no approach car turns, same as base', **late}
                             continue
                         heap, goal, pins = allowed_sections_heap(route_sections(cars, exits=exits)), exit_goal(exits), ''
                     else:
@@ -421,7 +454,7 @@ def evaluate(args):
                     model = factory.model(options, heap)
                 folder = args.output / name
                 prepare_package(folder, args.package, model, block, goal, cars, pins)
-                row[name] = solve(pool, folder, command, junction, cars, Path(query.name).stem, args.substeps)
+                row[name] = solve(pool, folder, command, junction, cars, Path(query.name).stem, args.substeps) | late
             results.append(row)
             print('QUERY', json.dumps(row), flush=True)
     finally:
