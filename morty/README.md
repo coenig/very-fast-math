@@ -450,7 +450,7 @@ including the starting seed. The number of runs is instead controlled by `--num_
 | `UCD_MC_SELECTION` | `"priority"` | `"all"` |
 | `UCD_START_SEED` | `0` | `0` |
 | `UCD_STEPS_PER_RUN` | `300` | `300` |
-| `UCD_HEADING_ADAPTATION` | `-0.5` | `-0.5` |
+| `UCD_HEADING_ADAPTATION` | `-0.5` (task 11: `0`, see `UCD_STEER_EVERY_FRAME`) | `-0.5` |
 | `UCD_ALLOW_BLIND_STEPS` | `0` | `1` |
 | `UCD_ALLOW_CRASHED_STEPS` | `0` | `1` |
 | `UCD_MIN_ITERATIONS` | `0` | `2` |
@@ -459,6 +459,7 @@ including the starting seed. The number of runs is instead controlled by `--num_
 | `UCD_PERSISTENT_SOLVER` | `true` | `false` |
 | `UCD_ROUND_INPUTS` | `true` | `false` (truncate observed positions) |
 | `UCD_SHIFT_TO_PLAN_LONG_POS` / `_LAT_POS` / `_VEL` | `0.0` | `0.0` (no shift) |
+| `UCD_STEER_EVERY_FRAME` | `true` for task 11 (the central config: `false`) | `false` (steering held for the policy step) |
 
 The three keys before `UCD_ROUND_INPUTS` require `priority` or `adaptive` selection. `UCD_SHORTCUT_BMC_SLACK` bounds a
 shortcut to waypoint `p` (which lies `p + 1` steps ahead) to `p + 1 + slack` BMC steps instead of
@@ -477,6 +478,16 @@ of parked cars into 1 and contradict their `v = 0` invariant).
 current step (MC step 1 of its trace) before snapping to the MC grid (`convertHEToMC`), which makes
 shortcuts succeed more often. No shift is applied when the car is not on the planned section/arc,
 on the first cycle or after recycling.
+`UCD_STEER_EVERY_FRAME` recomputes the steering at each of the 30 simulation frames of a policy step
+instead of holding it: every forward-driving car aims at its next plan point (the one it is to reach at
+the end of the step) with the same pure-pursuit law in its own frame, and at a point 0.25 m ahead on the plan
+once it has nearly reached that point (`FrameSteering` in [morty_helper.py](morty_helper.py)). The
+acceleration and the pure-pursuit formulas of the policy step are unchanged, and the per-frame steering
+does not apply them. Offline, this cuts the tracking error on the task-11 turns from about 1 m to 0.2 m
+(see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md#steering-at-every-frame)).
+It needs `UCD_HEADING_ADAPTATION: 0`. The input mapping adds the heading adaptation times the lateral velocity
+to the observed lateral position, which compensates for the lag of the held steering but pushes a car that reaches
+its plan point into the neighbouring lane. Task 11 sets both.
 
 Keep `UCD_USE_SHORTCUT: true` and the full 16-entry `UCD_CONFIG_PRIOS` list. The failure
 limits stop at the first blind or crashed step; `UCD_MIN_ITERATIONS: 0` retains early
@@ -669,8 +680,9 @@ model set `COMPACT_LOCATION_STATE` and `FINITE_LANE_COORDINATE` to `false` in th
 turning revisited, and more: see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md), which evaluates a
 bounding-box collision encoding for the two turns offline (no overlapping vehicle boxes in any witness checked; about
 3x to 7x the model-checking time of a straight query at a turn speed of 8 m/s, 4x to 12x at 6 m/s, because slow
-turns make the plans deeper) and lists what a live run still lacks. Turning is not enabled. Two parts of it are in
-place: task-11 cars steer in their own frame, which the straight routes do not notice and turns need, and
+turns make the plans deeper) and lists what a live run still lacks. Turning is not enabled. Three parts of it are in
+place: task-11 cars steer in their own frame, which the straight routes do not notice and turns need; they steer at
+every simulation frame (`UCD_STEER_EVERY_FRAME`, see [Run Configuration](#run-configuration)); and
 `UCD_JUNCTION_TURN_MAX_SPEED` (m/s, default 20 like every connector) limits the speed on the turn connectors; task 11
 sets 8 m/s, which changes no model while its add-on forbids the turns.
 

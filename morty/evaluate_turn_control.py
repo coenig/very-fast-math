@@ -8,17 +8,20 @@ degrees. Task-11 cars now measure in their own frame (morty_helper.own_control_s
 and highway-env's kinematic vehicle (the class the live loop uses) on plans and reports how far the car ends up from the
 planned point.
 
-Controllers (both through morty_helper.control_state, as morty.py computes them):
+Controllers (all through morty_helper.control_state, as morty.py computes them):
   section  measurements in the frame of the car's start section (constant per car): morty.py before the turn
            evaluation, kept for comparison; other tasks still use it (their cars do not turn).
   vehicle  the same formulas in the car's own frame (x ahead along its heading, y to its side): morty.py for task 11.
            The two frames coincide on a straight route, so straight steps give the same result; on a turn the frame
            follows the car.
+  frame    vehicle, but the steering is recomputed at every simulation frame towards the next plan point
+           (morty_helper.FrameSteering): morty.py with UCD_STEER_EVERY_FRAME, which task 11 enables.
 
 Modes:
   step     reset the car exactly onto planned point k (planned heading and speed), compute one action from the plan,
-           integrate one policy step (30 simulation steps of 1/60 s, the action held, as the live loop does) and
-           compare with planned point k + 1. Optimistic: every step starts from a perfect observation.
+           integrate one policy step (30 simulation steps of 1/60 s, the action held except for the steering of
+           `frame`, as the live loop does) and compare with planned point k + 1. Optimistic: every step starts from a
+           perfect observation.
   follow   start the car off the plan (--offset metres to the +y side of its frame, --heading-error degrees) and follow
            the whole plan without resetting; every step targets the plan points k + 1 and k + 2 from the car's actual
            state. Pessimistic: the live loop re-plans from the observed state every cycle, so it lies in between.
@@ -57,16 +60,17 @@ from highway_env.vehicle.kinematics import Vehicle
 from .evaluate_location_state import read_trace
 from .junction_conflict_geometry import (CONNECTORS, DEFAULT_CONFIG, DEFAULT_CONFIG_NAME, ROUTES, car_seclet, load_junction,
                                          trace_main)
-from .morty_helper import control_state, dpoint_following_angle, own_control_state, world_to_frame
+from .morty_helper import FrameSteering, control_state, own_control_state, pure_pursuit_steering, world_to_frame
 
 ACCEL_RANGE = 6.0  # morty.py: ACCEL_RANGE [m/s^2]
 POLICY_FREQUENCY = 2.0  # morty.py: POLICY_FREQUENCY [Hz]; also the MC steps per second (TIMESCALING / 1000)
 MIN_LOOKAHEAD = 1.0  # morty.py: MIN_LOOKAHEAD [m]
 PP_WHEELBASE = 5.0  # morty.py: PP_WHEELBASE [m]
+FRAME_STEERING_MIN_AHEAD = 0.25  # morty.py: FRAME_STEERING_MIN_AHEAD [m]
 SIMULATION_FREQUENCY = 60  # morty.py: "simulation_frequency" of the highway-env configuration
 SPEED_RANGE = (0.0, 20.0)  # morty.py: "speed_range" [0, MAXSPEEDNONEGO]; MAXSPEEDNONEGO of task 11
 TURNS = ('c03', 'c21')
-CONTROLLERS = ('section', 'vehicle')
+CONTROLLERS = ('section', 'vehicle', 'frame')
 SOURCE_SECTION = {0: 0, 1: 2}  # parity of the car id -> section it starts on (morty.py: egos_frames)
 
 
@@ -119,7 +123,7 @@ def command(controller, vehicle, next_point, second_point, section_frame, lat_ce
     observation = (1.0, *map(float, vehicle.position), *map(float, vehicle.velocity), float(vehicle.heading))
     if controller == 'section':
         state = control_state(section_frame, lat_center, observation)
-    elif controller == 'vehicle':
+    elif controller in ('vehicle', 'frame'):
         state = own_control_state(observation)
     else:
         raise ValueError(f'unknown controller {controller!r}')
@@ -134,17 +138,17 @@ def command(controller, vehicle, next_point, second_point, section_frame, lat_ce
     acceleration = 2.0 * (accel_target - state.v * step_time) / step_time ** 2
     acceleration = max(acceleration, -max(0.0, float(vehicle.speed)) / step_time)
     acceleration = float(np.clip(acceleration / ACCEL_RANGE, -1.0, 1.0)) * ACCEL_RANGE
-    ahead = max(distance, MIN_LOOKAHEAD)
-    alpha = -dpoint_following_angle(lateral, state.y, state.heading, ahead, 1)
-    lookahead_distance = max(float(np.hypot(ahead, lateral - state.y)), MIN_LOOKAHEAD)
-    steering = float(np.clip(np.arctan2(2.0 * PP_WHEELBASE * np.sin(alpha), lookahead_distance), -1.0, 1.0))
+    steering = pure_pursuit_steering(lateral, state.y, state.heading, distance, PP_WHEELBASE, MIN_LOOKAHEAD)
     return acceleration, steering
 
 
 def advance(vehicle, acceleration, steering):
-    """One policy step of highway-env's kinematic vehicle with the action held (30 simulation steps of 1/60 s)."""
+    """One policy step of highway-env's kinematic vehicle (30 simulation steps of 1/60 s). As in highway-env, the action
+    is given in the first frame and the vehicle's act() is called before every frame, which keeps the action unless
+    a FrameSteering is installed."""
     vehicle.act({'acceleration': acceleration, 'steering': steering})
     for _ in range(int(SIMULATION_FREQUENCY // POLICY_FREQUENCY)):
+        vehicle.act()
         vehicle.step(1.0 / SIMULATION_FREQUENCY)
 
 
@@ -152,6 +156,23 @@ def new_vehicle(position, heading, speed):
     vehicle = Vehicle(None, np.array(position, dtype=float), heading, speed)
     vehicle.MIN_SPEED, vehicle.MAX_SPEED = SPEED_RANGE
     return vehicle
+
+
+def frame_steering(vehicle, controller):
+    """The FrameSteering of morty.py (UCD_STEER_EVERY_FRAME) installed on the vehicle for the `frame` controller."""
+    return (FrameSteering(vehicle, PP_WHEELBASE, MIN_LOOKAHEAD, FRAME_STEERING_MIN_AHEAD) if controller == 'frame'
+            else None)
+
+
+def drive_step(vehicle, controller, plan, k, steering_hook, section_frame, lat_center, lookahead):
+    """Compute the action from plan points k + 1 and k + 2 and drive one policy step; a FrameSteering gets the plan
+    points after point k first, as morty.py gives them before every policy step. Returns the acceleration."""
+    acceleration, steering = command(controller, vehicle, plan[k + 1][0], plan[min(k + 2, len(plan) - 1)][0],
+                                     section_frame, lat_center, lookahead)
+    if steering_hook is not None:
+        steering_hook.points = [point[0] for point in plan[k + 1:]]
+    advance(vehicle, acceleration, steering)
+    return acceleration
 
 
 def phases(plan):
@@ -167,9 +188,8 @@ def step_rows(plan, controller, section_frame, lat_center, lookahead=2):
     for k in range(len(plan) - 1):
         centre, heading, speed, _ = plan[k]
         vehicle = new_vehicle(centre, heading, speed)
-        acceleration, steering = command(controller, vehicle, plan[k + 1][0], plan[min(k + 2, len(plan) - 1)][0],
-                                         section_frame, lat_center, lookahead)
-        advance(vehicle, acceleration, steering)
+        hook = frame_steering(vehicle, controller)
+        acceleration = drive_step(vehicle, controller, plan, k, hook, section_frame, lat_center, lookahead)
         rows.append(row(vehicle, plan[k + 1], acceleration))
     return rows
 
@@ -179,11 +199,10 @@ def follow_rows(plan, controller, section_frame, lat_center, offset=1.0, heading
     centre, heading, speed, _ = plan[0]
     side = np.array([-math.sin(heading), math.cos(heading)])
     vehicle = new_vehicle(centre + offset * side, heading + math.radians(heading_error), speed)
+    hook = frame_steering(vehicle, controller)
     rows = []
     for k in range(len(plan) - 1):
-        acceleration, steering = command(controller, vehicle, plan[k + 1][0], plan[min(k + 2, len(plan) - 1)][0],
-                                         section_frame, lat_center, lookahead)
-        advance(vehicle, acceleration, steering)
+        acceleration = drive_step(vehicle, controller, plan, k, hook, section_frame, lat_center, lookahead)
         rows.append(row(vehicle, plan[k + 1], acceleration))
     return rows
 

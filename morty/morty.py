@@ -93,7 +93,7 @@ from pathlib import Path
 import glob
 from time import perf_counter
 from .morty_helper import (
-    ensure_empty_file, min_max_curr, dpoint_following_angle,
+    ensure_empty_file, min_max_curr,
     _latest_nuxmv_runtime_seconds,
     _hash_file, _snapshot_configs, _save_configs_to_archive, _save_source_configs_to_archive,
     _save_merged_config_to_archive, archive, morty_script_context,
@@ -103,7 +103,7 @@ from .morty_helper import (
     clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound, shortcut_spec, evaluate_success_condition,
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
-    control_state, own_control_state,
+    control_state, own_control_state, pure_pursuit_steering, FrameSteering,
     future_point_world_coords, last_matching_future_point,
     junction_recycling_due, place_junction_wave, recycle_junction_vehicles, reset_world_surface_camera,
     install_window_close_handler, install_x11_io_error_hook,
@@ -490,6 +490,9 @@ MIN_LOOKAHEAD = 1.0
 # model gives heading_rate ~ v * delta / L with L ~ vehicle LENGTH (5 m). Larger values
 # steer more gently, smaller values more aggressively.
 PP_WHEELBASE = 5.0
+# UCD_STEER_EVERY_FRAME: once the next plan point is less than this far ahead [m] (the car has nearly reached or
+# passed it), the per-frame steering aims this far ahead on the plan instead, so it never steers at a point behind.
+FRAME_STEERING_MIN_AHEAD = 0.25
 
 MAX_EXPs = args.num_runs
 
@@ -675,6 +678,10 @@ for run_id, seedo in scheduler:
     env.reset(seed=seedo)
     viz_state.car_colors = {id(vehicle): PLANNED_POSITION_COLORS[index % len(PLANNED_POSITION_COLORS)]
                             for index, vehicle in enumerate(env.unwrapped.controlled_vehicles)}
+    # UCD_STEER_EVERY_FRAME: forward-driving cars recompute their steering at every simulation frame.
+    frame_steering = [FrameSteering(vehicle, PP_WHEELBASE, MIN_LOOKAHEAD, FRAME_STEERING_MIN_AHEAD)
+                      if args.steer_every_frame and egos_backward[index] == 1 else None
+                      for index, vehicle in enumerate(env.unwrapped.controlled_vehicles)]
 
     # Calculate valid y range for initialization (same as used in pure pursuit later)
     LANE_WIDTH_HE = 4.0  # highway-env lane width in meters
@@ -1302,11 +1309,8 @@ for run_id, seedo in scheduler:
             # Pure-pursuit curvature law: delta = atan(2 L sin(alpha) / L_d). A close target
             # (small L_d) drives the wheel angle toward full lock, so sharp turns are tracked
             # tightly instead of lagging like the old heading-proportional (/pi) law did.
-            ddist = max(pp_distance, MIN_LOOKAHEAD)
-            alpha = -dpoint_following_angle(pp_latshift, controls[i].y, controls[i].heading, ddist, egos_backward[i])
-            lookahead_dist = max(float(np.hypot(ddist, pp_latshift - controls[i].y)), MIN_LOOKAHEAD)
-            delta = np.arctan2(2.0 * PP_WHEELBASE * np.sin(alpha), lookahead_dist)
-            angle = float(np.clip(delta, -1.0, 1.0))
+            angle = pure_pursuit_steering(pp_latshift, controls[i].y, controls[i].heading, pp_distance, PP_WHEELBASE,
+                                          MIN_LOOKAHEAD, egos_backward[i])
 
             action_list.append([accel, angle])
         
@@ -1314,6 +1318,9 @@ for run_id, seedo in scheduler:
 
         # === APPLY MC INSTRUCTIONS ===
         show_sim_status(f"Cycle {global_counter + 1} | Stepping simulation")
+        for car, hook in enumerate(frame_steering):
+            if hook is not None:  # The plan points after the current one (positions holds every point twice).
+                hook.points = [step[car] for step in positions[2::2] if car < len(step)]
         # Intermediate frames are only shown by a regular window or recorded video.
         if args.live or (args.headless and not args.record_video):
             env.unwrapped.enable_auto_render = False

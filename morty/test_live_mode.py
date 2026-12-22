@@ -1647,7 +1647,7 @@ class LiveModeTests(unittest.TestCase):
             self.skipTest(f'highway_env is not installed: {error}')
         source = (Path(__file__).parent / 'morty.py').read_text()
         constant = lambda name: float(re.search(rf'^{name}\s*=\s*([\d.]+)', source, re.M).group(1))
-        for name in ('ACCEL_RANGE', 'POLICY_FREQUENCY', 'MIN_LOOKAHEAD', 'PP_WHEELBASE'):
+        for name in ('ACCEL_RANGE', 'POLICY_FREQUENCY', 'MIN_LOOKAHEAD', 'PP_WHEELBASE', 'FRAME_STEERING_MIN_AHEAD'):
             self.assertEqual(getattr(control, name), constant(name), name)
         self.assertEqual(control.SIMULATION_FREQUENCY, int(re.search(r'"simulation_frequency":\s*(\d+)', source).group(1)))
         self.assertIn('"speed_range": [0, maxspeed]', source)
@@ -1656,6 +1656,37 @@ class LiveModeTests(unittest.TestCase):
         self.assertIn('section_frames[0 if cnt % 2 == 0 else 2]', source)  # SOURCE_SECTION: the start section per parity
         self.assertEqual(control.SOURCE_SECTION, {0: 0, 1: 2})
         self.assertIn('own_control_state(el[0]) if exp_num == 11', source)  # the 'vehicle' controller is task 11's
+        # The 'frame' controller is morty.py's per-frame steering, installed only with UCD_STEER_EVERY_FRAME.
+        self.assertIn('FrameSteering(vehicle, PP_WHEELBASE, MIN_LOOKAHEAD, FRAME_STEERING_MIN_AHEAD)\n'
+                      '                      if args.steer_every_frame and egos_backward[index] == 1 else None', source)
+
+    def test_frame_steering_aims_at_the_next_plan_point_at_every_frame(self):
+        try:
+            from highway_env.vehicle.kinematics import Vehicle
+        except ImportError as error:
+            self.skipTest(f'highway_env is not installed: {error}')
+        import numpy as np
+
+        car = (0.0, 0.0, 0.0)  # heading, x, y: at the origin, heading along x
+        self.assertEqual(helper.frame_steering_target(car, [(3.0, 1.0), (6.0, 2.0)], 0.25), (3.0, 1.0))
+        # The next point is only 0.1 m ahead: aim 0.25 m ahead on the way to the point after it.
+        x, y = helper.frame_steering_target(car, [(0.1, 0.0), (2.1, 1.0)], 0.25)
+        self.assertAlmostEqual(x, 0.25)
+        self.assertAlmostEqual(y, 0.075)
+        self.assertEqual(helper.frame_steering_target(car, [(-1.0, 0.0), (0.1, 0.0)], 0.25), (0.1, 0.0))
+
+        vehicle = Vehicle(None, np.array([0.0, 0.0]), 0.0, 8.0)
+        steering = helper.FrameSteering(vehicle, 5.0, 1.0, 0.25)
+        vehicle.act({'acceleration': 1.0, 'steering': -0.2})
+        self.assertEqual(vehicle.action, {'acceleration': 1.0, 'steering': -0.2})  # no plan points: the policy action
+        steering.points = [(4.0, 1.0), (8.0, 3.0)]
+        vehicle.act()  # what highway-env calls before every frame
+        self.assertEqual(vehicle.action['acceleration'], 1.0)
+        self.assertAlmostEqual(vehicle.action['steering'], helper.pure_pursuit_steering(1.0, 0.0, 0.0, 4.0, 5.0, 1.0))
+        for _ in range(30):  # one policy step: the car homes in on the point
+            vehicle.act()
+            vehicle.step(1.0 / 60.0)
+        self.assertLess(float(np.hypot(vehicle.position[0] - 4.0, vehicle.position[1] - 1.0)), 0.15)
 
     def test_own_control_state_follows_a_car_through_its_turn(self):
         # An even car after its right turn: on section 3, heading +90 degrees, 6 m/s; its next plan point 3 m ahead.
@@ -1704,6 +1735,9 @@ class LiveModeTests(unittest.TestCase):
                   for controller in control.CONTROLLERS}
         self.assertGreater(max(errors(follow['section'], 'turn')), 3.0)  # 4.28 m measured: the car leaves the plan
         self.assertLess(max(errors(follow['vehicle'], 'turn')), 2.0)  # 1.49 m measured
+        # Steering at every frame towards the next plan point (UCD_STEER_EVERY_FRAME) tracks the turn far closer.
+        self.assertLess(max(errors(step['frame'], 'turn')), 0.4)  # 0.26 m measured (vehicle: 0.84 m)
+        self.assertLess(max(errors(follow['frame'], 'turn')), 0.5)  # 0.31 m measured (vehicle: 1.49 m)
         straight_plan, _ = control.synthetic_plan(junction, 'c01')
         self.assertEqual(set(control.phases(straight_plan)), {'straight'})
 
@@ -1859,7 +1893,7 @@ class LiveModeTests(unittest.TestCase):
             'start_seed': 0, 'steps_per_run': 300, 'heading_adaptation': -0.5,
             'allow_blind_steps': 1, 'allow_crashed_steps': 1, 'min_iterations': 2,
             'mc_selection': 'all', 'shortcut_bmc_slack': None, 'shortcut_probe_points': 0,
-            'persistent_solver': False, 'junction_batch_recycling': False,
+            'persistent_solver': False, 'steer_every_frame': False, 'junction_batch_recycling': False,
             'junction_recycle_reaction_time': 1.0, 'junction_recycle_clearance': 5.0,
             'junction_recycle_junction_margin': 5.0, 'junction_recycle_preferred_offset': 20.0,
         })
@@ -1884,6 +1918,7 @@ class LiveModeTests(unittest.TestCase):
                            ('UCD_HEADING_ADAPTATION', float('inf')),
                            ('UCD_HEADING_ADAPTATION', False),
                            ('UCD_JUNCTION_BATCH_RECYCLING', 1),
+                           ('UCD_STEER_EVERY_FRAME', 1),
                            ('UCD_JUNCTION_RECYCLE_REACTION_TIME', -0.5),
                            ('UCD_JUNCTION_RECYCLE_CLEARANCE', float('nan')),
                            ('UCD_JUNCTION_RECYCLE_CLEARANCE', True),

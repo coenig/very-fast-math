@@ -322,6 +322,7 @@ def load_run_settings(template):
         'shortcut_bmc_slack': ('UCD_SHORTCUT_BMC_SLACK', None),
         'shortcut_probe_points': ('UCD_SHORTCUT_PROBE_POINTS', 0),
         'persistent_solver': ('UCD_PERSISTENT_SOLVER', False),
+        'steer_every_frame': ('UCD_STEER_EVERY_FRAME', False),
         'junction_batch_recycling': ('UCD_JUNCTION_BATCH_RECYCLING', False),
         'junction_recycle_reaction_time': ('UCD_JUNCTION_RECYCLE_REACTION_TIME', 1.0),
         'junction_recycle_clearance': ('UCD_JUNCTION_RECYCLE_CLEARANCE', 5.0),
@@ -333,7 +334,7 @@ def load_run_settings(template):
         value = template.get(key, default)
         if value is None and default is None:
             pass
-        elif name in ('persistent_solver', 'junction_batch_recycling'):
+        elif name in ('persistent_solver', 'steer_every_frame', 'junction_batch_recycling'):
             if type(value) is not bool:
                 raise ValueError(f'{key} must be true or false')
         elif name in ('junction_recycle_reaction_time', 'junction_recycle_clearance'):
@@ -492,6 +493,54 @@ def own_control_state(observation):
     """ControlState of a forward-driving car in its own frame (x ahead along its heading). Unlike the fixed
     frame of a section it follows the car through a turn; on a straight road both give the same steering."""
     return control_state((float(observation[5]), float(observation[1]), float(observation[2])), 0.0, observation)
+
+def pure_pursuit_steering(target_y, ego_y, heading, distance, wheelbase, min_lookahead, backward=1):
+    """Steering angle in rad, clipped to the action range [-1, 1], of the pure-pursuit curvature law
+    delta = atan(2 L sin(alpha) / L_d) towards a target `distance` m ahead (at least `min_lookahead`) at the lateral
+    coordinate `target_y`, for a car at lateral coordinate `ego_y` with `heading`, all in the car's control frame."""
+    ddist = max(distance, min_lookahead)
+    alpha = -dpoint_following_angle(target_y, ego_y, heading, ddist, backward)
+    lookahead_dist = max(float(np.hypot(ddist, target_y - ego_y)), min_lookahead)
+    return float(np.clip(np.arctan2(2.0 * wheelbase * np.sin(alpha), lookahead_dist), -1.0, 1.0))
+
+def frame_steering_target(frame, points, minimum):
+    """The point that FrameSteering aims at from a car in its own `frame` (heading, x, y), given the next plan points
+    in world coordinates: the first one at least `minimum` m ahead of the car (interpolated on the polyline through
+    the points when it lies between two of them), or the last one if none is that far ahead."""
+    previous = None
+    for point in points:
+        ahead = world_to_frame(frame, point[0], point[1], 0.0)[0]
+        if ahead >= minimum:
+            if previous is None:
+                return point
+            (x0, y0), ahead0 = previous
+            fraction = (minimum - ahead0) / (ahead - ahead0)
+            return (x0 + fraction * (point[0] - x0), y0 + fraction * (point[1] - y0))
+        previous = (point, ahead)
+    return points[-1]
+
+class FrameSteering:
+    """Steering of a forward-driving car recomputed at every simulation frame (UCD_STEER_EVERY_FRAME).
+
+    highway-env applies a policy action in the first frame of a policy step and calls every vehicle's act() without an
+    action before each frame. Installed on a car, this keeps the stored acceleration and, at each of these calls,
+    replaces the steering by the pure-pursuit law in the car's own frame aimed at its next plan point (the one to reach
+    at the end of the policy step); once that point is less than `min_ahead` m ahead of the car, it aims at the point
+    that far ahead on the polyline through the following plan points. Without plan `points` the steering of the
+    policy action is kept."""
+
+    def __init__(self, vehicle, wheelbase, min_lookahead, min_ahead):
+        self.vehicle, self.wheelbase, self.min_lookahead, self.min_ahead = vehicle, wheelbase, min_lookahead, min_ahead
+        self.points = []  # Plan points after the current one, in world coordinates.
+        vehicle.act = self.act
+
+    def act(self, action=None):
+        type(self.vehicle).act(self.vehicle, action)
+        if self.points:
+            frame = (float(self.vehicle.heading), float(self.vehicle.position[0]), float(self.vehicle.position[1]))
+            ahead, lateral = world_to_frame(frame, *frame_steering_target(frame, self.points, self.min_ahead), 0.0)
+            self.vehicle.action['steering'] = pure_pursuit_steering(lateral, 0.0, 0.0, ahead, self.wheelbase,
+                                                                    self.min_lookahead)
 
 def same_future_point(first, second):
     """Whether two stored waypoints agree in everything but their velocity tolerance lines."""

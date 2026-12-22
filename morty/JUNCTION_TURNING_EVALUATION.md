@@ -28,16 +28,20 @@ collision encoding could do that without much overhead.
   2.8x). Per plan the ratio ranges from 0.8x to 5.3x (median 2.2x). This gives back a part of the 5.7x that the
   [compact location state](LOCATION_STATE_EVALUATION.md) gained, not all of it. The live loop cannot drive turns at
   that speed, though (next two points).
-- **The live controller could not drive a turn; task-11 cars now steer in their own frame.** morty.py measured the plan
-  points in the frame of each car's start section, so after a turn a car saw no progress along that axis: following
-  the witnesses' plans it ended up to 39 m off them (8.3 m at p90, straight driving 1.4 m). In its own frame the turns
-  are tracked about as well as straight driving, and the straight routes are driven as before.
+- **The live controller could not drive a turn; task-11 cars now steer in their own frame and at every frame.**
+  morty.py measured the plan points in the frame of each car's start section, so after a turn a car saw no progress
+  along that axis: following the witnesses' plans it ended up to 39 m off them (8.3 m at p90, straight driving 1.4 m).
+  In its own frame the turns are tracked about as well as straight driving, and the straight routes are driven as
+  before. Recomputing the steering at every simulation frame towards the next plan point (`UCD_STEER_EVERY_FRAME`)
+  then cuts the lateral error on the turns from about 1 m to 0.2 m (p90).
 - **A turn speed the car can follow is the real cost.** At the connector limit of 20 m/s that the witnesses use, the
-  corrected controller still ends up 2 to 3.5 m beside the plan. With a speed limit of 8 or 6 m/s on the turns (new
+  own-frame controller with the steering held for a policy step still ends up 2 to 3.5 m beside the plan. With a
+  speed limit of 8 or 6 m/s on the turns (new
   template parameter `UCD_JUNCTION_TURN_MAX_SPEED`) the turns are tracked like straight driving, but the plans get 2.4
   to 7 steps deeper: over the queries with a plan, the five variants take 3.1x to 6.7x (8 m/s) or 4.0x to 12.2x
   (6 m/s) the time of the straight model (per plan median 2.9x and 5.1x), with two timeouts of 300 s at 6 m/s. The
-  task-11 overlay uses 8 m/s.
+  task-11 overlay uses 8 m/s. Steering at every frame tracks even 20 m/s within 0.5 m, so the turn speed is now a
+  choice between model-checking cost and realism.
 - **Letting the solver choose the route of every car is too expensive.** Capability alone (nobody turns in the plan)
   costs 1.7x for two cars, 2.8x for four and 3.7x for eight, and with zones and a goal that makes four cars turn the
   eight-car choice model took at least 7.3x with a timeout in one of six queries. The practical form is one model
@@ -455,12 +459,84 @@ car 2 m sideways within one step):
 
 The frame of the start section reaches 51 m and 34 m in `follow` mode on the same plans. With either limit the turns
 are tracked as well as the straight driving. The task-11 overlay therefore uses 8 m/s: on these plans the two limits
-are tracked alike, while 6 m/s doubles the model-checking cost and timed out twice. 6 m/s keeps the error of the
-constant-speed drives within the lateral reserve of the widest box (0.71 m against 0.79 m, 8 m/s: 0.81 m), and
-remains the choice if that margin matters more. The observations come from runs
+are tracked alike, while 6 m/s doubles the model-checking cost and timed out twice. With the steering held for a
+policy step, 6 m/s kept the error of the constant-speed drives within the lateral reserve of the widest box (0.71 m
+against 0.79 m, 8 m/s: 0.81 m); with steering at every frame both stay below 0.05 m (next section). The observations come from runs
 without turns, so the fixture overstates how many cars are late; a policy that assigns the routes when the cars spawn
 would avoid late turners, but not the deeper plans.
 
+### Steering at every frame
+
+The pure-pursuit steering was held for a whole policy step (0.5 s, 30 simulation frames) and aimed at the second-next
+plan point, one second ahead, so a car cut the corners of the turns. With `UCD_STEER_EVERY_FRAME` (true for task 11,
+false in the central config) the steering is recomputed at every frame with the same law in the car's own frame,
+aimed at the next plan point, the one the car is to reach at the end of the step. Once that point is less than
+0.25 m ahead (the car has nearly reached or passed it), it aims 0.25 m ahead on the polyline through the following
+plan points, so it never steers at a point behind the car (`FrameSteering` in [morty_helper.py](morty_helper.py),
+`FRAME_STEERING_MIN_AHEAD` in [morty.py](morty.py)). The acceleration is unchanged. The two parts need each other:
+steering every frame at the second-next point gained 10 to 30%, and steering at the next point once per step was
+unstable (up to 16 m off in `follow` mode). Together the car drives the arc through the next point, which matches a
+curve. Of the guard distances 0, 0.25, 0.5 and 1 m, 0 m let the car swerve when it passed the point (up to 7.5 m),
+1 m cost precision at the end of every step (p90 0.36 instead of 0.24 m at 6 m/s), and 0.25 m keeps the precision of
+0 m with fewer swerves.
+
+Largest lateral error on the turns of constant-speed drives (both turns, lanes 0, 2 and 4), `step` / `follow`:
+
+| Steering | 6 m/s | 8 m/s | 10 m/s | 12 m/s | 15 m/s | 20 m/s |
+|---|---|---|---|---|---|---|
+| Held for the step | 0.71 / 1.18 m | 0.81 / 1.35 m | 0.97 / 1.67 m | 1.17 / 1.98 m | 1.25 / 2.18 m | 1.88 / 3.33 m |
+| Every frame | 0.03 / 0.08 m | 0.03 / 0.13 m | 0.06 / 0.17 m | 0.10 / 0.29 m | 0.18 / 0.45 m | 0.16 / 0.49 m |
+
+Lateral error p90 / max on the R17 witnesses, both in the car's own frame:
+
+| Witnesses, steering | Turn, step | Straight, step | Turn, follow | Straight, follow |
+|---|---|---|---|---|
+| 6 m/s, held | 1.05 / 2.27 m | 2.00 / 2.38 m | 1.15 / 3.96 m | 1.43 / 4.05 m |
+| 6 m/s, every frame | 0.24 / 1.66 m | 0.18 / 1.84 m | 0.35 / 1.82 m | 0.35 / 5.08 m |
+| 8 m/s, held | 1.01 / 2.46 m | 2.00 / 2.48 m | 1.32 / 3.41 m | 1.38 / 3.36 m |
+| 8 m/s, every frame | 0.16 / 1.47 m | 0.15 / 1.84 m | 0.36 / 2.31 m | 0.31 / 1.74 m |
+
+The remaining maxima come from the plans: the model changes lanes by 2 m within one step, also at walking speed. The
+5.08 m are a car on section 1 that its plan moves 6 m sideways (three lane changes in a row) while it drives 2.3 m at
+0.5 to 2 m/s; steering at every frame follows such a plan more eagerly than the held steering and, without replanning
+(`follow`), overshoots further. Along the plan, the acceleration law saturates as before, so the position error p90 in
+`follow` mode only drops from 1.35 to 1.32 m (6 m/s) and from 1.49 to 1.38 m (8 m/s) on the turns. With steering at
+every frame, the controller no longer forces a low turn speed; 8 m/s already mean 5.8 m/s² of lateral acceleration on
+the inner lane of a turn.
+
+Steering at every frame needs `UCD_HEADING_ADAPTATION: 0`, which task 11 sets (the central config keeps -0.5 and no
+longer makes it final). The input mapping adds the heading adaptation times the lateral velocity to the observed
+lateral position (`convertHEToMC` in [interactive_testing.cpp](../src/interactive_testing.cpp)); at -0.5 it moves a
+car half a second further sideways. That compensates for the lag of the held steering, but a car that reaches its plan
+point arrives still angled towards it, and the extrapolation pushes it into the next lane. Share of the steps of the
+R17 witnesses (`step` mode, both turn speeds) after which the mapped lane differs from the planned one (mapped lateral
+offset over 1 m):
+
+| Steering | Heading adaptation -0.5 | -0.25 | 0 |
+|---|---:|---:|---:|
+| Held for the step | 37.1% | 27.4% | 23.0% |
+| Every frame | 31.5% | 5.0% | 1.4% |
+
+With -0.5, the first live run with steering at every frame (seed 111) ran blind after a few cycles: two cars that the
+plan moved half a lane towards each other were both mapped into the middle lane, 0.5 m apart.
+
+Closed loop: four seeds of task 11 (`--live`, eight runs of 10 minutes, all at the same time), held steering with
+-0.5 against steering at every frame with 0. Policy steps reached and the first incident:
+
+| Seed | Held, -0.5 | Every frame, 0 |
+|---:|---|---|
+| 111 | 65, none | 40, crash (cars 1 and 7) |
+| 112 | 48, none | 42, none |
+| 113 | 50, none | 50, none |
+| 114 | 48, crash (cars 2 and 7 at the crossing) | 56, none |
+
+One crash each, in different seeds and of different kinds, so the four seeds do not tell the two apart. The crash at
+seed 111 shows a risk of the faithful steering: near the end of section 2 the plans let cars change lanes in every step
+at walking speed (task 11 inherits `MIN_TIME_BETWEEN_LANECHANGES` 0 and `UCD_MIN_VELOCITY_TO_ALLOW_LC` 1 m/s from the
+central config; tasks 0 to 4 use 0.5 s and 10 m/s). The car at 2.6 m/s followed a 2 m jump with a heading 33 degrees
+off the road and touched the car beside it, while the model places both boxes along the lane. The held steering
+smoothed such zig-zags out. Restricting the lane changes of task 11 would address the plans themselves; it was not
+tried.
 ## Limitations and Open Items
 
 - Twelve observations, one configuration (9x9), eight cars, one repetition per query; two solver processes ran
@@ -496,8 +572,9 @@ would avoid late turners, but not the deeper plans.
 
 ## What Production Use Would Need
 
-In the order in which the dependencies run. Done so far: the controller of task-11 cars measures in their own frame,
-and the task-11 overlay limits the turns to 8 m/s (`UCD_JUNCTION_TURN_MAX_SPEED`).
+In the order in which the dependencies run. Done so far: the controller of task-11 cars measures in their own frame
+and steers at every simulation frame (`UCD_STEER_EVERY_FRAME`, with `UCD_HEADING_ADAPTATION: 0`), and the task-11
+overlay limits the turns to 8 m/s (`UCD_JUNCTION_TURN_MAX_SPEED`).
 
 1. Decide which cars turn: a policy that supplies the routes per query (and retries another assignment on "no plan"),
    and the goal for the turning cars (`SPEC` of the overlay). A car must get its turn early enough to slow down to the
@@ -592,7 +669,7 @@ python -m morty.evaluate_turn_control tmp/turn_speed_6/a1k4/trace_s110_c0.txt tm
 
 # Python checks
 python -m unittest morty.test_live_mode -k junction_geometry -k junction_zone -k junction_witness -k turn_evaluator `
-    -k turn_control -k own_control_state -k junction_turn_speed
+    -k turn_control -k own_control_state -k junction_turn_speed -k frame_steering
 ```
 
 The native library writes many `NOTE` lines; the results are the lines starting with `QUERY` and `SUMMARY` and the files
@@ -610,4 +687,4 @@ with an assertion if a witness of a zone variant has an overlap deeper than 0.1 
 | [junction_conflict_geometry.py](junction_conflict_geometry.py) | Connector geometry, overlap enumeration, rule coverage, zone tightness, vehicle-size check, spacing, witness and sub-step check. |
 | [evaluate_turn_control.py](evaluate_turn_control.py) | Controller bench: morty.py's acceleration and pure-pursuit steering (start-section or own frame) with highway-env's kinematic vehicle on witnesses or synthetic drives. |
 | [benchmarks/task_11_junction/](benchmarks/task_11_junction/README.md) | Fixture: observation blocks, generated package, expanded configuration, raw results of all rounds. |
-| `test_live_mode.py` | Tests with the prefixes `test_junction_geometry`, `test_junction_zone`, `test_junction_witness`, `test_turn_evaluator`, `test_turn_control`, `test_own_control_state` and `test_junction_turn_speed`. |
+| `test_live_mode.py` | Tests with the prefixes `test_junction_geometry`, `test_junction_zone`, `test_junction_witness`, `test_turn_evaluator`, `test_turn_control`, `test_own_control_state`, `test_frame_steering` and `test_junction_turn_speed`. |
