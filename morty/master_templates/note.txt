@@ -61,8 +61,8 @@ source files and source archives retain !#TEMPLATE.
   Task 5  (TRUE)
   Task 6  (FALSE)
   Task 7  (Narrow road)
-  Task 8  (DUMMY)
-  Task 9  (DUMMY)
+  Task 8  (Leave original lane)
+  Task 9  (Reach pos. ahead on road with merging and expanding lanes)
   Task 10 (Reach next section)
   Task 11 (Junction)
 
