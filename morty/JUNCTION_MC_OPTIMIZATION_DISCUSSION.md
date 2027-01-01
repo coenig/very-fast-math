@@ -3,7 +3,7 @@
 ## Handoff: Live collision zones, first witness
 
 2027-01-01, Linux. **Pause point: the solver check passes; the closed-loop regression is still open.**
-Implementation: `6975c0d` (Preparations for collision zones). The older handoffs and the offline
+Implementation: `aab1068` (Preparations for collision zones). The older handoffs and the offline
 evaluation describe the straight-only baseline, not the current overlay.
 
 ### What runs now
@@ -40,8 +40,24 @@ evaluation describe the straight-only baseline, not the current overlay.
   cycle on seed 111 (priority index 1, 8x9, zero planned overlaps over 0.1 m, no crash). This checks
   the instrumentation, not the [unprotected cycle-7 crash](JUNCTION_TURNING_EVALUATION.md#route-aware-live-loop),
   tracking, recycling or live performance.
+- **Windows re-check at `53acaef`, no code changes.** All five zone tests pass, including the nuXmv one.
+  The full `python -m unittest morty.test_live_mode` run is not clean there: 157 tests, 1 failure,
+  3 errors, 14 skipped, mostly because the native library was not found. Not yet diagnosed:
+  `test_recorded_cycle_frame_updates_real_video_buffer` (failure),
+  `test_central_only_evaluation_snapshot_preserves_opt_out` and
+  `test_evaluation_cleans_up_interrupted_and_timed_out_trials` (errors).
+  `7a118d7` and `6a0ba7b` are not in that clone.
+- **Closed-loop run at `92e7d55`, Windows, seed 111.** With `!UCD_STEPS_PER_RUN` at 12, all cycles completed.
+  A second run with 40 stopped normally after cycle 19 (369 s, cached models): no crash flags, no blind
+  steps, no planned overlap over 0.1 m. Cycle 7 is clear in both. Car 0 was seen on its exit, section 3, at
+  cycle 15. Car 1 was on connector 2 -> 1 until cycle 8, then recycled; its exit was not sampled directly.
+- **Open: cycle 20 has no plan, without MC timeouts.** Re-solving the saved 6x6 query to bound 40 finds no
+  plan with the zones or with all 24 zone invariants disabled, so the zones do not cause it for that size.
+  The goal needs all eight cars past their exits at once; staggered recycling is a suspect, not confirmed.
 
 ### Resume here
+
+Steps 1-3 are done for seed 111 up to cycle 19. Next: diagnose cycle 20, then try other seeds.
 
 1. Use an isolated checkout of the current branch with a matching native library and executable
    nuXmv. The probe does not pass `--press` or `--force`; Morty refuses existing output directories.
