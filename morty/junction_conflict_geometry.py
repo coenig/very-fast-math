@@ -45,7 +45,6 @@ from pathlib import Path
 
 import numpy as np
 
-from .evaluate_location_state import read_trace
 from .morty_helper import _connector_curve, fixed_section_frames, fixed_section_lengths, frame_to_world
 
 REPO = Path(__file__).resolve().parent.parent
@@ -566,6 +565,8 @@ def main():
           f'{junction.units:g} units per metre, step {args.step:g} units, tolerance {args.tolerance:g} m')
 
     if args.command == 'witness':
+        from .evaluate_location_state import read_trace
+
         fractions = [float(value) for value in args.fractions.split(',') if value]
         total = substeps = 0
         for trace in args.traces:

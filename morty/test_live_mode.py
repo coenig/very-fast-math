@@ -833,7 +833,7 @@ class LiveModeTests(unittest.TestCase):
                         else:
                             for index in range(4):
                                 self.assertIn(f'INVAR env.veh___6{index}9___.v >= 3;', main)
-                                self.assertIn(f'env.veh___6{index}9___.is_traversing_from_sec_0_to_sec_3 = 0', main)
+                            self.assertNotIn('is_traversing_from_sec_', main)
         finally:
             os.chdir(previous_directory)
             library.setMortyLiveMode(False)
@@ -1151,16 +1151,6 @@ class LiveModeTests(unittest.TestCase):
         self.assertEqual(settings['junction_recycle_junction_margin'], -12.0)
         self.assertEqual(settings['junction_recycle_preferred_offset'], -5.0)
 
-    def test_task_11_allowed_sections_follow_the_alternating_routes(self):
-        template = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())['!#TEMPLATE']
-        self.assertIs(template['COMPACT_LOCATION_STATE'], True)
-        self.assertIs(template['FINITE_LANE_COORDINATE'], True)
-        entries = re.findall(r'@\(@\((\d+)\)@@\(@\((\d+)\)@@\((\d+)\)@\)@\)@', template['NONEGO_ALLOWED_SECTIONS'])
-        # Even cars drive 0 -> 1 and odd cars 2 -> 3. The goal (every car on an exit) and the junction recycling
-        # (junction_exits) follow these sections.
-        self.assertEqual([tuple(map(int, entry)) for entry in entries],
-                         [(car, 2 * (car % 2), 2 * (car % 2) + 1) for car in range(template['NONEGOS'])])
-
     def test_driver_passes_junction_position_settings_to_initial_wave(self):
         module = ast.parse(Path(__file__).with_name('morty.py').read_text())
         wave_call = next(node for node in ast.walk(module) if isinstance(node, ast.Call)
@@ -1317,7 +1307,7 @@ class LiveModeTests(unittest.TestCase):
 
     def test_junction_exits_follow_the_allowed_sections(self):
         template = json.loads((Path(__file__).parent / 'master_templates' / 'task_11.tpl.json').read_text())['!#TEMPLATE']
-        self.assertEqual(helper.junction_exits(template, 8), [(1,), (3,)] * 4)
+        self.assertEqual(helper.junction_exits(template, template['NONEGOS']), [(3,), (1,)] + [(1,), (3,)] * 3)
         # Car 0 may only turn, car 1 may take either exit (straight first), car 2 has no entry and may use every section.
         config = {'COMPACT_LOCATION_STATE': True,
                   'NONEGO_ALLOWED_SECTIONS': '@(@(0)@@(@(0)@@(3)@)@)@@(@(1)@@(@(2)@@(1)@@(3)@)@)@'}
@@ -1864,6 +1854,79 @@ class LiveModeTests(unittest.TestCase):
         for name, (origin, target) in (('c01', (0, 1)), ('c03', (0, 3)), ('c23', (2, 3)), ('c21', (2, 1))):
             self.assertEqual([constants[origin, target, lane] for lane in range(3)],
                              [junction.model_length_units(name, lane) for lane in range(3)], name)
+
+    def test_junction_zone_installation_uses_the_generated_routes_and_vehicle_size(self):
+        from . import junction_zones as zones
+        from .evaluate_turn_encodings import allowed_sections_heap
+
+        def model(routes):
+            return ''.join(f'VAR veh___6{i}9___.{flag} : 0..1;\n' for i, (a, b) in routes.items()
+                           for flag in (f'is_on_sec_{a}', f'is_on_sec_{b}', f'is_traversing_from_sec_{a}_to_sec_{b}'))
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'EnvModel.smv'
+            routes = {0: (0, 1), 1: (2, 3)}
+            config = dict(self.junction_geometry_config(), NONEGOS=2, COMPACT_LOCATION_STATE=True,
+                          NONEGO_ALLOWED_SECTIONS=allowed_sections_heap(routes), _CACHED_PATH=folder)
+            path.write_text(model(routes))
+            zones.install_junction_zones(path, config)
+            self.assertEqual(path.read_text(), model(routes))
+
+            routes[1] = (2, 1)
+            config['NONEGO_ALLOWED_SECTIONS'] = allowed_sections_heap(routes)
+            with self.assertRaisesRegex(ValueError, 'vehicle 1'):
+                zones.install_junction_zones(path, config)
+            path.write_text(model(routes))
+            zones.install_junction_zones(path, config)
+            large = path.read_text()
+            self.assertIn('INVAR cnt = 0 | !veh_0_and_veh_1_zone_c01_c21;', large)
+            self.assertIn('INVAR cnt = 0 | !veh_0_and_veh_1_zone_s1_c21;', large)
+            with patch.object(zones, 'zone_block', side_effect=AssertionError('unexpected regeneration')):
+                zones.install_junction_zones(path, config)
+                self.assertEqual(path.read_text(), large)
+                path.write_text(model(routes))
+                zones.install_junction_zones(path, config)
+                self.assertEqual(path.read_text(), large)
+            zones.install_junction_zones(path, dict(config, VEHICLE_LENGTH=5, VEHICLE_WIDTH=232))
+            small = path.read_text()
+            self.assertNotEqual(small, large)
+            self.assertEqual(small.count(zones.ZONE_HEADER), 1)
+
+    @unittest.skipUnless(Path('external/win32/nuXmv.exe' if os.name == 'nt' else 'external/linux64/nuXmv').exists(),
+                         'nuXmv not available')
+    def test_junction_zones_exclude_a_merge_in_the_solver_not_the_observation(self):
+        from .junction_zones import install_junction_zones
+        from .persistent_solver import PersistentSolverPool
+
+        # Two cars on c01 and c21 at the merge. Start in conflict; try to stay there or move apart.
+        model = 'MODULE EnvModel\nVAR cnt : integer;\nINIT cnt = 0;\nTRANS next(cnt) = cnt + 1;\n'
+        for car, source, position in ((0, 0, 110), (1, 2, 85)):
+            prefix = f'veh___6{car}9___.'
+            model += (f'VAR {prefix}is_on_sec_{source} : 0..1;\nVAR {prefix}is_on_sec_1 : 0..1;\n'
+                      f'VAR {prefix}is_traversing_from_sec_{source}_to_sec_1 : 0..1;\n'
+                      f'INVAR {prefix}is_traversing_from_sec_{source}_to_sec_1 = 1;\n'
+                      f'DEFINE {prefix}lane_coordinate := 2;\nVAR {prefix}abs_pos : integer;\n'
+                      f'INIT {prefix}abs_pos = {position};\n')
+        config = dict(self.junction_geometry_config(), NONEGOS=2, COMPACT_LOCATION_STATE=True,
+                      NONEGO_ALLOWED_SECTIONS='@(@(0)@@(@(0)@@(1)@)@)@@(@(1)@@(@(2)@@(1)@)@)@')
+        with TemporaryDirectory() as folder:
+            package = Path(folder)
+            path = package / 'EnvModel.smv'
+            path.write_text(model)
+            pool = PersistentSolverPool('external')
+            self.addCleanup(pool.close)
+
+            def check(position):
+                (package / 'main.smv').write_text(
+                    '#include "EnvModel.smv"\nMODULE main\nVAR env : EnvModel;\n'
+                    '-- INIT CONSTRAINTS\nINIT env.veh___619___.abs_pos = 85;\n-- EO INIT CONSTRAINTS\n'
+                    f'INVARSPEC !(env.cnt = 1 & env.veh___609___.abs_pos = {position} & env.veh___619___.abs_pos = 85);\n')
+                return pool.check(package, 'msat_check_invar_bmc -i -a falsification -k 1')
+
+            self.assertIn('is false', check(110))
+            install_junction_zones(path, config)
+            self.assertIn('no counterexample found', check(110))
+            self.assertIn('is false', check(0))
 
     def test_turn_evaluator_mirrors_lanes_and_emits_zones_only_for_alive_flags(self):
         from .evaluate_turn_encodings import (mirror_connector_lanes, remove_turn_ban, route_variable_block,

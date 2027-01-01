@@ -446,6 +446,11 @@ with open('morty/envmodel_config.json') as f:
         recycle_brake_decel = -d[ucd_config_prios_str[0]]["MINACCELNONEGO"] / vel_scale * time_scale
         # The exits each car may take (one if NONEGO_ALLOWED_SECTIONS fixes its route), for crossing and recycling.
         junction_exit_sections = junction_exits(d[ucd_config_prios_str[0]], nonegos)
+        if not args.dryrun:
+            from .junction_zones import install_junction_zones
+
+            for name in ucd_config_prios_str:
+                install_junction_zones(Path(generated_path_prefix + name) / 'EnvModel.smv', d[name])
 
     if backward_driving_car_ids_str.endswith(')@'):
         backward_driving_car_ids_str = backward_driving_car_ids_str[:-2]
