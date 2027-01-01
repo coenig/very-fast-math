@@ -22,9 +22,7 @@ OperatorStructure TermArrayLength::getOpStruct() const
 
 float TermArrayLength::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return varVals->getStaticArray(static_cast<int>(getOperands()[0]->eval(varVals, parser, suppress_sideeffects))).size();
 }
@@ -35,12 +33,3 @@ std::shared_ptr<Term> TermArrayLength::copy(const std::shared_ptr<std::map<std::
    ptr->setChildrensFathers(false, false);
    return ptr;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermArrayLength::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   x86::Xmm x = cc.newXmm();
-   setXmmVarToAddressLocation(cc, x, d->getStaticArray(getOperands()[0]->eval(d, p)).getAddressOfArraySize());
-   return std::make_shared<x86::Xmm>(x);
-}
-#endif

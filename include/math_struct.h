@@ -6,27 +6,13 @@
 /// @file
 #pragma once
 #include "operator_structure.h"
+#include <cstdint>
 #include <set>
 #include <vector>
 #include <regex>
 #include <functional>
 #include <set>
 #include <map>
-
-#if defined(ASMJIT_ENABLED)
-//#pragma GCC diagnostic push
-//#pragma GCC diagnostic ignored "-Wpedantic"
-//#pragma GCC diagnostic ignored "-pedantic"
-//#pragma GCC diagnostic ignored "-Wunused-parameter"
-//#pragma GCC diagnostic ignored "-Wignored-qualifiers"
-//#pragma GCC diagnostic ignored "-Wunused-but-set-parameter"
-//#pragma GCC diagnostic ignored "-Wextra"
-//#pragma GCC diagnostic ignored "-Weffc++"
-
-#include "asmjit.h"
-using namespace asmjit;
-//#pragma GCC diagnostic pop
-#endif
 
 namespace vfm { class MathStruct; }
 std::ostream& operator<<(std::ostream &os, const vfm::MathStruct &m);
@@ -565,7 +551,8 @@ constexpr int DEFAULT_IGNORE_CLASS_FOR_TOKENIZER = 1; /// Characters from this c
 class MathStruct : public std::enable_shared_from_this<MathStruct>
 {
 public:
-   typedef float(*JITFunc)();
+   /// The low half holds the float result; a nonzero high half reports a caught exception.
+   typedef std::uint64_t(*JITFunc)();
 
    int visited_stack_item_ = 0; // Just for debug, maybe should be removed if efficiency becomes critical.
    
@@ -577,32 +564,12 @@ public:
 
    void addCompoundStructureReference(TermCompound* ptr_to_owning_compound);
 
-#if defined(ASMJIT_ENABLED)
-   virtual std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) = 0;
-
-   /// Note: JIT Assembly makes evaluation some 1000 times faster compared
-   /// to plain interpretation (based on my own fuzzy observation). 
-   /// There are, however, the following limitations:
-   /// - JIT compilation requires some initial time which has to be compensated
-   ///   for by repeated evaluation.
-   /// - Assembly creation currently does not work for:
-   ///   * Non-x86 architectures.
-   ///   * Terms which write to or read from HDD     (NOT planned to be implemented).
-   ///   * Array terms when array size changes       (TODO: basically this case only requires
-   ///     dynamic re-compilation of the assembly code which can be done fairly easily).
-   ///   * The "set" operator for variables          (TODO: should be really easy).
-   ///   * The "Set" operator for arrays             (TODO: should be really easy).
-   ///   * The "while" operator                      (TODO: should be mildly sophisticated, but doable).
-   ///   * The "pow" operator                        (TODO: should be easy).
-   ///   * The "ln" operator                         (TODO: should be easy).
-   ///   * The "funcRef" and "funcEval" operators.   (TODO: Would be pretty cool, but for now too much effort.)
-   ///   * Metas with a non-constant operand.        (NOT planned for now, this seems to be an irrelevant edge-case.)
-   /// - Recursive calls with private variables would require a specific memory handling
-   ///   outside of the DataPack.                    (TODO: Would be pretty cool, but for now too much effort.)
+   /// Compile supported expressions for repeated evaluation on x86-64. Unsupported
+   /// nodes (e.g. loops and recursion) still interpret their operands.
+   /// Recompile with reset=true after editing the formula or rebinding variables.
    void createAssembly(const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr, const bool reset = false);
 
    void resetAssembly();
-#endif
 
    static std::shared_ptr<MathStruct> parseMathStruct(const std::string& formula, 
                                                       std::shared_ptr<FormulaParser> parser = nullptr,
@@ -726,7 +693,8 @@ public:
       const std::shared_ptr<MathStruct> m, 
       const bool jit,
       const int repetitions,
-      long& time);
+      long& time,
+      bool* assembly_created = nullptr);
 
    enum class EarleyChoice {
       Parser,
@@ -746,9 +714,9 @@ public:
       const bool output_ok_too = false,
       const bool output_everything_always = false);
 
-   /// Caution: Be aware that using equal_repetitions > 1 can create wrong results
-   /// if the tested formula has side effects. This is due to the DataPack not being
-   /// reset to allow for a more accurate time measurment.
+   /// The interpreted and the JIT run start from separate copies of d (d itself stays untouched);
+   /// their results, vfm memory and heap size are compared. With equal_repetitions > 1,
+   /// side effects accumulate over the repetitions in both runs alike.
    static bool testJitVsNojitRandom(
       const std::set<std::set<std::string>>& operators, 
       const std::shared_ptr<DataPack> d,
@@ -786,18 +754,18 @@ public:
       const std::shared_ptr<std::vector<std::string>> additional_test_info = nullptr,
       const bool output_ok_too = false);
 
-   /// Caution: Be aware that using equal_repetitions > 1 can create wrong results
-   /// if the tested formula has side effects. This is due to the DataPack not being
-   /// reset to allow for a more accurate time measurment.
+   /// The interpreted and the JIT run start from separate copies of d (d itself stays untouched);
+   /// their results, vfm memory and heap size are compared. With equal_repetitions > 1,
+   /// side effects accumulate over the repetitions in both runs alike.
    static bool testJitVsNojit(
       const std::shared_ptr<MathStruct> m, 
       const std::shared_ptr<DataPack> d = nullptr,
       const bool output_ok_too = true,
       const int equal_repetitions = 1);
 
-   /// Caution: Be aware that using equal_repetitions > 1 can create wrong results
-   /// if the tested formula has side effects. This is due to the DataPack not being
-   /// reset to allow for a more accurate time measurment.
+   /// The interpreted and the JIT run start from separate copies of d (d itself stays untouched);
+   /// their results, vfm memory and heap size are compared. With equal_repetitions > 1,
+   /// side effects accumulate over the repetitions in both runs alike.
    static bool testJitVsNojit(
       const std::string& m, 
       const std::shared_ptr<DataPack> d = nullptr, 
@@ -1324,7 +1292,20 @@ public:
    static void resetAllRules();
 
 protected:
-   JITFunc fast_eval_func_{};
+   struct Assembly {
+      std::shared_ptr<DataPack> data;
+      std::shared_ptr<void> memory;
+      JITFunc function;
+      bool side_effects;
+      float eval() const;
+   };
+   std::shared_ptr<Assembly> assembly_;
+
+   /// Code with side effects must not run when the caller suppresses them.
+   bool useAssembly(const std::shared_ptr<DataPack>& d, const bool suppress_sideeffects) const
+   {
+      return assembly_ && assembly_->data == d && !(suppress_sideeffects && assembly_->side_effects);
+   }
 
    enum class AssemblyState {
       yes,
@@ -1370,9 +1351,6 @@ private:
    std::vector<std::shared_ptr<Term>> opnds_{};
    std::weak_ptr<MathStruct> father_{};
 
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<asmjit::JitRuntime> jit_runtime_{ nullptr };
-#endif
 };
 
 using ::operator<<;

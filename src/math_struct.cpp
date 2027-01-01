@@ -189,19 +189,18 @@ float MathStruct::evalJitOrNojit(
    const std::shared_ptr<MathStruct> m, 
    const bool jit,
    const int repetitions,
-   long& time)
+   long& time,
+   bool* assembly_created)
 {
    float res = -std::numeric_limits<float>::infinity();
    auto mcopy = m->copy();
-   bool intentionally_destroy_result_due_to_missing_assembly = false;
    if (jit) {
-#if defined(ASMJIT_ENABLED)
       mcopy->createAssembly(d, p);
       MathStruct::randomize_rand_nums();
-#else
-      intentionally_destroy_result_due_to_missing_assembly = true;
-      Failable::getSingleton("ASMJIT")->addError("Cannot evaluate '" + mcopy->serialize() + "' in ASMJIT mode. No ASMJIT available. Result will be intentionally destroyed.");
-#endif
+   }
+
+   if (assembly_created) {
+      *assembly_created = mcopy->isAssemblyCreated();
    }
 
    //auto d_copy = *d;              // Uncommenting these three comments makes equal_repetitions > 1 correct (but the time measurement inaccurate).
@@ -215,18 +214,6 @@ float MathStruct::evalJitOrNojit(
    std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
 
    time = std::chrono::duration_cast<std::chrono::microseconds>(end - begin).count();
-
-   if (intentionally_destroy_result_due_to_missing_assembly) {
-      if (std::isnan(res)) {
-         res = 0; // In case of nan, we set res to a not-nan value.
-      }
-      else if (res == 0.0) {
-         res = 1.0; // Zero becomes 1.
-      }
-      else {
-         res = -res; // In all other cases, -res is different from res.
-      }
-   }
 
    return res;
 }
@@ -843,15 +830,24 @@ bool MathStruct::testJitVsNojitRandom(
 
    long time_jit;
    long time_no_jit;
+   bool assembly_created{ false };
 
-   auto d_copy = std::make_shared<DataPack>();
-   d_copy->initializeValuesBy(d);
-   float f1 = evalJitOrNojit(d, nullptr, m, false, equal_repetitions, time_no_jit);
-   d->initializeValuesBy(d_copy);
-   float f2 = evalJitOrNojit(d, nullptr, m, true, equal_repetitions, time_jit);
+   // Fresh DataPacks (rather than copies, which would share static arrays) keep the runs' side effects apart.
+   auto d_no_jit = std::make_shared<DataPack>();
+   auto d_jit = std::make_shared<DataPack>();
+
+   for (const auto& d_run : { d_no_jit, d_jit }) {
+      d_run->initializeValuesBy(d);
+      d_run->setOutputLevels(d->getStdOutLevel(), d->getStdErrLevel());
+      d_run->setThrowLevel(d->getThrowFromLevel());
+   }
+
+   float f1 = evalJitOrNojit(d_no_jit, nullptr, m, false, equal_repetitions, time_no_jit);
+   float f2 = evalJitOrNojit(d_jit, nullptr, m, true, equal_repetitions, time_jit, &assembly_created);
 
    addAddMeasure(additional_measures, 1, time_no_jit);
    addAddMeasure(additional_measures, 2, time_jit);
+   addAddMeasure(additional_measures, 3, assembly_created);
 
    bool equal = f1 == f2; // Vals are actually equal.
    bool approx_equal = isApproximatelyEqual(f1, f2, epsilon);
@@ -862,8 +858,33 @@ bool MathStruct::testJitVsNojitRandom(
       equal = true; // Vals are actually equal again.
    }
 
+   const auto& memory_no_jit = d_no_jit->getVfmMemory();
+   const auto& memory_jit = d_jit->getVfmMemory();
+   int memory_difference = -1;
+
+   for (int i = 0; i < memory_no_jit.size() && memory_difference < 0; ++i) {
+      const float v1 = memory_no_jit[i];
+      const float v2 = memory_jit[i];
+
+      if (v1 != v2 && !isApproximatelyEqual(v1, v2, epsilon) && !(std::isnan(v1) && std::isnan(v2))) {
+         memory_difference = i;
+      }
+   }
+
+   const bool heap_ok = d_no_jit->getUsedHeapSize() == d_jit->getUsedHeapSize();
+   ok = ok && memory_difference < 0 && heap_ok;
+
    if (!ok || print_ok_too) {
       std::cout << *m << std::endl << "= " << f1 << std::endl << "= " << f2 << " (jit)" << (ok ? OK_COLOR + "\tOK" : FAILED_COLOR + "\tFAILED") << RESET_COLOR << std::endl;
+
+      if (memory_difference >= 0) {
+         std::cout << "Memory at " << memory_difference << ": " << memory_no_jit[memory_difference] << " vs. " << memory_jit[memory_difference] << " (jit)" << std::endl;
+      }
+
+      if (!heap_ok) {
+         std::cout << "Used heap size: " << d_no_jit->getUsedHeapSize() << " vs. " << d_jit->getUsedHeapSize() << " (jit)" << std::endl;
+      }
+
       std::cout << "Time REG: " << time_no_jit << std::endl;
       std::cout << "Time JIT: " << time_jit << std::endl << std::endl;
    }
@@ -2041,16 +2062,10 @@ std::vector<std::string> MathStruct::parseLines(std::string& lines, const std::v
 
 /* 
  * Has to be re-run after every calculation step to allow for different
- * numbers when using ASMJIT.
+ * numbers when using compiled formulas.
  */
 void MathStruct::randomize_rand_nums()
 {
-   if (rand_var_count > rand_vars.capacity()) throw std::exception(/*"Too many random numbers for assembly JIT calc."*/);
-
-   while (rand_vars.size() < rand_var_count) {
-      rand_vars.push_back(0);
-   }
-
    for (int i = 0; i < rand_var_count; ++i) {
       rand_vars.at(i) = rand();
    }
@@ -2684,6 +2699,8 @@ std::shared_ptr<Term> MathStruct::randomTerm(
       if (*it == SYMB_DIV)  { realDepth[1] = 1; } // This is to avoid x/0 like terms which fail when used in logic and/or terms and might obscure other problems during testing...
       if (*it == SYMB_SQRT || *it == SYMB_RSQRT) { realDepth[0] = 1; } // Like the directly above, only for sqrt.
       if (*it == SYMB_MALLOC) { return _malloc(5); } // Allow only malloc with constant 5.
+      if (*it == SYMB_GET_ARR || *it == SYMB_SET_ARR) { realDepth[0] = 1; realDepth[1] = 1; } // Constant address and index keep accesses within the heap.
+      if (*it == SYMB_DELETE) { realDepth[0] = 1; } // Free only a constant number of cells.
    }
 
    std::vector<std::shared_ptr<Term>> ops2{};
@@ -3160,48 +3177,13 @@ bool vfm::MathStruct::hasSideeffects() const
    return sideeffects;
 }
 
-#if defined(ASMJIT_ENABLED)
-void MathStruct::createAssembly(const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p, const bool reset)
-{
-   if (reset) {
-      resetAssembly();
-   }
-
-   if (assembly_created_ == AssemblyState::unknown) {
-      if (!jit_runtime_) {
-         jit_runtime_ = std::make_shared<asmjit::JitRuntime>();
-      }
-
-      asmjit::CodeHolder code;                       // Holds code and relocation information.
-      code.init(jit_runtime_->environment());        // Initialize to the same arch as JIT runtime.
-      asmjit::x86::Compiler cc(&code);                 // Create and attach x86::Compiler to `code`.
-      cc.addFunc(asmjit::FuncSignatureT<float>());
-      auto func_ptr = createSubAssembly(cc, d, p);   // Create actual code.
-     
-      if (func_ptr) {
-         cc.ret(*func_ptr);
-         cc.endFunc();                               // End of the function body.
-         cc.finalize();                              // Translate and assemble the whole `cc` content.
-         jit_runtime_->add(&fast_eval_func_, &code); // Add the generated code to the runtime.
-         assembly_created_ = AssemblyState::yes;
-      }
-      else {
-         assembly_created_ = AssemblyState::no;
-
-         for (const auto& op : opnds_) {
-            op->createAssembly(d, p);
-         }
-      }
-   }
-}
 void vfm::MathStruct::resetAssembly()
 {
    applyToMeAndMyChildren([](const std::shared_ptr<MathStruct> m) {
-      m->jit_runtime_ = nullptr;
+      m->assembly_.reset();
       m->assembly_created_ = AssemblyState::unknown;
    });
 }
-#endif
 
 std::ostream& operator<<(std::ostream& os, MathStruct const& m) {
    os << m.serialize();

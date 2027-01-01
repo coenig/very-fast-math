@@ -86,9 +86,6 @@ tmp
 /.vs/Project3_GIT/v15/ipch/AutoPCH/b83edb6a9e3b22c1/TERM_MIN.ipch
 
 *.lock
-bazel-bin
-bazel-out
-bazel-vfm
 
 *.ipch
 /.vs/VSWorkspaceState.json

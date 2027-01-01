@@ -3,30 +3,25 @@
 CMAKE_MINIMUM_REQUIRED(VERSION 3.11.0)
 
 
-# Locate GTest
 find_package(GTest REQUIRED)
-set(GTEST_LIBRARIES "GTest::gtest_main")
-
-include_directories(${GTEST_INCLUDE_DIRS})
-
-
-
-#add_executable (TEST_EXECUTABLE google_test.cpp)
 
 add_executable(runTests our_sample_test.cpp)
+target_link_libraries(runTests PRIVATE VFM_MAIN_LIB GTest::gtest)
 
+if(MSVC)
+    target_link_options(runTests PRIVATE "/STACK:100000000")
+endif()
 
-#TEST_EXECUTABLE
-target_link_libraries (runTests
-                    ${CMAKE_SOURCE_DIR}/lib/libasmjit.so
-                    VFM_MAIN_LIB
-                    )
+add_test(NAME FormulaJit COMMAND runTests --gtest_filter=FormulaJit.*)
 
+if(LEGACY_TESTS_ENABLED)
+    add_test(NAME LegacyIntegrationTests COMMAND runTests --gtest_filter=IntegrationTests.*)
+endif()
 
-target_link_libraries(runTests ${GTEST_LIBRARIES} pthread)
-
-
-add_test (NAME OurUnitTests COMMAND runTests)
+if(NOT WIN32)
+    # The remaining suites assume Unix paths and tools.
+    add_test(NAME OurUnitTests COMMAND runTests --gtest_filter=-FormulaJit.*:IntegrationTests.*)
+endif()
 
 
 

@@ -31,9 +31,7 @@ TermCompound::TermCompound(
 
 float TermCompound::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
 #if defined(COMPOUND_DEBUG)
    std::cout << "\n(c) ";
@@ -74,60 +72,6 @@ float TermCompound::eval(const std::shared_ptr<DataPack>& varVals, const std::sh
 
    return res;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermCompound::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   if (isRecursive()) {
-      return nullptr;
-   }
-
-   d->addSingleValsIfUndeclared(*private_var_names_);
-
-   auto ops{ getCompoundOperator()->getOperands() };
-   auto cs_copy{ getCompoundStructure()->copy() };
-
-   if (cs_copy->isMetaCompound()) {
-      cs_copy = _plus(cs_copy, _val(0)); // As meta cannot be assemblyfied, there has to be a non-meta term on top-level.
-   }
-
-   auto blacklist{ std::make_shared<std::vector<std::shared_ptr<MathStruct>>>() };
-   auto break_trigger{ std::make_shared<bool>(false) };
-   bool non_const_meta_detected{ false };
-
-   cs_copy->applyToMeAndMyChildren(
-      [ops, d, blacklist, break_trigger, &non_const_meta_detected](std::shared_ptr<MathStruct> term)
-      {
-         for (size_t i = 0; i < term->getOperands().size(); i++) {
-            if (term->getOperands()[i]->isMetaCompound()) {
-               const auto meta_argument{ term->getOperands()[i]->getOperands()[0] };
-
-               if (!meta_argument->isOverallConstant()) {
-                  non_const_meta_detected = true;
-                  *break_trigger = true;
-               }
-
-               term->getOperands()[i] = ops[meta_argument->eval(d)]->copy();
-               term->setChildrensFathers(false, false); // Not functionally required, see below; useful for debugging, though (and fast).
-               blacklist->push_back(term->getOperands()[i]);
-            }
-         }
-      },
-      TraverseCompoundsType::avoid_compound_structures, nullptr, break_trigger, blacklist
-   );
-
-   cs_copy->setChildrensFathers();
-   auto ass_func{ non_const_meta_detected
-      ? nullptr // Compounds with non-const metas (like "p_(i)") currently not compilable into assembly.
-      : cs_copy->createSubAssembly(cc, d, p) };
-
-   if (!ass_func) {
-      getCompoundStructure()->createAssembly(d, p);
-   }
-
-   return ass_func;
-}
-#endif
 
 bool vfm::TermCompound::isOverallConstant(
    const std::shared_ptr<std::vector<int>> non_const_metas,

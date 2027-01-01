@@ -19,7 +19,6 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 Exceptions
 ==========
 1. The external libraries which are used as part of the code are provided under their own (similar) licenses:
-   * ASMJIT (src/asmjit): https://github.com/asmjit/asmjit/blob/master/LICENSE.md
    * FLTK (src/fltk): https://www.fltk.org/COPYING.php
    * Gif writer (include/geometry/gif_writer.h): https://github.com/charlietangora/gif-h/blob/master/LICENSE
    * nlohmann-json (include/json_parsing/json.hpp): https://json.nlohmann.me/home/license/

@@ -39,10 +39,6 @@ public:
    void rearrange(const std::shared_ptr<Term>& inv_term, const std::shared_ptr<Term>& other_side, bool from_left);
    bool resolveTo(const std::function<bool(std::shared_ptr<MathStruct>)>& match_cond, bool from_left) override;
    
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) override;
-#endif
-
 
    Equation(const std::shared_ptr<Term>& t1, const std::shared_ptr<Term>& t2);
    Equation(const std::shared_ptr<Term>& t1, const std::shared_ptr<Term>& t2, const std::shared_ptr<Term>& mod);

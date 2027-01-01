@@ -8,6 +8,9 @@
 #include "term_rsqrt.h"
 #include "term_mult.h"
 #include "meta_rule.h"
+#if defined(__SSE__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 
 using namespace vfm;
 
@@ -28,47 +31,15 @@ OperatorStructure TermRSQRT::getOpStruct() const
 
 float TermRSQRT::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
-#if defined(ASMJIT_ENABLED)
-   // This is done to be sure to get the same result as in JIT version (since it IS the JIT version).
-   // TODO: Do the compilation only once, as long as varVals doesn't change.
-   asmjit::CodeHolder code;
-   code.init(jit_runtime_.environment());
-
-   asmjit::x86::Compiler cc(&code);
-   cc.addFunc(asmjit::FuncSignatureT<float>());
-
-   float subres = getOperands()[0]->eval(varVals, parser, suppress_sideeffects);
-   x86::Xmm x = cc.newXmm();
-   setXmmVar(cc, x, subres);
-   cc.rsqrtss(x, x);
-
-   cc.ret(x);
-
-   cc.endFunc();
-   cc.finalize();
-
-   jit_runtime_.add(&func_, &code);
-
-   return func_();
+   const float value = getOperands()[0]->eval(varVals, parser, suppress_sideeffects);
+#if defined(__SSE__) || defined(_M_X64)
+   return _mm_cvtss_f32(_mm_rsqrt_ss(_mm_set_ss(value)));
 #else
-   return 1 / sqrtf(getTermsJumpIntoCompounds()[0]->eval(varVals, parser, suppress_sideeffects)); // More accurate but may be different from JIT version.
+   return 1.0f / std::sqrt(value);
 #endif
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermRSQRT::createSubAssembly(asmjit::x86::Compiler & cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   lambda_so lambda = [](asmjit::x86::Compiler& cc, x86::Xmm& x) {
-      cc.rsqrtss(x, x);
-   };
-
-   return subAssemblySingleOp(cc, d, lambda);
-}
-#endif
 
 std::shared_ptr<Term> TermRSQRT::copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied) {
    return copySimple<TermRSQRT>(already_copied);

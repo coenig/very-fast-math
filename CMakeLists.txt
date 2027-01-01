@@ -24,7 +24,8 @@ message(STATUS "                       ")
 # Ensure -fPIC is used for all targets, particularly fltk. TODO: This prohibit compiler optimizations and should go away.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-option(TESTING_ENABLED "Build unit tests (requires GoogleTest on Unix)" OFF)
+option(TESTING_ENABLED "Build unit tests (requires GoogleTest)" OFF)
+option(LEGACY_TESTS_ENABLED "Let CTest run the randomized legacy tests (IntegrationTests.*)" ON)
 option(FLTK_BUILD_GL "Build FLTK's optional OpenGL library" OFF)
 
 if(MSVC)
@@ -46,12 +47,8 @@ if(ENABLE_COVERAGE)
     SET( CMAKE_EXE_LINKER_FLAGS  "${CMAKE_EXE_LINKER_FLAGS} ${GCC_COVERAGE_LINK_FLAGS}" )
 endif()
 
-set(CMAKE_EXE_LINKER_FLAGS
-    "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,stack-size=300000000"
-)
-
 if(UNIX)
-    set(CMAKE_EXE_LINKER_FLAGS  "${CMAKE_EXE_LINKER_FLAGS} -lstdc++fs -Wl,--no-as-needed -ldl")
+    set(CMAKE_EXE_LINKER_FLAGS  "${CMAKE_EXE_LINKER_FLAGS} -Wl,-z,stack-size=300000000 -lstdc++fs -Wl,--no-as-needed -ldl")
 
     message(Unix build)
     set(CMAKE_CXX_STANDARD
@@ -74,15 +71,9 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY
     "${CMAKE_SOURCE_DIR}/bin"
 )
 
-add_compile_definitions(ASMJIT_ENABLED)
-set(ASMJIT_DIR
-   "${CMAKE_CURRENT_SOURCE_DIR}/src/asmjit"
-)
-include("${ASMJIT_DIR}/CMakeLists.txt")
 set(VFM_MAIN_INCLUDE_DIRS
    ${CMAKE_CURRENT_SOURCE_DIR}/src
    ${CMAKE_CURRENT_SOURCE_DIR}/include
-   ${ASMJIT_DIR}/src/asmjit/
 )
 
 include_directories(${VFM_MAIN_INCLUDE_DIRS})
@@ -94,9 +85,7 @@ set(VFM_INCLUDES_FOR_PARENT
 
 add_subdirectory(src)
 
-if(TESTING_ENABLED
-   AND UNIX
-)
+if(TESTING_ENABLED)
     enable_testing()
     add_subdirectory(gtest)
 endif()

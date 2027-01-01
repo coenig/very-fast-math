@@ -21,9 +21,7 @@ OperatorStructure TermLogicOr::getOpStruct() const
 
 float TermLogicOr::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    // Last three arguments: Invert only if one operand nan and another one finite and false.
    return evalSimple(varVals, std::logical_or<float>(), 0, 0, parser, suppress_sideeffects, true, false, true);
@@ -42,24 +40,6 @@ std::set<MetaRule> vfm::TermLogicOr::getSimplificationRules(const std::shared_pt
 
    return vec;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermLogicOr::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   lambda_vno lambda = [](asmjit::x86::Compiler& cc, x86::Xmm& x, x86::Xmm& y) {
-      // TODO: This HAS to go easier!
-      x86::Xmm z = cc.newXmm();
-      setXmmVar(cc, z, y);
-
-      xmmCompareTo(cc, x, 0, cmp_not_equal);
-      xmmCompareTo(cc, z, 0, cmp_not_equal);
-      cc.addss(x, z);
-      xmmCompareTo(cc, x, 0, cmp_not_equal);
-   };
-
-   return subAssemblyVarnumOps(cc, d, lambda);
-}
-#endif
 
 TermLogicOr::TermLogicOr(const std::vector<std::shared_ptr<Term>>& opds) : TermLogic(opds)
 {

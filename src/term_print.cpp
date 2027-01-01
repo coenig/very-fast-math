@@ -20,16 +20,19 @@ OperatorStructure TermPrint::getOpStruct() const
 
 float TermPrint::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    float beg = getOperands()[0]->eval(varVals, parser, suppress_sideeffects);
    int len = getOperands()[1]->eval(varVals, parser, suppress_sideeffects);
 
+   return print(*varVals, beg, len);
+}
+
+float TermPrint::print(const DataPack& data, const float beg, const int len)
+{
    if (len >= 0) {
       for (int i = beg; i < beg + len; i++) {
-         const auto& val = varVals->getVfmMemory();
+         const auto& val = data.getVfmMemory();
          std::cout << (char) val.at(i);
       }
    }
@@ -39,13 +42,6 @@ float TermPrint::eval(const std::shared_ptr<DataPack>& varVals, const std::share
 
    return beg;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermPrint::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 TermPrint::TermPrint(const std::vector<std::shared_ptr<Term>>& opds) : Term(opds)
 {

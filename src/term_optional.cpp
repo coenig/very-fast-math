@@ -23,10 +23,6 @@ OperatorStructure TermOptional::getOpStruct() const
 
 float TermOptional::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
-
    return -std::numeric_limits<float>::infinity();
 }
 
@@ -35,13 +31,6 @@ std::shared_ptr<Term> TermOptional::copy(const std::shared_ptr<std::map<std::sha
    ptr->setChildrensFathers(false, false);
    return ptr;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermOptional::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 bool vfm::TermOptional::isTermOptional() const
 {

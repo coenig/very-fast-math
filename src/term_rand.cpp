@@ -25,38 +25,11 @@ static std::mt19937 rng(0); // Random-number engine used (Mersenne-Twister in th
 
 float TermRand::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    std::uniform_int_distribution<int> uni(0, static_cast<int>(getOperands()[0]->eval(varVals, parser, suppress_sideeffects)));
    return static_cast<int>(uni(rng));
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermRand::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   float* rv = rand_vars.data();
-   lambda_so lambda = [rv](asmjit::x86::Compiler& cc, x86::Xmm& x) {
-      x86::Xmm val = cc.newXmm();
-      setXmmVarToAddressLocation(cc, val, rv, rand_var_count * sizeof(float));
-
-      // From here on "val mod x".
-      x86::Xmm y = cc.newXmm();
-      x86::Xmm xx = cc.newXmm();
-      cc.movss(y, x);
-      cc.movss(xx, val);
-      cc.divss(xx, y);
-      cc.roundss(xx, xx, 3);
-      cc.mulss(xx, y);
-      cc.subss(val, xx);
-      cc.movss(x, val);
-      ++rand_var_count;
-   };
-
-   return subAssemblySingleOp(cc, d, lambda);
-}
-#endif
 
 std::shared_ptr<Term> TermRand::copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied)
 {
