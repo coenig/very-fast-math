@@ -1860,12 +1860,14 @@ def install_vehicle_graphics_patches(args, viz_state):
             input("Press Enter to continue..." + str(e))
 
         if viz_state.zones_to_draw and vehicle is vehicle.road.vehicles[0]:
+            # One layer per color: zones of different cars blend, while overlapping zones of one car stay uniform.
             overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
-            outlines = [([surface.pos2pix(*point) for point in outline], color)
-                        for outline, color in viz_state.zones_to_draw]
-            for points, color in outlines:
-                pygame.draw.polygon(overlay, (*color, 70), points)
-            surface.blit(overlay, (0, 0))
+            for color in dict.fromkeys(color for _, color in viz_state.zones_to_draw):
+                overlay.fill((0, 0, 0, 0))
+                for outline, outline_color in viz_state.zones_to_draw:
+                    if outline_color == color:
+                        pygame.draw.polygon(overlay, (*color, 70), [surface.pos2pix(*point) for point in outline])
+                surface.blit(overlay, (0, 0))
 
         if args.car_images and surface.is_visible(vehicle.position):
             if car_image is None:

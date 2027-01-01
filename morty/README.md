@@ -368,7 +368,7 @@ Use `--hide_planned_positions` to hide only the circles, or `--hide_planned_boxe
 (alias `--hide-planned-boxes`) to hide only the boxes. Combine both to hide both overlays.
 In task 11, the shaded areas are the junction collision zones, read from the generated model: if a car is in its
 part of a zone at the next planned step, the lane stretch that its conflict partners must keep clear is shaded in
-that car's color. It applies to the center of the other car, not its outline. The spacing rule for cars following
+that car's color; where the areas of several cars overlap, their colors blend. It applies to the center of the other car, not its outline. The spacing rule for cars following
 each other on the same turn is not shown. Use `--hide_collision_zones` (alias `--hide-collision-zones`) to hide the areas.
 The boxes are aligned with each vehicle's model section, or with the curve of its turn in task 11 with zones. Their dimensions come
 from the selected solution's resolved `VEHICLE_LENGTH`

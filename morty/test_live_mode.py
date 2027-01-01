@@ -1923,6 +1923,30 @@ class LiveModeTests(unittest.TestCase):
             path.write_text(model)
             self.assertIsNone(ZoneOverlay.load(config, path))
 
+    def test_overlapping_collision_zones_of_different_cars_blend(self):
+        import pygame
+        from highway_env.road.graphics import WorldSurface
+        from highway_env.vehicle.graphics import VehicleGraphics
+
+        args = self.parse_driver_options('--legacy_car_boxes', '--hide_trajectories', '--hide_pure_pursuit')
+        state = helper.VizState()
+        square = lambda low, high: [(low, 0), (high, 0), (high, 10), (low, 10)]
+        red, blue = (200, 0, 0), (0, 0, 255)
+        state.zones_to_draw = [(square(0, 20), red), (square(5, 20), red), (square(10, 30), blue)]
+        vehicle = SimpleNamespace(position=[500, 500], speed=0)
+        vehicle.road = SimpleNamespace(vehicles=[vehicle])
+        surface = WorldSurface((400, 200), 0, pygame.Surface((400, 200)))
+        surface.scaling, surface.origin = 10, [0, 0]
+        surface.fill((100, 100, 100))
+        with patch.object(VehicleGraphics, 'display', classmethod(Mock())), patch.object(VehicleGraphics, 'get_color'):
+            helper.install_vehicle_graphics_patches(args, state)
+            VehicleGraphics.display(vehicle, surface, offscreen=True)
+        once, twice, both, other = (tuple(surface.get_at((x * 10, 50)))[:3] for x in (2, 7, 15, 25))
+        self.assertEqual(once, twice)
+        self.assertEqual(tuple(surface.get_at((350, 50)))[:3], (100, 100, 100))
+        self.assertGreater(both[0], other[0])  # more red than the blue zone alone
+        self.assertGreater(both[2], once[2])   # more blue than the red zone alone
+
     def test_unwritable_debug_plot_does_not_stop_the_run(self):
         from . import morty_debug_plots as plots
 
