@@ -69,10 +69,26 @@ evaluation describe the straight-only baseline, not the current overlay.
   overlaps over 0.1 m. Car 1 was seen on exit 1 at cycles 8 and 26, car 0 on exit 3 at cycle 12; both started a
   further turn. Car 0 was never observed above 8 m/s in its turn; car 1's speed was not logged. The new plans
   took another course, so this run did not necessarily exercise the new rule.
+- **Seeds 112-114, 20 cycles, with and without zones (Windows, sequential, rule from `a3036fd` in both).** No blind steps.
+
+  | Seed | With zones | Without zones |
+  |---|---|---|
+  | 112 | 20 cycles, no crash | crash at cycle 6, cars 0 and 5 |
+  | 113 | 20 cycles, no crash | crash at cycle 7, cars 1 and 2 |
+  | 114 | crash at cycle 17, cars 3 and 7 | crash at cycle 4, cars 1 and 7 |
+
+  With zones, no plan had overlaps over 0.1 m; without, every plan did (6-33 per plan). Each no-zone crash
+  involves a turning car. With zones, turning cars were observed at up to 17 units per step (8.5 m/s) in the turn.
+  Car 1 (seed 112) was recycled without its exit being sampled; car 0 (seed 114) had just entered its turn.
+- **Open: the seed 114 crash is not a turn conflict.** Cars 3 and 7 both go straight and are on approach section 2.
+  Car 3 stands at 335 between two lanes (`lane_b1` and `lane_b2`); car 7 is at 325 in `lane_b2` with v=27. The plan
+  lets car 7 pass to 349 within one step while car 3 clears `lane_b2` in that same step. Both planned states
+  are free of overlap, so the likely cause is contact between states. This pair has no zones.
 
 ### Resume here
 
-Steps 1-3 are done for seed 111 up to cycle 40. Next: other seeds (`--start_seed`), each with and without zones.
+Steps 1-3 are done for seed 111 up to cycle 40. Seeds are set with `!UCD_START_SEED`
+in the root template. Next: forbid passing a car that is still leaving the lane, then replay seed 114 and try more seeds.
 
 1. Use an isolated checkout of the current branch with a matching native library and executable
    nuXmv. The probe does not pass `--press` or `--force`; Morty refuses existing output directories.
