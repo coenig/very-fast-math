@@ -16,10 +16,9 @@ the straight-only baseline, not the current overlay.
 | A locked debug PDF no longer aborts a run | `ca11c9a` |
 | Zones drawn in the simulation, planned boxes follow the curve; colors of overlapping zones blend | `5cf30aa`, `29923d9` |
 
-**The configuration changed after the measurements.** All closed-loop results below used per-frame steering and the
-goal `abs_pos > 5`. `0f22ed7` set `UCD_STEER_EVERY_FRAME` to false, `UCD_HEADING_ADAPTATION` to -0.5 and the goal to
-`abs_pos > 12`. Repeat seeds 111-114 with it before relying on those results. The README still describes per-frame
-steering for task 11.
+**Configuration.** All closed-loop results below use the current settings: per-frame steering
+(`UCD_STEER_EVERY_FRAME` true, `UCD_HEADING_ADAPTATION` 0) and the goal `abs_pos > 5`. `0f22ed7` changed them briefly
+and was reverted to proceed in small steps.
 
 **In progress: the crash of cars 3 and 7 (seed 114, cycle 17).** The first diagnosis, contact between two planned
 states, was wrong. The observed state of cycle 17 already violates the model's distance rule: both cars are on
@@ -31,12 +30,18 @@ from a plan that already allowed it. The extended probe logs this (`all`, `world
 
 1. Explain and fix the seed 114 crash. An ordinary lane-change or distance rule belongs directly in
    `EnvModel_Behavior_Nonego.tpl`. Test it on a saved query first, then replay the seed.
-2. Run more seeds with and without zones, with the current configuration.
+2. Run more seeds with and without zones.
 3. Move the zone rules into the template. Python then only computes the intervals before generation and passes them
    as parameters without whitespace, so nothing is appended afterwards and the native cache covers the zones.
    A C++ geometry function is only needed if the model must work without Python or for other junction shapes.
 
 A marker for models that allow turns but have no zones was considered and declined for now.
+
+**Keep in mind for later**
+
+- The driven trajectories are very volatile and should become smoother. `0f22ed7` tried steering once per policy step
+  with a heading adaptation of -0.5; its effect on safety was not measured. Look for a more direct solution first.
+- A goal of `abs_pos > 12` keeps cars on their exit section a little longer before recycling. This is cosmetic.
 
 ### What runs now
 
@@ -133,7 +138,7 @@ A marker for models that allow turns but have no zones was considered and declin
 5. To replay a saved query, take the INIT lines from `main.smv`; `main_live.smv` can hold stale ones.
 
 On this machine, `E:/Bosch/vfm-zones-probe` holds such a worktree with the logs and saved packages (`batch/`,
-`s114_replay.log`). It is not needed to continue. It lacks `0f22ed7`, so it still uses the earlier steering and goal.
+`s114_replay.log`). It is not needed to continue. It uses the same steering and goal as the current configuration.
 
 ## Handoff: Route-aware Live Loop
 
