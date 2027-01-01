@@ -1405,6 +1405,7 @@ class VizState:
         self.selected_cnt = None  # currently active CEX priority (for coloring)
         self.shortcut_level = None
         self.pos_to_draw = []     # (coord, color, length_m, width_m, heading) planned MC boxes
+        self.zones_to_draw = []   # (outline, color) lane stretches blocked by a car's next planned position
         self.status = ""
         self.run_id = None
         self.seed = None
@@ -1857,6 +1858,14 @@ def install_vehicle_graphics_patches(args, viz_state):
         except Exception as e:
             print(f"Warning: Error drawing trajectories: {e}")
             input("Press Enter to continue..." + str(e))
+
+        if viz_state.zones_to_draw and vehicle is vehicle.road.vehicles[0]:
+            overlay = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+            outlines = [([surface.pos2pix(*point) for point in outline], color)
+                        for outline, color in viz_state.zones_to_draw]
+            for points, color in outlines:
+                pygame.draw.polygon(overlay, (*color, 70), points)
+            surface.blit(overlay, (0, 0))
 
         if args.car_images and surface.is_visible(vehicle.position):
             if car_image is None:

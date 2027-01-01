@@ -128,6 +128,8 @@ parser.add_argument('--hide_planned_positions', action='store_true',
                     help='Hide planned-position circles for each vehicle. Default: False')
 parser.add_argument('--hide_planned_boxes', '--hide-planned-boxes', action='store_true',
                     help='Hide model-sized planned-position boxes for each vehicle. Default: False')
+parser.add_argument('--hide_collision_zones', '--hide-collision-zones', action='store_true',
+                    help='Hide the junction lane stretches blocked by the next planned positions. Default: False')
 parser.add_argument('--vehicle_label_size', '--vehicle-label-size', type=int, default=18,
                     help='Vehicle ID font size in pixels (positive integer). Default: 18')
 parser.add_argument('--planned_position_marker_size', '--planned-position-marker-size', type=int, default=3,
@@ -196,6 +198,7 @@ if args.live:
     args.hide_pure_pursuit = True
     args.hide_planned_positions = True
     args.hide_planned_boxes = True
+    args.hide_collision_zones = True
 else:
     args.force_head = False  # Regular mode already has a recordable window unless --headless.
 
@@ -592,6 +595,7 @@ if args.detailed_archive:
 scheduler = RunScheduler(generated_path_prefix, MAX_EXPs, args.dryrun, persist=not args.live,
                          start_seed=args.start_seed)
 
+zone_overlays = {}  # configuration -> ZoneOverlay, or None without junction zones
 for run_id, seedo in scheduler:
     viz_state.run_id = run_id
     viz_state.seed = seedo
@@ -1129,6 +1133,20 @@ for run_id, seedo in scheduler:
                 positions.append(tail_coords)
             # EO COP
             
+        zone_overlay = None
+        viz_state.zones_to_draw.clear()
+        if not args.hide_planned_boxes or not args.hide_collision_zones:
+            if selected_config not in zone_overlays:
+                from .junction_zone_overlay import ZoneOverlay
+
+                zone_overlays[selected_config] = ZoneOverlay.load(
+                    d[selected_config], Path(generated_path_prefix + selected_config) / 'EnvModel.smv')
+            zone_overlay = zone_overlays[selected_config]
+        if zone_overlay and not args.hide_collision_zones and len(positions) > 2:
+            viz_state.zones_to_draw.extend(
+                (outline, PLANNED_POSITION_COLORS[car % len(PLANNED_POSITION_COLORS)])
+                for car, outline in zone_overlay.blocked_areas([step[:2] for step in positions[2]]))
+
         for i, step in enumerate(positions[:6] if args.live else positions):
             for j, car_step in enumerate(step):
                 abspos = car_step[0]
@@ -1139,7 +1157,8 @@ for run_id, seedo in scheduler:
                     viz_state.pos_to_draw.append((
                         coord, PLANNED_POSITION_COLORS[j % len(PLANNED_POSITION_COLORS)],
                         float(d[selected_config]['VEHICLE_LENGTH']),
-                        float(d[selected_config]['VEHICLE_WIDTH']) / 100.0, egos_frames[j][0]))
+                        float(d[selected_config]['VEHICLE_WIDTH']) / 100.0,
+                        zone_overlay.locate(j, coord)[3] if zone_overlay else egos_frames[j][0]))
                 
                 if i <= 5: # second-next point (index 5) used as the pure-pursuit lookahead target for steering.
                     frame_x, frame_y = world_to_frame(controls[j].frame, coord[0], coord[1], controls[j].lat_center)

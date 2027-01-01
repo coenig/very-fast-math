@@ -366,7 +366,11 @@ and snapshots. The former `--car_images` option has been removed.
 Planned positions show both circles and translucent bounding boxes by default.
 Use `--hide_planned_positions` to hide only the circles, or `--hide_planned_boxes`
 (alias `--hide-planned-boxes`) to hide only the boxes. Combine both to hide both overlays.
-The boxes are aligned with each vehicle's model section. Their dimensions come
+In task 11, the shaded areas are the junction collision zones, read from the generated model: if a car is in its
+part of a zone at the next planned step, the lane stretch that its conflict partners must keep clear is shaded in
+that car's color. It applies to the center of the other car, not its outline. The spacing rule for cars following
+each other on the same turn is not shown. Use `--hide_collision_zones` (alias `--hide-collision-zones`) to hide the areas.
+The boxes are aligned with each vehicle's model section, or with the curve of its turn in task 11 with zones. Their dimensions come
 from the selected solution's resolved `VEHICLE_LENGTH`
 (meters) and `VEHICLE_WIDTH` (centimeters), not the simulated car image dimensions.
 This applies to windows, videos, and snapshots; hidden overlays remain hidden.

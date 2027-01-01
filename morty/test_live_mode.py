@@ -1894,6 +1894,35 @@ class LiveModeTests(unittest.TestCase):
             self.assertEqual([constants[origin, target, lane] for lane in range(3)],
                              [junction.model_length_units(name, lane) for lane in range(3)], name)
 
+    def test_junction_zone_overlay_shows_the_zones_of_the_planned_positions(self):
+        from .evaluate_turn_encodings import allowed_sections_heap
+        from .junction_zone_overlay import ZoneOverlay
+        from .junction_zones import zone_block
+
+        routes = {0: (0, 1), 1: (2, 1)}
+        config = dict(self.junction_geometry_config(), NONEGOS=2, NONEGO_ALLOWED_SECTIONS=allowed_sections_heap(routes))
+        model = ''.join(f'VAR veh___6{i}9___.{flag} : 0..1;\n' for i, (a, b) in routes.items()
+                        for flag in (f'is_on_sec_{a}', f'is_on_sec_{b}', f'is_traversing_from_sec_{a}_to_sec_{b}'))
+        junction = self.junction_geometry()
+        zones = zone_block(model, junction, 4)[0]
+        overlay = ZoneOverlay(config, model + zones)
+        at = lambda seclet, lane, position: tuple(junction.pose_along(seclet, lane, [position])[0][0])
+
+        seclet, lane, position, heading, distance = overlay.locate(1, at('c21', 2, 40))
+        self.assertEqual((seclet, lane, position), ('c21', 2, 40))
+        self.assertLess(distance, 1e-6)
+        direction = junction.pose_along('c21', 2, [40])[1][0]
+        self.assertAlmostEqual(heading, helper.math.atan2(direction[1], direction[0]))
+
+        # Merging cars close each other's lanes; a car far from the junction closes nothing.
+        self.assertEqual({car for car, _ in overlay.blocked_areas([at('c01', 2, 110), at('c21', 2, 85)])}, {0, 1})
+        self.assertEqual({car for car, _ in overlay.blocked_areas([at('s0', 2, 10), at('c21', 2, 85)])}, {1})
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'EnvModel.smv'
+            self.assertIsNone(ZoneOverlay.load(config, path))
+            path.write_text(model)
+            self.assertIsNone(ZoneOverlay.load(config, path))
+
     def test_unwritable_debug_plot_does_not_stop_the_run(self):
         from . import morty_debug_plots as plots
 
@@ -3199,7 +3228,7 @@ class LiveModeTests(unittest.TestCase):
         scope = {'viz_state': state, 'coord': (12, 8), 'j': 0,
                  'args': SimpleNamespace(hide_planned_positions=False, hide_planned_boxes=False),
                  'PLANNED_POSITION_COLORS': helper.PLANNED_POSITION_COLORS,
-                 'egos_frames': [(helper.math.pi / 2, 0, 0)],
+                 'egos_frames': [(helper.math.pi / 2, 0, 0)], 'zone_overlay': None,
                  'd': {'small': {'VEHICLE_LENGTH': 6, 'VEHICLE_WIDTH': 244},
                        'large': {'VEHICLE_LENGTH': 15, 'VEHICLE_WIDTH': 376}}}
         for config, dimensions in [('small', (6, 2.44)), ('large', (15, 3.76))]:
@@ -3207,6 +3236,9 @@ class LiveModeTests(unittest.TestCase):
             exec(compile(ast.Module(body=[collect], type_ignores=[]), '<planned box>', 'exec'), scope)
             self.assertEqual(state.pos_to_draw[-1],
                              ((12, 8), helper.PLANNED_POSITION_COLORS[0], *dimensions, helper.math.pi / 2))
+        scope['zone_overlay'] = SimpleNamespace(locate=lambda car, coord: ('c03', 2, 10, 0.5, 0.0))
+        exec(compile(ast.Module(body=[collect], type_ignores=[]), '<planned box>', 'exec'), scope)
+        self.assertEqual(state.pos_to_draw[-1][-1], 0.5)  # a turning car's box follows the curve
         for hide_points, hide_boxes in ((False, False), (True, False), (False, True), (True, True)):
             state.pos_to_draw.clear()
             scope['args'] = SimpleNamespace(hide_planned_positions=hide_points, hide_planned_boxes=hide_boxes)
