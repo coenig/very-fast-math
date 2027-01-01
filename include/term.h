@@ -24,13 +24,6 @@ class MathStruct;
 
 using TermPtr = std::shared_ptr<Term>;
 
-#if defined(ASMJIT_ENABLED)
-using namespace asmjit;
-
-typedef std::function<void(asmjit::x86::Compiler& cc, x86::Xmm& xx, x86::Xmm& yy)> lambda_vno; // var_num_ops
-typedef std::function<void(asmjit::x86::Compiler& cc, x86::Xmm& xx)> lambda_so;                      // single_op
-#endif
-
 class Term : public MathStruct
 {
 public:
@@ -57,19 +50,6 @@ public:
    virtual std::shared_ptr<Term> copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied = nullptr) = 0;
    virtual bool resolveTo(const std::function<bool(std::shared_ptr<MathStruct>)>& match_cond, bool from_left) override;
    virtual std::shared_ptr<Term> getInvPattern(int argNum);
-
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> subAssemblyVarnumOps(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, lambda_vno& fct);
-   std::shared_ptr<x86::Xmm> subAssemblySingleOp(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, lambda_so& fct, const int index_of_single_op = 0);
-   static void setXmmVar(asmjit::x86::Compiler& cc, x86::Xmm& x, float);
-   static void setXmmVar(asmjit::x86::Compiler& cc, x86::Xmm& x, x86::Xmm& y);
-   static void setXmmVarToAddressLocation(asmjit::x86::Compiler& cc, x86::Xmm& x, const bool* address);
-   static void setXmmVarToAddressLocation(asmjit::x86::Compiler& cc, x86::Xmm& x, const char* address);
-   static void setXmmVarToAddressLocation(asmjit::x86::Compiler& cc, x86::Xmm& x, const char* address, x86::Xmm& y, const int& factor = 1);
-   static void setXmmVarToAddressLocation(asmjit::x86::Compiler& cc, x86::Xmm& x, const float* address, const int& index = 0);
-   static void setXmmVarToAddressLocation(asmjit::x86::Compiler& cc, x86::Xmm& x, const float* address, x86::Xmm& y);
-   static void setXmmVarToValueAtAddressFromArray(asmjit::x86::Compiler& cc, x86::Xmm& x, float** ref_array, x86::Xmm& index);
-#endif
 };
 
 template<class Func>

@@ -30,9 +30,6 @@ public:
    bool isCompoundOperator() const override;
    std::shared_ptr<TermCompoundOperator> toCompoundOperatorIfApplicable() override;
 
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) override;
-#endif
    // EO To obey class restrictions, not really used.
 
    std::string getOptorOnCompoundLevel() const override;

@@ -22,10 +22,6 @@ OperatorStructure TermLiteral::getOpStruct() const
 
 float TermLiteral::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
-
    auto formula{ getOperands()[0]->isMetaCompound()
       ? (*varVals->getValuesForMeta())[getOperands()[0]->child0()->constEval()]
       : getOperands()[0]->copy() };
@@ -52,13 +48,6 @@ float TermLiteral::eval(const std::shared_ptr<DataPack>& varVals, const std::sha
 
    return address;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermLiteral::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 std::shared_ptr<Term> TermLiteral::copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied) {
    return copySimple<TermLiteral>(already_copied);

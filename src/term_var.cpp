@@ -19,9 +19,7 @@ float TermVar::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_
       return constant_value_; // No JIT in this case since it gains little, and I'm not sure if it could break something.
    }
 
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return varVals->getSingleVal(getOptor());
 }
@@ -31,39 +29,6 @@ void vfm::TermVar::setOptor(const std::string& new_optor_name)
    MathStruct::setOptor(new_optor_name);
    this->my_struct_.op_name = new_optor_name;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermVar::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   if (StaticHelper::stringStartsWith(getOptor(), SYMB_REF)) {
-      std::string real_name = getOptor().substr(SYMB_REF.length());
-      d->getAddressOfSingleVal(real_name);
-      return _val(d->getAddressOf(real_name))->createSubAssembly(cc, d, p);
-   }
-
-   x86::Xmm x = cc.newXmm();
-
-   float* addressToFloatVal = d->getAddressOfSingleVal(getOptor());
-   bool* addressToBoolVal = d->getAddressOfExternalBool(getOptor());
-   char* addressToCharVal = d->getAddressOfExternalChar(getOptor());
-
-   if (addressToBoolVal) {
-      setXmmVarToAddressLocation(cc, x, addressToBoolVal);
-   }
-   else if (addressToCharVal) {
-      setXmmVarToAddressLocation(cc, x, addressToCharVal);
-   }
-   else if (addressToFloatVal) {
-      setXmmVarToAddressLocation(cc, x, addressToFloatVal);
-   }
-   else {
-      Failable::getSingleton()->addError("Assembly not created due to ill-defined reference for variable '" + getOptor() + "'.");
-      return nullptr;
-   }
-
-   return std::make_shared<x86::Xmm>(x);
-}
-#endif
 
 OperatorStructure vfm::TermVar::getOpStruct() const
 {

@@ -10,7 +10,6 @@
 
 namespace vfm {
 
-/// Note that this term structure does not yet compile to assembly at runtime.
 class TermGetArr :
    public Term
 {
@@ -21,9 +20,6 @@ public:
    std::shared_ptr<TermGetArr> toGetArrIfApplicable() override;
    OperatorStructure getOpStruct() const override;
    float eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser = nullptr, const bool suppress_sideeffects = false) override;
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler & cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) override;
-#endif
    std::shared_ptr<Term> copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied = nullptr) override;
    bool hasSideeffectsThis() const override;
 

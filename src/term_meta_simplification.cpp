@@ -43,14 +43,6 @@ std::shared_ptr<Term> TermMetaSimplification::copy(const std::shared_ptr<std::ma
    return ptr;
 }
 
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermMetaSimplification::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   Failable::getSingleton()->addFatalError("ASMJIT not available for 'TermMetaSimplification'.");
-   return nullptr;
-}
-#endif
-
 std::shared_ptr<TermMetaSimplification> TermMetaSimplification::toMetaSimplificationIfApplicable()
 {
     return std::dynamic_pointer_cast<TermMetaSimplification>(this->shared_from_this());

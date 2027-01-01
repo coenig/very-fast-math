@@ -30,11 +30,11 @@ std::shared_ptr<Term> TermPow::getInvPattern(int argNum)
 
 float TermPow::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
-   return std::pow(getOperands()[0]->eval(varVals, parser, suppress_sideeffects), getOperands()[1]->eval(varVals, parser, suppress_sideeffects));
+   // Left to right like all other operators, also if an operand has side effects.
+   const float base = getOperands()[0]->eval(varVals, parser, suppress_sideeffects);
+   return std::pow(base, getOperands()[1]->eval(varVals, parser, suppress_sideeffects));
 }
 
 std::set<MetaRule> TermPow::getSimplificationRules(const std::shared_ptr<FormulaParser> parser) const
@@ -130,13 +130,6 @@ std::set<MetaRule> TermPow::getSimplificationRules(const std::shared_ptr<Formula
 //
 //   return result;
 //}
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermPow::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 TermPow::TermPow(const std::vector<std::shared_ptr<Term>>& opds) : TermArith(opds)
 {

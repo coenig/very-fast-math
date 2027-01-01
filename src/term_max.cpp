@@ -29,26 +29,13 @@ OperatorStructure TermMax::getOpStruct() const
 
 float TermMax::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    float first{ getOperands()[0]->eval(varVals, parser, suppress_sideeffects) };
    float second{ getOperands()[1]->eval(varVals, parser, suppress_sideeffects) };
    if (std::isnan(first) || std::isnan(second)) return second; // Emulate behavior of x86 assembly.
    return std::max(first, second);
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermMax::createSubAssembly(asmjit::x86::Compiler & cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   lambda_vno lambda = [](asmjit::x86::Compiler& cc, x86::Xmm& x, x86::Xmm& y) {
-      cc.maxss(x, y);
-   };
-
-   return subAssemblyVarnumOps(cc, d, lambda);
-}
-#endif
 
 std::string vfm::TermMax::serializeK2(const std::map<std::string, std::string>& enum_values, std::pair<std::map<std::string, std::string>, std::string>& additional_functions, int& label_counter) const
 {

@@ -1,12 +1,14 @@
-#!/bin/bash          
+#!/bin/bash
 # ============================================================================================================
 # C O P Y R I G H T
 # ------------------------------------------------------------------------------------------------------------
 # copyright (C) 2022 Robert Bosch GmbH. All rights reserved.
 # ============================================================================================================
 
-reset
-clear
+if [[ -t 0 && -t 1 && -n "$TERM" ]]; then
+  reset
+  clear
+fi
 
 # Prefer a repo-local CMake upgrade (no admin rights needed) when available.
 CMAKE_BIN="cmake"
@@ -18,7 +20,7 @@ fi
 DEBUGOPTSCMAKE=""
 DEBUGOPTSMAKE=""
 RUN_TESTS=false
-COVERAGE_OPT="-DENABLE_COVERAGE=OFF"
+COVERAGE=OFF
 TESTING_OPT="-DTESTING_ENABLED=OFF"
 
 for var in "$@"
@@ -38,8 +40,10 @@ do
   if [[ $var = "-t" ]]; then
     RUN_TESTS=true
     TESTING_OPT="-DTESTING_ENABLED=ON"
-    # Coverage instrumentation disables optimization; only enable it for the test build.
-    COVERAGE_OPT="-DENABLE_COVERAGE=ON"
+    # Git Bash uses MSVC, not GCC's coverage flags and lcov.
+    if [[ "$OSTYPE" != msys* && "$OSTYPE" != cygwin* ]]; then
+      COVERAGE=ON
+    fi
   fi
 done
 
@@ -51,7 +55,7 @@ cd build
 # whether CMake knows a matching "Visual Studio NN" generator. Without this,
 # CMake auto-picks the first compiler on PATH, which may be an unrelated MinGW
 # g++ (e.g. from Strawberry Perl) that cannot build this project.
-if [[ -z "$CMAKE_GENERATOR" && -z "$VCINSTALLDIR" ]]; then
+if [[ ( "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ) && -z "$CMAKE_GENERATOR" && -z "$VCINSTALLDIR" ]]; then
   VS_INSTALL_PATH=""
   for VSWHERE in \
      "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" \
@@ -91,12 +95,13 @@ if [[ -z "$CMAKE_GENERATOR" && -z "$VCINSTALLDIR" ]]; then
   fi
 fi
 
+COVERAGE_OPT="-DENABLE_COVERAGE=$COVERAGE"
 if [ -z "$DEBUGOPTSCMAKE" ]; then
-  $CMAKE_BIN $DEBUGOPTSCMAKE -DFLTK_BUILD_GL=OFF -DCMAKE_BUILD_TYPE=Release $TESTING_OPT $COVERAGE_OPT ..
+  $CMAKE_BIN $DEBUGOPTSCMAKE -DFLTK_BUILD_GL=OFF -DCMAKE_BUILD_TYPE=Release $TESTING_OPT $COVERAGE_OPT .. || exit 1
   $CMAKE_BIN --build . --config Release --parallel 16
 else
    printf "Redirecting cmake and make outputs to files due to debug mode."
-  $CMAKE_BIN $DEBUGOPTSCMAKE -DFLTK_BUILD_GL=OFF -DCMAKE_BUILD_TYPE=Release $TESTING_OPT $COVERAGE_OPT .. > cmake.log 2> cmake.err
+  $CMAKE_BIN $DEBUGOPTSCMAKE -DFLTK_BUILD_GL=OFF -DCMAKE_BUILD_TYPE=Release $TESTING_OPT $COVERAGE_OPT .. > cmake.log 2> cmake.err || exit 1
   $CMAKE_BIN --build . --config Release --parallel 16 > make.log 2> make.err
 fi
 
@@ -104,7 +109,11 @@ if [ $? -eq 0 ]; then
   if [ "$RUN_TESTS" = true ]; then
 
     printf "\r\nBuilt \033[1;32mSUCCESSFULLY\033[1;0m. Running tests...\r\n"
-    ctest Test --verbose
+    ctest -C Release --verbose
+    test_status=$?
+    if [ "$COVERAGE" = OFF ]; then
+      exit "$test_status"
+    fi
 
     cd .. # coverage relative to root dir
     lcov --directory . --capture --output-file ./build/code_coverage.info -rc lcov_branch_coverage=1

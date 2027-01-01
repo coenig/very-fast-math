@@ -22,19 +22,8 @@ OperatorStructure TermFuncLambda::getOpStruct() const
 
 float TermFuncLambda::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
-
    return parser->addLambdaTerm(getOperands()[0]);
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermFuncLambda::createSubAssembly(asmjit::x86::Compiler & cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 std::shared_ptr<Term> TermFuncLambda::copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied) {
    std::shared_ptr<Term> ptr(new TermFuncLambda(this->getOperands()[0]->copy(already_copied)));

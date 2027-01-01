@@ -20,19 +20,10 @@ std::shared_ptr<Term> TermSin::copy(const std::shared_ptr<std::map<std::shared_p
 
 float TermSin::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return std::sin(getOperands()[0]->eval(varVals, parser, suppress_sideeffects));
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermSin::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 // COS
 const OperatorStructure TermCos::my_struct(OutputFormatEnum::prefix, AssociativityTypeEnum::left, OPNUM_COS, PRIO_COS, SYMB_COS, false, false);
@@ -45,19 +36,10 @@ std::shared_ptr<Term> TermCos::copy(const std::shared_ptr<std::map<std::shared_p
 
 float TermCos::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return std::cos(getOperands()[0]->eval(varVals, parser, suppress_sideeffects));
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermCos::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 // TAN
 const OperatorStructure TermTan::my_struct(OutputFormatEnum::prefix, AssociativityTypeEnum::left, OPNUM_TAN, PRIO_TAN, SYMB_TAN, false, false);
@@ -70,19 +52,10 @@ std::shared_ptr<Term> TermTan::copy(const std::shared_ptr<std::map<std::shared_p
 
 float TermTan::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return std::tan(getOperands()[0]->eval(varVals, parser, suppress_sideeffects));
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermTan::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 // ASIN
 const OperatorStructure TermASin::my_struct(OutputFormatEnum::prefix, AssociativityTypeEnum::left, OPNUM_ARCSIN, PRIO_ARCSIN, SYMB_ARCSIN, false, false);
@@ -95,19 +68,10 @@ std::shared_ptr<Term> TermASin::copy(const std::shared_ptr<std::map<std::shared_
 
 float TermASin::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return std::asin(getOperands()[0]->eval(varVals, parser, suppress_sideeffects));
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermASin::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 // ACOS
 const OperatorStructure TermACos::my_struct(OutputFormatEnum::prefix, AssociativityTypeEnum::left, OPNUM_ARCCOS, PRIO_ARCCOS, SYMB_ARCCOS, false, false);
@@ -120,19 +84,10 @@ std::shared_ptr<Term> TermACos::copy(const std::shared_ptr<std::map<std::shared_
 
 float TermACos::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return std::acos(getOperands()[0]->eval(varVals, parser, suppress_sideeffects));
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermACos::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 // ATAN
 const OperatorStructure TermATan::my_struct(OutputFormatEnum::prefix, AssociativityTypeEnum::left, OPNUM_ARCTAN, PRIO_ARCTAN, SYMB_ARCTAN, false, false);
@@ -145,16 +100,7 @@ std::shared_ptr<Term> TermATan::copy(const std::shared_ptr<std::map<std::shared_
 
 float TermATan::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return std::atan(getOperands()[0]->eval(varVals, parser, suppress_sideeffects));
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermATan::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif

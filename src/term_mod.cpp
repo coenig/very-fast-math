@@ -29,33 +29,13 @@ OperatorStructure TermMod::getOpStruct() const
 
 float TermMod::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    float second = getOperands()[1]->eval(varVals, parser, suppress_sideeffects);
    float first = getOperands()[0]->eval(varVals, parser, suppress_sideeffects);
 //   if (second != (int) second) return 0.0; // Adjust to x86 assembly where mod towards a fractional float yields zero.
    return std::fmod(first, second);
 }
-
-#if defined(ASMJIT_ENABLED)
-// From: https://stackoverflow.com/questions/9505513/floating-point-modulo-operation
-// mod = value - Trunc(value / modulus) * modulus;
-std::shared_ptr<x86::Xmm> TermMod::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   lambda_vno lambda = [](asmjit::x86::Compiler& cc, x86::Xmm& x, x86::Xmm& y) {
-      x86::Xmm xx = cc.newXmm();
-      cc.movss(xx, x);
-      cc.divss(xx, y);
-      cc.roundss(xx, xx, 3);
-      cc.mulss(xx, y);
-      cc.subss(x, xx);
-   };
-
-   return subAssemblyVarnumOps(cc, d, lambda);
-}
-#endif
 
 std::shared_ptr<Term> TermMod::copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied) {
    return copySimple<TermMod>(already_copied);

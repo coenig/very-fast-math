@@ -21,15 +21,6 @@ using namespace vfm;
 const std::shared_ptr<Term> TermVal::TERM_SINGLETON_ZERO = std::make_shared<TermVal>(0); // Don't use in other terms.
 const std::shared_ptr<Term> TermVal::TERM_SINGLETON_ONE = std::make_shared<TermVal>(1); // Don't use in other terms.
 
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermVal::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   x86::Xmm x = cc.newXmm();
-   setXmmVar(cc, x, this->val_);
-   return std::make_shared<x86::Xmm>(x);
-}
-#endif
-
 void TermVal::serialize(
    std::stringstream& os, 
    const std::shared_ptr<MathStruct> highlight, 

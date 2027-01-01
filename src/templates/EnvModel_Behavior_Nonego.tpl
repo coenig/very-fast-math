@@ -744,8 +744,7 @@ ASSIGN
                 @{@{section_[sec2]_end > 0 &}@******.if[@{ALLOW_ZEROLENGTH_SECTIONS}@.eval] veh___6[i]9___.is_traversing_from_sec_[sec2]_to_sec_[sec] = 1 & veh___6[i]9___.lane_[lane] & veh___6[i]9___.next_abs_pos < 0 : 1;}@.if[@{[sec] != [sec2]}@.eval]
              }@*.for[[lane], 0, @{NUM_TECHNICAL_LANES - 1}@.eval]
           }@**.for[[sec], 0, @{SECTIONS - 1}@.eval]
-             veh___6[i]9___.is_on_sec_[sec2] = 1 & (veh___6[i]9___.next_abs_pos > section_[sec2]_end | veh___6[i]9___.next_abs_pos < 0) : 0;
-             TRUE : veh___6[i]9___.is_on_sec_[sec2];
+             veh___6[i]9___.is_on_sec_[sec2] = 1 & (veh___6[i]9___.next_abs_pos > section_[sec2]_end | veh___6[i]9___.next_abs_pos < 0) : 0;             TRUE : veh___6[i]9___.is_on_sec_[sec2];
           esac;
        }@***.for[[sec2], 0, @{SECTIONS - 1}@.eval]
     

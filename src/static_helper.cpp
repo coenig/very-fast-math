@@ -26,10 +26,6 @@
 #include <string_view>
 #include <charconv>
 
-#if defined(ASMJIT_ENABLED)
-#include "asmjit.h"
-#endif
-
 using namespace vfm;
 using namespace simplification;
 
@@ -3351,30 +3347,6 @@ std::string vfm::StaticHelper::replaceManyTimes(const std::string& str, const st
    }
 
    return s;
-}
-
-bool vfm::StaticHelper::isTermAssemblifiable(const std::string& optor, const std::shared_ptr<FormulaParser> parser_raw)
-{
-#if defined(ASMJIT_ENABLED)
-   auto parser = parser_raw ? parser_raw : std::make_shared<FormulaParser>();
-   auto output_level = parser->getStdOutLevel();
-   auto error_level = parser->getStdErrLevel();
-   parser->setOutputLevels(ErrorLevelEnum::invalid, ErrorLevelEnum::invalid);
-
-   auto jit_runtime = std::make_shared<asmjit::JitRuntime>();
-
-   asmjit::CodeHolder code;
-   code.init(jit_runtime->environment());
-   asmjit::x86::Compiler cc(&code);
-   cc.addFunc(asmjit::FuncSignatureT<float>());
-   auto d = std::make_shared<DataPack>();
-   auto term = parser->termFactoryDummy(optor);
-   parser->setOutputLevels(output_level, error_level);
-
-   return (bool) term->createSubAssembly(cc, d, parser); // TODO: Check why this fails for Set3.
-#else
-   return false;
-#endif
 }
 
 void vfm::StaticHelper::listAssemblyStateOfAllTerms(const std::shared_ptr<FormulaParser> parser_raw)

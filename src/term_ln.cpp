@@ -24,9 +24,7 @@ std::shared_ptr<Term> TermLn::getInvPattern(int argNum)
 
 float TermLn::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return std::log(getOperands()[0]->eval(varVals, parser, suppress_sideeffects));
 }
@@ -36,13 +34,6 @@ std::set<MetaRule> TermLn::getSimplificationRules(const std::shared_ptr<FormulaP
    std::set<MetaRule> vec = MathStruct::getSimplificationRules(parser);
    return vec;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermLn::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 TermLn::TermLn(const std::vector<std::shared_ptr<Term>>& opds) : TermArith(opds)
 {
