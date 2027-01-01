@@ -6,6 +6,17 @@ from matplotlib.backends.backend_pdf import PdfPages
 import os
 
 
+def _save_debug_pdf(fig, output_path):
+    """Save and close the figure. On Windows, a PDF opened in a viewer cannot be overwritten; skip it then."""
+    try:
+        with PdfPages(output_path) as pdf:
+            pdf.savefig(fig)
+    except OSError as error:
+        print(f"Warning: could not write debug plot {output_path} (open in another program?): {error}")
+    finally:
+        plt.close(fig)
+
+
 def plot_cex_lengths(cex_lengths, output_path, cnt_history=None, shortcut_history=None, point_colors=None):
     """Plot actual CEX lengths vs. the ideal (decrement-by-1) baseline, with MC priority annotation.
 
@@ -51,9 +62,7 @@ def plot_cex_lengths(cex_lengths, output_path, cnt_history=None, shortcut_histor
     ax.grid(True, alpha=0.3)
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with PdfPages(output_path) as pdf:
-        pdf.savefig(fig)
-    plt.close(fig)
+    _save_debug_pdf(fig, output_path)
 
 
 def plot_cex_lengths_cumulative(all_histories, output_path):
@@ -101,9 +110,7 @@ def plot_cex_lengths_cumulative(all_histories, output_path):
     ax.grid(True, alpha=0.3)
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with PdfPages(output_path) as pdf:
-        pdf.savefig(fig)
-    plt.close(fig)
+    _save_debug_pdf(fig, output_path)
 
 
 def plot_mc_runtimes(mc_runtime_histories, output_path, selected_cnt_history=None):
@@ -156,9 +163,7 @@ def plot_mc_runtimes(mc_runtime_histories, output_path, selected_cnt_history=Non
     ax.grid(True, alpha=0.3)
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with PdfPages(output_path) as pdf:
-        pdf.savefig(fig)
-    plt.close(fig)
+    _save_debug_pdf(fig, output_path)
 
 
 def plot_mc_runtimes_cumulative(all_selected_runtime_histories, output_path, log_scale=False):
@@ -207,6 +212,4 @@ def plot_mc_runtimes_cumulative(all_selected_runtime_histories, output_path, log
     ax.grid(True, alpha=0.3)
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with PdfPages(output_path) as pdf:
-        pdf.savefig(fig)
-    plt.close(fig)
+    _save_debug_pdf(fig, output_path)

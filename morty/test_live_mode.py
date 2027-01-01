@@ -1894,6 +1894,16 @@ class LiveModeTests(unittest.TestCase):
             self.assertEqual([constants[origin, target, lane] for lane in range(3)],
                              [junction.model_length_units(name, lane) for lane in range(3)], name)
 
+    def test_unwritable_debug_plot_does_not_stop_the_run(self):
+        from . import morty_debug_plots as plots
+
+        with TemporaryDirectory() as folder, patch('builtins.print') as output:
+            (Path(folder) / 'locked.pdf').mkdir()  # Opening a directory for writing fails on every platform.
+            plots.plot_cex_lengths_cumulative({0: [3, 2]}, str(Path(folder) / 'locked.pdf'))
+            self.assertIn('could not write debug plot', output.call_args.args[0])
+            plots.plot_cex_lengths_cumulative({0: [3, 2]}, str(Path(folder) / 'free.pdf'))
+            self.assertGreater((Path(folder) / 'free.pdf').stat().st_size, 0)
+
     def test_junction_zone_installation_uses_the_generated_routes_and_vehicle_size(self):
         from . import junction_zones as zones
         from .evaluate_turn_encodings import allowed_sections_heap
