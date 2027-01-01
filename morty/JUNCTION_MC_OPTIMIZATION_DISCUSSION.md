@@ -61,11 +61,18 @@ evaluation describe the straight-only baseline, not the current overlay.
   Rule: `EnvModel_Behavior_Nonego.tpl`, "An observed overspeed on a connector must decrease". It tolerates
   overspeed on the connector, but not on entry. Plans may use the last feasible braking point, without margin.
   For 8x9 and 9x9, `main_live.smv` can hold stale INIT values; take them from `main.smv` when replaying.
+- **Fixed in `a3036fd`: unavoidable overspeed may enter a turn.** A connector may be entered above its limit only
+  if the car has braked fully at every step since the observed state (`only_full_braking_*` flag), so plans
+  cannot accelerate first and then brake. Overspeed in the turn must still decrease. With the rule patched into the
+  saved cycle-20 queries, all 16 sizes find the full goal at depth 9-12 in 6-17 s.
+- **Live rerun, seed 111, 40 cycles (1033 s, Windows):** all completed; no crash flags, blind steps or planned
+  overlaps over 0.1 m. Car 1 was seen on exit 1 at cycles 8 and 26, car 0 on exit 3 at cycle 12; both started a
+  further turn. Car 0 was never observed above 8 m/s in its turn; car 1's speed was not logged. The new plans
+  took another course, so this run did not necessarily exercise the new rule.
 
 ### Resume here
 
-Steps 1-3 are done for seed 111 up to cycle 19. Next: decide how to handle entry
-overspeed (tolerate it while braking hard, or plan with a speed margin), rerun, then try other seeds.
+Steps 1-3 are done for seed 111 up to cycle 40. Next: other seeds (`--start_seed`), each with and without zones.
 
 1. Use an isolated checkout of the current branch with a matching native library and executable
    nuXmv. The probe does not pass `--press` or `--force`; Morty refuses existing output directories.
