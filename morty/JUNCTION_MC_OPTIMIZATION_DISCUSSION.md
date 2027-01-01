@@ -1,5 +1,65 @@
 # Junction Model-Checking Optimization Discussion
 
+## Handoff: Live collision zones, first witness
+
+2027-01-01, Linux. **Pause point: the solver check passes; the closed-loop regression is still open.**
+Implementation: `6975c0d` (Preparations for collision zones). The older handoffs and the offline
+evaluation describe the straight-only baseline, not the current overlay.
+
+### What runs now
+
+- [Task 11](master_templates/task_11.tpl.json) fixes car 0 to 0 -> 3 and car 1 to 2 -> 1.
+  Cars 2-7 go straight. The turn ban is gone; the minimum-speed invariant remains. Keep the 8 m/s
+  turn limit, per-frame steering, seed 111 and priority order unchanged for the comparison.
+- After native generation, [morty.py](morty.py) calls `install_junction_zones` for each task-11
+  priority package before solving, except during dry replay. **Native generation alone does not
+  install the zones.** Use the Python driver, not a standalone native package, for this experiment.
+- [junction_zones.py](junction_zones.py) shares `zone_block` with the offline evaluator. It checks
+  the generated location flags against the allowed sections, skips straight-only models and appends
+  SMV to the package copy of `EnvModel.smv`. Each size gets its own geometry: K=4, integer grid,
+  one-unit open-interval margin, connector and adjacent-section conflicts plus curved-lane spacing.
+  nuXmv enforces `INVAR cnt = 0 | !...` at planned states, not the observation or between states.
+- The native cached models stay untouched. `junction_zones_*.smv` files directly under `_CACHED_PATH`
+  are keyed by expanded config, base SMV and generator/geometry/helper sources. A checksum mismatch
+  stops generation; remove only the named bad entry and rerun. Reinstallation replaces the zone suffix.
+
+### Evidence at the pause
+
+- On `7a118d7`, `python3 -m unittest morty.test_live_mode` ran 157 tests, one skipped, no failures.
+  The nuXmv regression starts in a c01/c21 overlap. Without zones it can stay there; with zones it
+  cannot stay there at step 1, but can move apart. The installation test covers straight routes,
+  inconsistent flags, repeat installation, cache reuse and changed vehicle dimensions.
+- The isolated 12-cycle attempt used the integration on `6a0ba7b` before the subsequent merge.
+  All 16 generated models contained exactly one zone header and the former collision pair's
+  `INVAR cnt = 0 | !veh_2_and_veh_1_zone_c01_c21;`. The saved 8x9 witness had 12 states.
+  Re-reading it with `read_trace` and `state_poses` confirmed all eight cars were present in all
+  11 post-initial states. `witness_overlaps` found no penetration deeper than 0.1 m there.
+- **The probe stopped before the first simulated step**, not because of a planner failure:
+  its running copy looked up `veh___609___.on_straight_section` instead of
+  `env.veh___609___.on_straight_section`. The corrected probe has not been rerun. No conclusion
+  yet about the [unprotected cycle-7 crash](JUNCTION_TURNING_EVALUATION.md#route-aware-live-loop),
+  blind steps, tracking, recycling or live performance.
+
+### Resume here
+
+1. Use an isolated checkout of the current branch with a matching native library and executable
+   nuXmv. Do not overwrite existing experiment directories. The previous scratch worktree
+   `/tmp/morty-zones-6a0ba7b` has the corrected `probe.py` and `smoke.log` if still available;
+   **do not merge that checkout**. Its probe uses `--press`; run only in disposable output directories.
+2. Set `!UCD_STEPS_PER_RUN` to 12 only in the isolated root template. Run `python3 -u probe.py`
+   there, or `python3 -m morty.morty --live --num_runs 1` with equivalent instrumentation.
+   At each `env.step`, record `global_counter + 1`, `selected_cnt` (`None` means blind) and the
+   selected package. Before the next solve overwrites it, call `read_trace(debug_trace_array_text,
+   main_smv_text)` from `evaluate_location_state`, using that package's files. Require nonempty
+   future states and complete poses before counting overlaps with `Junction(d[selected_config])`.
+   Track `env.veh___6{i}9___.` fields `on_straight_section`, `traversion_from`, `traversion_to`
+   and `abs_pos` for cars 0 and 1. Separately log highway-env `crashed` flags **after** each step.
+3. Compare cars 1 and 2 at cycle 7 with the no-zone run. Confirm both cars actually turn and
+   reach their assigned exits. Extend through recycling if necessary. If a crash occurs, distinguish
+   planned overlap, between-step contact, tracking error and blind fallback before tuning anything.
+   Record cold/warm startup and selected sizes, then update the evaluation. Only then broaden to
+   other seeds or change lane-change policy, goals or route assignment.
+
 ## Handoff: Route-aware Live Loop
 
 Status from this conversation, December 22, 2026. It continues the handoff below.

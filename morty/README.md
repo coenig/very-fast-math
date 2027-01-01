@@ -509,8 +509,7 @@ python3 -m morty.morty --live --num_runs 1
 For task 11, the input mapping considers only the seclets of each car's route
 (`NONEGO_ALLOWED_SECTIONS`, see [Compact Junction Location State](#compact-junction-location-state))
 and measures the position on a connector along the car's own lane, as the model and the trace
-extraction count it. The task overlay keeps every car on its straight route (0 to 1 and 2 to 3);
-turning is not enabled (see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md)). If an observed vehicle
+extraction count it. The task overlay fixes two turns; the other cars continue straight. If an observed vehicle
 is already above the connector speed limit, the model requires it to slow down
 while remaining on that connector; entering above the limit is still forbidden.
 
@@ -669,8 +668,8 @@ native parameter template, so every other task generates the same model as befor
   Cars without a section in common are never on the same seclet, which removes their collision and
   ordering constraints. Requires `ALLOW_ZEROLENGTH_SECTIONS` to be `false`.
 - `NONEGO_ALLOWED_SECTIONS`: optional map from car id to the sections that car can ever occupy,
-  in the nesting of `FIXED_SECTION_CONNECTORS`. Task 11 lists cars 0, 2, 4 and 6 on sections 0 and 1 and
-  cars 1, 3, 5 and 7 on sections 2 and 3. The goal (every car on an exit), the input mapping and the recycling
+  in the nesting of `FIXED_SECTION_CONNECTORS`. Task 11 sends car 0 from 0 to 3 and car 1 from 2 to 1.
+  Cars 2, 4 and 6 use 0 to 1; cars 3, 5 and 7 use 2 to 3. The goal, input mapping and recycling
   follow these sections. Cars without an entry
   stay unrestricted, so raising `NONEGOS` stays correct, only less pruned. The input mapping places an observed car
   on the nearest seclet of its own sections; a car outside them would have no initial state, so such a query would
@@ -682,19 +681,13 @@ On eight cars this is about 5-6x faster per solve at identical first witness dep
 [LOCATION_STATE_EVALUATION.md](LOCATION_STATE_EVALUATION.md) for measurements, validation,
 limitations and the evaluator ([evaluate_location_state.py](evaluate_location_state.py)), and
 [JUNCTION_MC_PROFILE_AND_ABLATIONS.md](JUNCTION_MC_PROFILE_AND_ABLATIONS.md) for the profile, the ablations and the
-dead ends behind it. To restore the previous
-model set `COMPACT_LOCATION_STATE` and `FINITE_LANE_COORDINATE` to `false` in the task overlay and regenerate
-(`NONEGO_ALLOWED_SECTIONS` is then ignored). Allowing cars to turn needs the sets and the add-on that forbids
-turning revisited, and more: see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md), which evaluates a
-bounding-box collision encoding for the two turns offline (no overlapping vehicle boxes in any witness checked; about
-3x to 7x the model-checking time of a straight query at a turn speed of 8 m/s, 4x to 12x at 6 m/s, because slow
-turns make the plans deeper) and lists what a live run still lacks. Turning is not enabled. In place: task-11 cars
-steer in their own frame, which the straight routes do not notice and turns need; they steer at
-every simulation frame (`UCD_STEER_EVERY_FRAME`, see [Run Configuration](#run-configuration));
-`UCD_JUNCTION_TURN_MAX_SPEED` (m/s, default 20 like every connector) limits the speed on the turn connectors (task 11
-sets 8 m/s); the model's connector lengths follow the simulation's lanes; and the input mapping, the goal and the
-recycling follow the route that `NONEGO_ALLOWED_SECTIONS` fixes per car. Missing are the bounding-box zones in the
-generated models (until then the task-11 add-on forbids the turns) and a closed-loop evaluation.
+dead ends behind it. Keep compact location state enabled for fixed routes.
+
+**Experimental turns:** Use the Python driver. Native generation alone does not install the turn constraints.
+Before solving, [junction_zones.py](junction_zones.py) adds size-specific bounding-box conflict zones to each
+task-11 package with live turn connectors. nuXmv checks them at future model steps, not between steps.
+Task 11 uses per-frame steering and an 8 m/s turn limit. See the [offline evaluation](JUNCTION_TURNING_EVALUATION.md)
+and [live validation status](JUNCTION_MC_OPTIMIZATION_DISCUSSION.md#handoff-live-collision-zones-first-witness).
 
 #### Safety and Configuration-Pool Evaluation
 The subsequent 40-trial study found blind initial states even with all 16 configurations,

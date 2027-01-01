@@ -1,5 +1,9 @@
 # Turning at the Task-11 Junction: Bounding-Box Collision Zones
 
+**2027-01-01 update:** The straight-only overlay described below is historical. Task 11 now enables
+two fixed turns with Python-generated SMV zones. See the [live integration handoff](JUNCTION_MC_OPTIMIZATION_DISCUSSION.md#handoff-live-collision-zones-first-witness)
+for the first witness and outstanding closed-loop check.
+
 Date: 2026-12-18. Windows, AMD Ryzen 5 5600X (6 cores), bundled nuXmv 2.1.0 (`external/win32`), existing native
 library. The experiments are offline: no template, task overlay, native code or Python planner code was changed to
 make cars turn. Everything below was measured on the fixture
