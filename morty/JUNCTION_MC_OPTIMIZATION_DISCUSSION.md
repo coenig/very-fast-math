@@ -7,7 +7,7 @@ the straight-only baseline, not the current overlay.
 
 ### Current state (read this first)
 
-**Turns are protected by the zones in the seeds tested so far. One crash between two straight cars is open.**
+**With zones and the control fix, seeds 111-114 each complete 20 live cycles without a crash. No crash is open.**
 
 | Done | Commit |
 |---|---|
@@ -15,7 +15,7 @@ the straight-only baseline, not the current overlay.
 | Unavoidable overspeed may enter a turn under full braking | `a3036fd` |
 | A locked debug PDF no longer aborts a run | `ca11c9a` |
 | Zones drawn in the simulation, planned boxes follow the curve; colors of overlapping zones blend | `5cf30aa`, `29923d9` |
-| Slow, angled cars advance during a lane change (cause of the seed 114 crash) | the commit that adds `distance_to_plan_point` |
+| Slow, angled cars advance during a lane change (cause of the seed 114 crash) | `9bbc93b` |
 
 **Configuration.** All closed-loop results below use the current settings: per-frame steering
 (`UCD_STEER_EVERY_FRAME` true, `UCD_HEADING_ADAPTATION` 0) and the goal `abs_pos > 5`. `0f22ed7` changed them briefly
@@ -29,8 +29,23 @@ the lane within one step, but it stayed between the lanes, and car 7 closed in o
 Slow cars without a lane change followed their plans exactly.
 
 Fix: `distance_to_plan_point` in `morty_helper.py` measures along the road on straight sections and along the car's
-heading in turns. Unit test: `test_slow_angled_car_still_advances_during_a_lane_change`. **Not yet confirmed in the
-closed loop**: seeds 114 and 111-113 have to be rerun for 20 cycles with zones. All runs recorded below predate the fix.
+heading in turns. Unit test: `test_slow_angled_car_still_advances_during_a_lane_change`. 
+
+**Confirmed in the closed loop** (`9bbc93b`, Windows, zones on, 20 cycles each): no crash, no cycle without a new plan,
+no planned overlap over 0.1 m. Runs took 246-463 s. All other runs recorded below predate the fix.
+
+| Seed | Lane changes | Mean position error | Mean speed error | Planned to move, barely did | Mean / p90 angle to road |
+|---|---|---|---|---|---|
+| 114 before (17 cycles, crash) | 55 | 0.40 m | 1.48 m/s | 3 | 16.9 / 36.7 deg |
+| 114 | 58 | 0.26 m | 1.05 m/s | 0 | 14.0 / 25.8 deg |
+| 111 | 63 | 0.17 m | 1.02 m/s | 0 | 14.4 / 20.6 deg |
+| 112 | 50 | 0.24 m | 1.22 m/s | 0 | 13.4 / 23.0 deg |
+| 113 | 52 | 0.28 m | 1.05 m/s | 0 | 13.8 / 26.3 deg |
+
+Errors compare one planned step with the next observation, for steps with a lane change on a straight section.
+Turning cars were observed at up to 19 units per step (9.5 m/s) in the turn, above the 8 m/s limit (seed 112, cycle 5).
+Cars 0 (seed 114) and 1 (seed 113) were recycled after their turns without their exits being sampled.
+
 `evaluate_turn_control.py` still has its own copy of the old distance measure.
 
 Two gaps in the model are not fixed: it assumes a lane change of 2 m within one step even at walking speed, and its
@@ -38,9 +53,9 @@ rule against jumping over another car only checks a shared lane after the step, 
 
 **Agreed order of work**
 
-1. Confirm the seed 114 fix in the closed loop. If cars still get too close, tighten the two model gaps above directly
-   in `EnvModel_Behavior_Nonego.tpl`; test on a saved query first, then replay the seed.
-2. Run more seeds with and without zones.
+1. Done: the seed 114 crash is explained and fixed.
+2. Next: run new seeds (115 and up) with zones, and a few without for comparison. If cars get too close on a straight
+   road, tighten the two model gaps above directly in `EnvModel_Behavior_Nonego.tpl`; test on a saved query first.
 3. Move the zone rules into the template. Python then only computes the intervals before generation and passes them
    as parameters without whitespace, so nothing is appended afterwards and the native cache covers the zones.
    A C++ geometry function is only needed if the model must work without Python or for other junction shapes.
@@ -51,7 +66,8 @@ A marker for models that allow turns but have no zones was considered and declin
 
 - The driven trajectories are very volatile and should become smoother. `0f22ed7` tried steering once per policy step
   with a heading adaptation of -0.5; its effect on safety was not measured. Look for a more direct solution first.
-  The wrong distance measure fixed above may have contributed, because it also distorted the speed in lane changes.
+  The distance fix reduced the angle to the road a little, but not the speed changes: about 2.0 m/s per 0.5 s cycle
+  before and 2.1-2.3 m/s after. So the volatility has another main cause, still to be found.
 - A goal of `abs_pos > 12` keeps cars on their exit section a little longer before recycling. This is cosmetic.
 
 ### What runs now
