@@ -2,15 +2,47 @@
 
 ## Handoff: Live collision zones, first witness
 
-2027-01-01, Linux. **Pause point: the solver check passes; the closed-loop regression is still open.**
-Implementation: `aab1068` (Preparations for collision zones). The older handoffs and the offline
-evaluation describe the straight-only baseline, not the current overlay.
+Started 2027-01-01 on Linux, continued on Windows. The older handoffs and the offline evaluation describe
+the straight-only baseline, not the current overlay.
+
+### Current state (read this first)
+
+**Turns are protected by the zones in the seeds tested so far. One crash between two straight cars is open.**
+
+| Done | Commit |
+|---|---|
+| Zones appended to the generated models by Python | `aab1068` |
+| Unavoidable overspeed may enter a turn under full braking | `a3036fd` |
+| A locked debug PDF no longer aborts a run | `ca11c9a` |
+| Zones drawn in the simulation, planned boxes follow the curve; colors of overlapping zones blend | `5cf30aa`, `29923d9` |
+
+**The configuration changed after the measurements.** All closed-loop results below used per-frame steering and the
+goal `abs_pos > 5`. `0f22ed7` set `UCD_STEER_EVERY_FRAME` to false, `UCD_HEADING_ADAPTATION` to -0.5 and the goal to
+`abs_pos > 12`. Repeat seeds 111-114 with it before relying on those results. The README still describes per-frame
+steering for task 11.
+
+**In progress: the crash of cars 3 and 7 (seed 114, cycle 17).** The first diagnosis, contact between two planned
+states, was wrong. The observed state of cycle 17 already violates the model's distance rule: both cars are on
+section 2, 10 units (2.5 m) apart, and share `lane_b2`. The model exempts the observation, so a passing rule in
+cycle 17 would come too late. Compare the plan of cycle 16 with the observation of cycle 17 to tell a tracking error
+from a plan that already allowed it. The extended probe logs this (`all`, `world`). No rule has been changed yet.
+
+**Agreed order of work**
+
+1. Explain and fix the seed 114 crash. An ordinary lane-change or distance rule belongs directly in
+   `EnvModel_Behavior_Nonego.tpl`. Test it on a saved query first, then replay the seed.
+2. Run more seeds with and without zones, with the current configuration.
+3. Move the zone rules into the template. Python then only computes the intervals before generation and passes them
+   as parameters without whitespace, so nothing is appended afterwards and the native cache covers the zones.
+   A C++ geometry function is only needed if the model must work without Python or for other junction shapes.
+
+A marker for models that allow turns but have no zones was considered and declined for now.
 
 ### What runs now
 
 - [Task 11](master_templates/task_11.tpl.json) fixes car 0 to 0 -> 3 and car 1 to 2 -> 1.
   Cars 2-7 go straight. The turn ban is gone; the minimum-speed invariant remains. Keep the 8 m/s
-  turn limit, per-frame steering, seed 111 and priority order unchanged for the comparison.
+  turn limit and priority order unchanged for comparisons. Steering and goal: see the current state above.
 - After native generation, [morty.py](morty.py) calls `install_junction_zones` for each task-11
   priority package before solving, except during dry replay. **Native generation alone does not
   install the zones.** Use the Python driver, not a standalone native package, for this experiment.
@@ -80,29 +112,28 @@ evaluation describe the straight-only baseline, not the current overlay.
   With zones, no plan had overlaps over 0.1 m; without, every plan did (6-33 per plan). Each no-zone crash
   involves a turning car. With zones, turning cars were observed at up to 17 units per step (8.5 m/s) in the turn.
   Car 1 (seed 112) was recycled without its exit being sampled; car 0 (seed 114) had just entered its turn.
-- **Open: the seed 114 crash is not a turn conflict.** Cars 3 and 7 both go straight and are on approach section 2.
+- **The seed 114 crash is not a turn conflict.** Cars 3 and 7 both go straight and are on approach section 2.
   Car 3 stands at 335 between two lanes (`lane_b1` and `lane_b2`); car 7 is at 325 in `lane_b2` with v=27. The plan
-  lets car 7 pass to 349 within one step while car 3 clears `lane_b2` in that same step. Both planned states
-  are free of overlap, so the likely cause is contact between states. This pair has no zones.
+  lets car 7 pass to 349 within one step. This pair has no zones. See the current state above for the cause.
 
-### Resume here
+### How to run an experiment
 
-Steps 1-3 are done for seed 111 up to cycle 40. Seeds are set with `!UCD_START_SEED`
-in the root template. Next: forbid passing a car that is still leaving the lane, then replay seed 114 and try more seeds.
+1. Use an isolated worktree: `git worktree add --detach <folder> HEAD`, then copy `bin` and `external/win32` into it
+   (Linux: the native library and `external/linux64`). Morty refuses to start if `examples/exp*` output folders exist;
+   move them away between runs. Changed templates invalidate the native model cache automatically.
+2. In that worktree's [root template](envmodel_config.tpl.json) set `!UCD_START_SEED` and `!UCD_STEPS_PER_RUN`.
+   Keep `!UCD_MIN_ITERATIONS` at 0, otherwise a run that ends early continues with the next seed.
+3. Run `python -u probe.py` from the worktree root. `NOZONES=1` in the environment skips the zones for comparison.
+   Run sequentially: parallel solvers distort the timings. 20 cycles take 7-12 minutes with zones on this machine.
+4. Each `PROBE` line is JSON: `seed`, one-based `cycle`, `selected` priority (`null`: no new plan), `config`,
+   `overlaps_after_init` (planned overlaps over 0.1 m), `cars` (cars 0 and 1 as observed: section, from, to, position, v),
+   `all` (per planned state 0-3 and car: section, position, v, lane coordinate), `plan0` (car 0 only),
+   `world` (after the step: x, y, heading, speed, length, width) and `crashed`.
+   4 units are 1 m; 2 units per step are 1 m/s. Lane coordinates count half lanes.
+5. To replay a saved query, take the INIT lines from `main.smv`; `main_live.smv` can hold stale ones.
 
-1. Use an isolated checkout of the current branch with a matching native library and executable
-   nuXmv. The probe does not pass `--press` or `--force`; Morty refuses existing output directories.
-2. Set `!UCD_STEPS_PER_RUN` to 12 only in the isolated [root template](envmodel_config.tpl.json).
-   From the repository root run `python3 -u probe.py`. Each `PROBE` line contains JSON with a
-   one-based `cycle`, zero-based `selected` priority (`null` on blind steps), and `crashed` car IDs
-   **after** the simulation step. For a plan, `config` names the package, `overlaps_after_init`
-   counts car-pair overlaps deeper than 0.1 m across all future states, and `cars` gives the
-   pre-step observations for cars 0 and 1 as `[on_straight_section, traversion_from, traversion_to, abs_pos]`.
-3. Compare cars 1 and 2 at cycle 7 with the no-zone run. Confirm both cars actually turn and
-   reach their assigned exits. Extend through recycling if necessary. If a crash occurs, distinguish
-   planned overlap, between-step contact, tracking error and blind fallback before tuning anything.
-   Record cold/warm startup and selected sizes, then update the evaluation. Only then broaden to
-   other seeds or change lane-change policy, goals or route assignment.
+On this machine, `E:/Bosch/vfm-zones-probe` holds such a worktree with the logs and saved packages (`batch/`,
+`s114_replay.log`). It is not needed to continue. It lacks `0f22ed7`, so it still uses the earlier steering and goal.
 
 ## Handoff: Route-aware Live Loop
 
