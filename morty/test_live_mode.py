@@ -1721,6 +1721,19 @@ class LiveModeTests(unittest.TestCase):
             vehicle.step(1.0 / 60.0)
         self.assertLess(float(np.hypot(vehicle.position[0] - 4.0, vehicle.position[1] - 1.0)), 0.15)
 
+    def test_slow_angled_car_still_advances_during_a_lane_change(self):
+        junction = self.junction_geometry()
+        measure = lambda x, y, heading, point: helper.distance_to_plan_point(
+            [1, x, y, 0, 0, heading], point, junction.frames, junction.section_lengths, junction.lat_center, 6.0)
+        # Car 3 of seed 114 on section 2 (driving along +y): it points away from its target lane and got stuck there.
+        x, y, heading, target = 116.9, -27.38, 1.27, (115.0, -26.75)
+        own_heading = (target[0] - x) * helper.math.cos(heading) + (target[1] - y) * helper.math.sin(heading)
+        self.assertLess(own_heading, 0.1)
+        self.assertAlmostEqual(measure(x, y, heading, target), 0.63 / helper.math.cos(helper.math.pi / 2 - heading))
+        # Without an angle only the progress along the road counts; inside a turn the car's own heading does.
+        self.assertAlmostEqual(measure(117.0, -30.0, helper.math.pi / 2, (115.0, -26.0)), 4.0)
+        self.assertAlmostEqual(measure(110.0, 5.0, 0.5, (110.0 + 2 * helper.math.cos(0.5), 5.0 + 2 * helper.math.sin(0.5))), 2.0)
+
     def test_own_control_state_follows_a_car_through_its_turn(self):
         # An even car after its right turn: on section 3, heading +90 degrees, 6 m/s; its next plan point 3 m ahead.
         observation = (1.0, 111.0, 30.0, 0.0, 6.0, math.pi / 2)

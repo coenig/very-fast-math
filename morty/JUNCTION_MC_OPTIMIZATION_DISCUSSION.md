@@ -15,21 +15,31 @@ the straight-only baseline, not the current overlay.
 | Unavoidable overspeed may enter a turn under full braking | `a3036fd` |
 | A locked debug PDF no longer aborts a run | `ca11c9a` |
 | Zones drawn in the simulation, planned boxes follow the curve; colors of overlapping zones blend | `5cf30aa`, `29923d9` |
+| Slow, angled cars advance during a lane change (cause of the seed 114 crash) | the commit that adds `distance_to_plan_point` |
 
 **Configuration.** All closed-loop results below use the current settings: per-frame steering
 (`UCD_STEER_EVERY_FRAME` true, `UCD_HEADING_ADAPTATION` 0) and the goal `abs_pos > 5`. `0f22ed7` changed them briefly
 and was reverted to proceed in small steps.
 
-**In progress: the crash of cars 3 and 7 (seed 114, cycle 17).** The first diagnosis, contact between two planned
-states, was wrong. The observed state of cycle 17 already violates the model's distance rule: both cars are on
-section 2, 10 units (2.5 m) apart, and share `lane_b2`. The model exempts the observation, so a passing rule in
-cycle 17 would come too late. Compare the plan of cycle 16 with the observation of cycle 17 to tell a tracking error
-from a plan that already allowed it. The extended probe logs this (`all`, `world`). No rule has been changed yet.
+**Cause of the seed 114 crash (cars 3 and 7, cycle 17): a control bug, not the plan.** The acceleration came from the
+distance to the next plan point projected on the car's own heading. Car 3 stood at an angle, pointing away from its
+target lane, so the progress along the road and the lateral offset canceled out (0.04-0.06 m instead of 0.63-0.68 m).
+The formula reproduces its observed speeds to about 0.01 m/s in most cycles. Every plan from cycle 14 on let it clear
+the lane within one step, but it stayed between the lanes, and car 7 closed in on a lane that never became free.
+Slow cars without a lane change followed their plans exactly.
+
+Fix: `distance_to_plan_point` in `morty_helper.py` measures along the road on straight sections and along the car's
+heading in turns. Unit test: `test_slow_angled_car_still_advances_during_a_lane_change`. **Not yet confirmed in the
+closed loop**: seeds 114 and 111-113 have to be rerun for 20 cycles with zones. All runs recorded below predate the fix.
+`evaluate_turn_control.py` still has its own copy of the old distance measure.
+
+Two gaps in the model are not fixed: it assumes a lane change of 2 m within one step even at walking speed, and its
+rule against jumping over another car only checks a shared lane after the step, not before it.
 
 **Agreed order of work**
 
-1. Explain and fix the seed 114 crash. An ordinary lane-change or distance rule belongs directly in
-   `EnvModel_Behavior_Nonego.tpl`. Test it on a saved query first, then replay the seed.
+1. Confirm the seed 114 fix in the closed loop. If cars still get too close, tighten the two model gaps above directly
+   in `EnvModel_Behavior_Nonego.tpl`; test on a saved query first, then replay the seed.
 2. Run more seeds with and without zones.
 3. Move the zone rules into the template. Python then only computes the intervals before generation and passes them
    as parameters without whitespace, so nothing is appended afterwards and the native cache covers the zones.
@@ -41,6 +51,7 @@ A marker for models that allow turns but have no zones was considered and declin
 
 - The driven trajectories are very volatile and should become smoother. `0f22ed7` tried steering once per policy step
   with a heading adaptation of -0.5; its effect on safety was not measured. Look for a more direct solution first.
+  The wrong distance measure fixed above may have contributed, because it also distorted the speed in lane changes.
 - A goal of `abs_pos > 12` keeps cars on their exit section a little longer before recycling. This is cosmetic.
 
 ### What runs now
@@ -79,7 +90,8 @@ A marker for models that allow turns but have no zones was considered and declin
   tracking, recycling or live performance.
 - **Windows re-check at `53acaef`, no code changes.** All five zone tests pass, including the nuXmv one.
   The full `python -m unittest morty.test_live_mode` run is not clean there: 157 tests, 1 failure,
-  3 errors, 14 skipped, mostly because the native library was not found. Not yet diagnosed:
+  3 errors, 14 skipped, mostly because the native library was not found. The errors need
+  symlink permission and `os.killpg`, which Windows lacks; the failure is not diagnosed:
   `test_recorded_cycle_frame_updates_real_video_buffer` (failure),
   `test_central_only_evaluation_snapshot_preserves_opt_out` and
   `test_evaluation_cleans_up_interrupted_and_timed_out_trials` (errors).

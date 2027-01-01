@@ -494,6 +494,20 @@ def own_control_state(observation):
     frame of a section it follows the car through a turn; on a straight road both give the same steering."""
     return control_state((float(observation[5]), float(observation[1]), float(observation[2])), 0.0, observation)
 
+def distance_to_plan_point(observation, point, section_frames, section_lengths, lat_center, road_half_width):
+    """Distance in m that a forward-driving junction car has to cover along its heading to reach a plan point.
+
+    On a straight section the progress along the road counts, corrected for the car's angle to it. The projection on
+    the heading would mix in the lateral offset of a lane change: a slow car that points away from its target lane
+    would measure no distance and never start. In a turn the projection on the car's own heading is used."""
+    heading = float(observation[5])
+    for section, frame in section_frames.items():
+        x, y = world_to_frame(frame, observation[1], observation[2], lat_center)
+        alignment = math.cos(heading - frame[0])
+        if 0.0 <= x <= section_lengths[section] and abs(y - lat_center) <= road_half_width and alignment > 0.5:
+            return (world_to_frame(frame, point[0], point[1], lat_center)[0] - x) / alignment
+    return world_to_frame((heading, float(observation[1]), float(observation[2])), point[0], point[1], 0.0)[0]
+
 def pure_pursuit_steering(target_y, ego_y, heading, distance, wheelbase, min_lookahead, backward=1):
     """Steering angle in rad, clipped to the action range [-1, 1], of the pure-pursuit curvature law
     delta = atan(2 L sin(alpha) / L_d) towards a target `distance` m ahead (at least `min_lookahead`) at the lateral

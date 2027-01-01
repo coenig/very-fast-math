@@ -103,7 +103,7 @@ from .morty_helper import (
     clear_previous_plans, randomize_until_collision_free, shortcut_bmc_bound, shortcut_spec, evaluate_success_condition,
     save_simulation_snapshot,
     IDENTITY_FRAME, fixed_section_frames, fixed_section_lengths, frame_to_world, world_to_frame,
-    control_state, own_control_state, pure_pursuit_steering, FrameSteering,
+    control_state, own_control_state, distance_to_plan_point, pure_pursuit_steering, FrameSteering,
     future_point_world_coords, last_matching_future_point,
     junction_exits, junction_recycling_due, place_junction_wave, recycle_junction_vehicles, reset_world_surface_camera,
     install_window_close_handler, install_x11_io_error_hook,
@@ -1087,7 +1087,7 @@ for run_id, seedo in scheduler:
 
         viz_state.pos_to_draw.clear()
         coords_for_pp = [(0, 0)] * nonegos
-        # Signed longitudinal distance [m] (along the heading) to the immediate next MC
+        # Signed longitudinal distance [m] (along the heading, see distance_to_plan_point) to the immediate next MC
         # trajectory point; used in MCIMMEDIATE mode to compute the exact acceleration.
         accel_target_dist = [None] * nonegos
         # Each MC point occurs twice in the trace: indices 0/1 are the point the car is
@@ -1166,7 +1166,10 @@ for run_id, seedo in scheduler:
                     if not args.live:
                         print(f"Step {i}, Car {j}: abspos={abspos}, latpos={latpos}, coord={coord}")
                 if i == 2: # Immediate next distinct point (one MC step ahead).
-                    accel_target_dist[j] = (frame_x - controls[j].x) * egos_backward[j]
+                    accel_target_dist[j] = (
+                        distance_to_plan_point(obs[j][0], coord, section_frames, section_lengths, lat_center,
+                                               LANE_WIDTH_HE * num_actual_lanes / 2.0)
+                        if exp_num == 11 and egos_backward[j] == 1 else (frame_x - controls[j].x) * egos_backward[j])
 
         # EO Find future positions.
 
