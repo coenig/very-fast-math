@@ -830,12 +830,17 @@ ASSIGN
           @{@{
              @(
           INVAR veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] = 1 -> veh___6[i]9___.lane_single;
-          -- An observed overspeed on a connector must decrease until it reaches the limit.
+          -- An observed overspeed on a connector must decrease until it reaches the limit. A connector may only be entered
+          -- with overspeed if it is unavoidable, i.e., after nothing but full braking since the observed state.
+          VAR veh___6[i]9___.only_full_braking_[sec]_to_[sec2] : boolean;
+          ASSIGN init(veh___6[i]9___.only_full_braking_[sec]_to_[sec2]) := TRUE;
+          next(veh___6[i]9___.only_full_braking_[sec]_to_[sec2]) := veh___6[i]9___.only_full_braking_[sec]_to_[sec2] & next(veh___6[i]9___.v) = veh___6[i]9___.v + a_min;
           TRANS next(veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2]) = 1 ->
              (next(veh___6[i]9___.v) <= @{connector_max_speed_[sec]_[sec2]}@.scriptVar.velocityWorldToEnvModelConst
               | (veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] = 1
                  & veh___6[i]9___.v > @{connector_max_speed_[sec]_[sec2]}@.scriptVar.velocityWorldToEnvModelConst
-                 & next(veh___6[i]9___.v) < veh___6[i]9___.v));
+                 & next(veh___6[i]9___.v) < veh___6[i]9___.v)
+              | (veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] = 0 & next(veh___6[i]9___.only_full_braking_[sec]_to_[sec2])));
              )@
              @(
           INVAR (veh___6[i]9___.is_traversing_from_sec_[sec]_to_sec_[sec2] = 1) -> (veh___6[i]9___.v <= @{20}@.velocityWorldToEnvModelConst & veh___6[i]9___.lane_single);

@@ -1841,6 +1841,45 @@ class LiveModeTests(unittest.TestCase):
         # An observed overspeed on the turn must decrease towards the same limit.
         self.assertIn('veh___609___.v > 12 & next(veh___609___.v) < veh___609___.v', ' '.join(slow.split()))
 
+    @unittest.skipUnless(Path('bin/VFM_MAIN_LIB.dll' if os.name == 'nt' else 'lib/libvfm.so').exists()
+                         and Path('external/win32/nuXmv.exe' if os.name == 'nt' else 'external/linux64/nuXmv').exists(),
+                         'native library or nuXmv not available')
+    def test_junction_turn_entry_tolerates_only_unavoidable_overspeed(self):
+        from .evaluate_location_state import generate_model, load_library
+        from .evaluate_turn_encodings import FIXTURE, allowed_sections_heap
+        from .persistent_solver import PersistentSolverPool
+
+        config = json.loads((FIXTURE / 'expanded_config.json').read_text())['_config_vehlen=9_vehwidth=9']
+        config = dict(config, NONEGOS=2, NONEGO_ALLOWED_SECTIONS=allowed_sections_heap({0: [0, 3], 1: [2, 3]}),
+                      UCD_JUNCTION_TURN_MAX_SPEED=6)
+        generated = generate_model(load_library(), config, compact=True)
+        rule = re.search(r'VAR veh___609___\.only_full_braking_0_to_3 : boolean;.*?TRANS .*?;', generated, re.S).group()
+        connector = 'veh___609___.is_traversing_from_sec_0_to_sec_3'
+        model = ('MODULE EnvModel\nVAR cnt : integer;\nINIT cnt = 0;\nTRANS next(cnt) = cnt + 1;\nDEFINE a_min := -3;\n'
+                 f'VAR veh___609___.v : integer;\nVAR {connector} : 0..1;\nINIT {connector} = 0;\n'
+                 'TRANS next(veh___609___.v) >= veh___609___.v - 3 & next(veh___609___.v) <= veh___609___.v + 3;\n' + rule)
+        with TemporaryDirectory() as folder:
+            package = Path(folder)
+            (package / 'EnvModel.smv').write_text(model)
+            pool = PersistentSolverPool('external')
+            self.addCleanup(pool.close)
+
+            def can_enter(start, step, speed):
+                (package / 'main.smv').write_text(
+                    '#include "EnvModel.smv"\nMODULE main\nVAR env : EnvModel;\n'
+                    f'-- INIT CONSTRAINTS\nINIT env.veh___609___.v = {start};\n-- EO INIT CONSTRAINTS\n'
+                    f'VAR before : 0..1;\nASSIGN next(before) := env.{connector};\n'
+                    f'INVARSPEC !(env.cnt = {step} & before = 0 & env.{connector} = 1 & env.veh___609___.v = {speed});\n')
+                output = pool.check(package, f'msat_check_invar_bmc -i -a falsification -k {step}')
+                self.assertTrue('is false' in output or 'no counterexample found' in output, output)
+                return 'is false' in output
+
+            # The limit is 12 units per step, full braking is 3 per step.
+            self.assertTrue(can_enter(20, 2, 14))
+            self.assertFalse(can_enter(20, 2, 15))
+            self.assertFalse(can_enter(17, 3, 14))  # only reachable by accelerating first
+            self.assertTrue(can_enter(17, 3, 12))
+
     @unittest.skipUnless(Path('lib/libvfm.so').exists() and os.name != 'nt', 'native library not available')
     def test_junction_model_connector_lengths_follow_the_simulations_lanes(self):
         from .evaluate_location_state import generate_model, load_library
