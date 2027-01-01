@@ -30,9 +30,7 @@ std::shared_ptr<Term> TermPlus::getInvPattern(int argNum)
 
 float TermPlus::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return evalSimple(varVals, std::plus<float>(), 0, 0, parser, suppress_sideeffects);
 }
@@ -68,14 +66,6 @@ std::set<MetaRule> vfm::TermPlus::getSimplificationRules(const std::shared_ptr<F
 
    return vec;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermPlus::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   lambda_vno lambda = [](asmjit::x86::Compiler& cc, x86::Xmm& x, x86::Xmm& y) {cc.addss(x, y);};
-   return subAssemblyVarnumOps(cc, d, lambda);
-}
-#endif
 
 TermPlus::TermPlus(const std::vector<std::shared_ptr<Term>>& opds) : TermArith(opds)
 {

@@ -1,4 +1,5 @@
 #include "static_helper.h"
+#include "parser.h"
 #include "geometry/bezier_functions.h"
 #include "model_checking/mc_types.h"
 #include "model_checking/mc_workflow.h"
@@ -24,6 +25,211 @@ static uint64_t fnv1a64(const std::string& s) {
         h *= 0x100000001b3ULL;
     }
     return h;
+}
+
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(__ILP32__)
+constexpr bool expect_native_jit = true;
+#else
+constexpr bool expect_native_jit = false;
+#endif
+
+TEST(FormulaJit, ReusesCodeWithLiveVariablesAndResetsBindings) {
+    using namespace vfm;
+    auto data = std::make_shared<DataPack>();
+    auto other = std::make_shared<DataPack>();
+    data->addOrSetSingleVal("x", 4);
+    other->addOrSetSingleVal("x", 9);
+    auto formula = MathStruct::parseMathStruct("sqrt(x) + (x * 2)");
+    auto reference = formula->copy();
+    formula->createAssembly(data);
+    ASSERT_EQ(formula->isAssemblyCreated(), expect_native_jit);
+    EXPECT_FLOAT_EQ(formula->eval(data), reference->eval(data));
+    data->addOrSetSingleVal("x", 16);
+    EXPECT_FLOAT_EQ(formula->eval(data), 36);
+    EXPECT_FLOAT_EQ(formula->eval(other), 21);
+    formula->createAssembly(other, nullptr, true);
+    other->addOrSetSingleVal("x", 25);
+    EXPECT_FLOAT_EQ(formula->eval(other), 55);
+    formula->resetAssembly();
+    EXPECT_FALSE(formula->isAssemblyCreated());
+    EXPECT_FLOAT_EQ(formula->eval(data), 36);
+}
+
+TEST(FormulaJit, CompilesLoopOperandsWithoutRunningSideEffects) {
+    using namespace vfm;
+    auto data = std::make_shared<DataPack>();
+    data->addOrSetSingleVal("x", 0);
+    auto condition = _sm(_var("x"), _val(3));
+    auto assignment = _set("x", _plus(_var("x"), _val(1)));
+    auto loop = _while(condition, assignment);
+    loop->createAssembly(data);
+    EXPECT_FALSE(loop->isAssemblyCreated());
+    EXPECT_FLOAT_EQ(data->getSingleVal("x"), 0);
+    EXPECT_EQ(condition->isAssemblyCreated(), expect_native_jit);
+    EXPECT_EQ(assignment->isAssemblyCreated(), expect_native_jit);
+    loop->eval(data);
+    EXPECT_FLOAT_EQ(data->getSingleVal("x"), 3);
+    loop->resetAssembly();
+    EXPECT_FALSE(condition->isAssemblyCreated());
+    EXPECT_FALSE(assignment->isAssemblyCreated());
+}
+
+TEST(FormulaJit, NestedHeapReadsMatchInterpretedRecursion) {
+    using namespace vfm;
+    auto data = std::make_shared<DataPack>();
+    const int array = data->reserveHeap(1);
+    const int row = data->reserveHeap(2);
+    const int indices = data->reserveHeap(2);
+    data->setHeapLocation(array, row);
+    data->setHeapLocation(row + 1, 42);
+    data->setHeapLocation(indices, 0);
+    data->setHeapLocation(indices + 1, 1);
+    auto nested = _Get(_Get(_val(array), _val(0)), _Get(_val(indices), _val(1)));
+    auto recursive = SingletonFormulaParser::getInstance()->termFactory("Getk", {_val(array), _val(indices), _val(2)});
+    nested->createAssembly(data);
+    recursive->createAssembly(data);
+    EXPECT_EQ(nested->isAssemblyCreated(), expect_native_jit);
+    EXPECT_FALSE(recursive->isAssemblyCreated());
+    EXPECT_FLOAT_EQ(recursive->eval(data), 42);
+    EXPECT_FLOAT_EQ(nested->eval(data), 42);
+    data->setHeapLocation(row + 1, 17);
+    EXPECT_FLOAT_EQ(nested->eval(data), 17);
+    data->setHeapLocation(row, 23);
+    data->setHeapLocation(indices + 1, 0);
+    EXPECT_FLOAT_EQ(nested->eval(data), 23);
+}
+
+#ifndef DISALLOW_EXTERNAL_ASSOCIATIONS
+TEST(FormulaJit, ReadsLiveArraysAndExternalValues) {
+    using namespace vfm;
+    bool enabled = true;
+    char offset = -3;
+    float index = 1;
+    auto data = std::make_shared<DataPack>();
+    data->associateSingleValWithExternalBool("enabled", &enabled);
+    data->associateSingleValWithExternalChar("offset", &offset);
+    data->associateSingleValWithExternalFloat("index", &index);
+    data->addArrayAndOrSetArrayVal(".samples", 1, 12.5f, ArrayMode::floats);
+    auto value = _plus(_arr(".samples", _var("index")), _var("offset"));
+    auto formula = _plus(_arrlen(".samples"), _mult(_var("enabled"), value));
+    auto reference = formula->copy();
+    formula->createAssembly(data);
+    ASSERT_EQ(formula->isAssemblyCreated(), expect_native_jit);
+    EXPECT_FLOAT_EQ(formula->eval(data), reference->eval(data));
+    data->addArrayAndOrSetArrayVal(".samples", 10000, 1.5f);
+    index = 10000;
+    offset = 2;
+    EXPECT_FLOAT_EQ(formula->eval(data), reference->eval(data));
+    index = -1;
+    EXPECT_FLOAT_EQ(formula->eval(data), reference->eval(data));
+    enabled = false;
+    EXPECT_FLOAT_EQ(formula->eval(data), reference->eval(data));
+}
+#endif
+
+TEST(FormulaJit, MatchesInterpreterForCompoundsAndFloatingPointEdges) {
+    using namespace vfm;
+    auto data = std::make_shared<DataPack>();
+    data->addOrSetSingleVal("x", 4);
+    for (auto formula : {_not(_gr(_var("x"), _val(0))), _mod(_var("x"), _val(0.3f)),
+                         _rsqrt(_var("x")), _and(_val(0), _var("x")), _or(_var("x"), _val(1)),
+                         _eq(_var("x"), _val(4)), _neq(_val(0), _var("x")),
+                         _pow(_var("x"), _val(0.5f)), _pow(_val(2), _var("x")), _ln(_var("x")),
+                         _sin(_var("x")), _cos(_var("x")), _tan(_var("x")), _asin(_div(_var("x"), _val(8))),
+                         _acos(_var("x")), _atan(_var("x"))}) {
+        auto reference = formula->copy();
+        formula->createAssembly(data);
+        ASSERT_EQ(formula->isAssemblyCreated(), expect_native_jit) << formula->serialize();
+        for (float x : {4.0f, -2.5f, 0.0f, std::numeric_limits<float>::quiet_NaN()}) {
+            data->addOrSetSingleVal("x", x);
+            const float expected = reference->eval(data);
+            const float actual = formula->eval(data);
+            if (std::isnan(expected)) EXPECT_TRUE(std::isnan(actual));
+            else EXPECT_FLOAT_EQ(actual, expected);
+        }
+    }
+}
+
+TEST(FormulaJit, SideEffectsMatchInterpreter) {
+    using namespace vfm;
+    auto parser = SingletonFormulaParser::getInstance();
+    const auto make_data = [] {
+        auto data = std::make_shared<DataPack>();
+        data->addOrSetSingleVal("x", 3);
+        data->addOrSetSingleVal("y", 0);
+        return data;
+    };
+    // Operands run left to right, "%" runs its divisor first, and compound arguments run once.
+    for (const std::string text : {"set(@x, 2) ** x", "set(@x, 2) % set(@x, 5)", "square(set(@y, y + 1))",
+                                   "@y = malloc(2); Set(y, 1, x * 2); Get(y, 1) + free(2)"}) {
+        auto interpreted_data = make_data();
+        auto compiled_data = make_data();
+        const auto initial_heap_size = compiled_data->getUsedHeapSize();
+        auto interpreted = MathStruct::parseMathStruct(text, parser);
+        auto compiled = interpreted->copy();
+        compiled->createAssembly(compiled_data, parser);
+        ASSERT_EQ(compiled->isAssemblyCreated(), expect_native_jit) << text;
+        for (int i = 0; i < 2; ++i) {
+            EXPECT_FLOAT_EQ(compiled->eval(compiled_data, parser), interpreted->eval(interpreted_data, parser)) << text;
+            EXPECT_EQ(compiled_data->getUsedHeapSize(), initial_heap_size) << text;
+            EXPECT_EQ(compiled_data->getVfmMemory(), interpreted_data->getVfmMemory()) << text;
+        }
+    }
+}
+
+TEST(FormulaJit, PrintsHeapAndNumericValuesInOrder) {
+    using namespace vfm;
+    auto data = std::make_shared<DataPack>();
+    const int address = data->reserveHeap(2);
+    data->setHeapLocation(address, 'O');
+    data->setHeapLocation(address + 1, 'K');
+    const float begin = static_cast<float>(address);
+    auto formula = _plus(_print(_val(begin), _val(2)), _print(_val(7), _val(-1)));
+    formula->createAssembly(data);
+    ASSERT_EQ(formula->isAssemblyCreated(), expect_native_jit);
+
+    float result = 0;
+    testing::internal::CaptureStdout();
+    EXPECT_NO_THROW(result = formula->eval(data));
+    const auto output = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(output, "OK7");
+    EXPECT_FLOAT_EQ(result, begin + 7);
+}
+
+TEST(FormulaJit, SuppressedSideEffectsAreNotWritten) {
+    using namespace vfm;
+    auto parser = SingletonFormulaParser::getInstance();
+    auto data = std::make_shared<DataPack>();
+    data->addOrSetSingleVal("x", 1);
+    auto formula = MathStruct::parseMathStruct("set(@x, x + 1)", parser);
+    formula->createAssembly(data, parser);
+    ASSERT_EQ(formula->isAssemblyCreated(), expect_native_jit);
+    EXPECT_FLOAT_EQ(formula->eval(data, parser, true), 2);
+    EXPECT_FLOAT_EQ(data->getSingleVal("x"), 1);
+    EXPECT_FLOAT_EQ(formula->eval(data, parser), 2);
+    EXPECT_FLOAT_EQ(data->getSingleVal("x"), 2);
+}
+
+TEST(FormulaJit, HelperExceptionsStopTheFormula) {
+    using namespace vfm;
+    auto parser = SingletonFormulaParser::getInstance();
+    auto data = std::make_shared<DataPack>();
+    data->addOrSetSingleVal("x", 0);
+    data->addOrSetSingleVal("y", 0);
+    data->addOrSetSingleVal("address", -5);
+    auto formula = MathStruct::parseMathStruct("set(@x, 1); set(@y, Get(address, 0)); set(@x, 2)", parser);
+    formula->createAssembly(data, parser);
+    ASSERT_EQ(formula->isAssemblyCreated(), expect_native_jit);
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_THROW(formula->eval(data, parser), std::out_of_range);
+        EXPECT_FLOAT_EQ(data->getSingleVal("x"), 1);
+        EXPECT_FLOAT_EQ(data->getSingleVal("y"), 0);
+    }
+    const int address = data->reserveHeap(1);
+    data->setHeapLocation(address, 42);
+    data->addOrSetSingleVal("address", static_cast<float>(address));
+    EXPECT_FLOAT_EQ(formula->eval(data, parser), 2);
+    EXPECT_FLOAT_EQ(data->getSingleVal("y"), 42);
 }
 
 // This is the big block of vfm system tests, all executed as one big gtest blob.

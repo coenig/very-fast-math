@@ -17,6 +17,7 @@ set(VFM_MAIN_SOURCES
    dat_src_arr_null.cpp
    dat_src_arr_readonly.cpp
    equation.cpp
+   formula_jit.cpp
    fsm_singleton_generator.cpp
    fsm_transition.cpp
    fsm_resolver.cpp
@@ -191,7 +192,7 @@ if(UNIX)
         ${VFM_MAIN_SOURCES}
     )
 
-    target_link_libraries(VFM_MAIN_LIB fltk fltk_images stdc++fs asmjit)
+    target_link_libraries(VFM_MAIN_LIB fltk fltk_images stdc++fs)
 else()
     set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
     add_library(
@@ -199,7 +200,7 @@ else()
         ${VFM_MAIN_SOURCES}
      "interpreter_terminal.cpp")
     target_compile_definitions(VFM_MAIN_LIB PRIVATE VFM_EXPORTS)
-    target_link_libraries(VFM_MAIN_LIB fltk fltk_images asmjit)
+    target_link_libraries(VFM_MAIN_LIB fltk fltk_images)
 endif()
 
 add_subdirectory(fltk)

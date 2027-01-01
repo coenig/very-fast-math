@@ -22,10 +22,6 @@ OperatorStructure TermWhileLimited::getOpStruct() const
 
 float TermWhileLimited::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
-
    std::shared_ptr<Term> condition_term = getOperands()[0];
    std::shared_ptr<Term> body_term = getOperands()[1];
    std::shared_ptr<Term> limit_term = getOperands()[2];
@@ -56,13 +52,6 @@ float TermWhileLimited::eval(const std::shared_ptr<DataPack>& varVals, const std
 
    return result;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermWhileLimited::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 TermWhileLimited::TermWhileLimited(const std::vector<std::shared_ptr<Term>>& opds) : TermArith(opds)
 {

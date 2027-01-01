@@ -23,25 +23,19 @@ OperatorStructure TermDelete::getOpStruct() const
 
 float TermDelete::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
-   float cells_to_delete = getOperands()[0]->eval(varVals, parser, suppress_sideeffects);
+   return release(*varVals, getOperands()[0]->eval(varVals, parser, suppress_sideeffects));
+}
 
+float TermDelete::release(DataPack& data, const float cells_to_delete)
+{
    if (cells_to_delete > 0) {
-      return varVals->deleteHeapCells(cells_to_delete);
+      return data.deleteHeapCells(cells_to_delete);
    }
 
    return 0;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermDelete::createSubAssembly(asmjit::x86::Compiler & cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 bool vfm::TermDelete::hasSideeffectsThis() const
 {

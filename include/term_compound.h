@@ -46,17 +46,7 @@ class TermCompound final : public Term
 public:
    const static OperatorStructure term_compound_my_struct_;
 
-   /// Note that the eval function and the createSubAssembly function
-   /// are implemented using completely different algorithms.
-   /// This is due to the former approach not being easily transferrable
-   /// to the latter. As a positive side effect, the two functions
-   /// can be used in tests to control each other, both yielding the same
-   /// result indicating a strong assurance that the calculation is correct.
    float eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser = nullptr, const bool suppress_sideeffects = false) override;
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) override;
-#endif
-
    bool isOverallConstant(const std::shared_ptr<std::vector<int>> non_const_metas = nullptr,
       const std::shared_ptr<std::set<std::shared_ptr<MathStruct>>> visited = nullptr) override;
 

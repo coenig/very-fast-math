@@ -21,10 +21,6 @@ OperatorStructure TermFuncEval::getOpStruct() const
 
 float TermFuncEval::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
-
    int func_address = getOperands()[0]->eval(varVals, parser, suppress_sideeffects);
 
    if (!parser->isFunctionDeclared(func_address)) {
@@ -50,13 +46,6 @@ float TermFuncEval::eval(const std::shared_ptr<DataPack>& varVals, const std::sh
 
    return act_func->eval(varVals, parser, suppress_sideeffects);
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermFuncEval::createSubAssembly(asmjit::x86::Compiler & cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 std::shared_ptr<Term> TermFuncEval::copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied) {
    return copySimple<TermFuncEval>(already_copied);

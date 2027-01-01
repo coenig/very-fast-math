@@ -29,23 +29,10 @@ OperatorStructure TermSQRT::getOpStruct() const
 
 float TermSQRT::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    return sqrtf(getOperands()[0]->eval(varVals, parser, suppress_sideeffects));
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermSQRT::createSubAssembly(asmjit::x86::Compiler & cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   lambda_so lambda = [](asmjit::x86::Compiler& cc, x86::Xmm& x) {
-      cc.sqrtss(x, x);
-   };
-
-   return subAssemblySingleOp(cc, d, lambda);
-}
-#endif
 
 std::shared_ptr<Term> TermSQRT::copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied) {
    return copySimple<TermSQRT>(already_copied);

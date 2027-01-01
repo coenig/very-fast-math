@@ -172,7 +172,7 @@ InputParser createInputParser(int argc, char* argv[])
     input.addDefaultValue(CMD_CREATE_PDF, "true");
     input.addDefaultValue(CMD_EXCLUDE_DIRS, "git,build,*deprecated*");
     input.addDefaultValue(CMD_EXCLUDE_PATTERNS, "");
-    input.addDefaultValue(CMD_EXCLUDE_REG, "daddy,vfc,asmjit");
+    input.addDefaultValue(CMD_EXCLUDE_REG, "daddy,vfc");
     input.addDefaultValue(CMD_FOLDER_INTERMEDIATE, "external/dc_temp");
     input.addDefaultValue(CMD_FOLDERS_MIGRATED, "components,staging");
     input.addDefaultValue(CMD_INCLUDE_COMMAND, "#include");

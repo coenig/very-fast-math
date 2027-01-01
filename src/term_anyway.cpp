@@ -22,10 +22,6 @@ OperatorStructure TermAnyway::getOpStruct() const
 
 float TermAnyway::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
-
    return -std::numeric_limits<float>::infinity();
 }
 
@@ -40,13 +36,6 @@ std::shared_ptr<Term> TermAnyway::copy(const std::shared_ptr<std::map<std::share
    ptr->setChildrensFathers(false, false);
    return ptr;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermAnyway::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
 
 std::shared_ptr<TermAnyway> vfm::TermAnyway::toTermAnywayIfApplicable()
 {

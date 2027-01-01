@@ -28,28 +28,12 @@ OperatorStructure TermNeg::getOpStruct() const
 
 float TermNeg::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    float subresult = getOperands()[0]->eval(varVals, parser, suppress_sideeffects);
    if (subresult == 0) return subresult;
    return -subresult;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermNeg::createSubAssembly(asmjit::x86::Compiler & cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   lambda_so lambda = [](asmjit::x86::Compiler& cc, x86::Xmm& x) {
-      x86::Xmm y = cc.newXmm();
-      cc.mov(asmjit::x86::eax, 0x80000000);
-      cc.movd(y, asmjit::x86::eax);
-      cc.xorps(x, y);
-   };
-
-   return subAssemblySingleOp(cc, d, lambda);
-}
-#endif
 
 std::shared_ptr<Term> TermNeg::copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied) {
    return copySimple<TermNeg>(already_copied);

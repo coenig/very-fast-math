@@ -13,10 +13,6 @@ namespace vfm {
 class TermSin : public TermArith
 {
 protected:
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) override;
-#endif
-
 public:
    const static OperatorStructure my_struct;
 
@@ -32,10 +28,6 @@ public:
 class TermCos : public TermArith
 {
 protected:
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) override;
-#endif
-
 public:
    const static OperatorStructure my_struct;
 
@@ -51,10 +43,6 @@ public:
 class TermTan : public TermArith
 {
 protected:
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) override;
-#endif
-
 public:
    const static OperatorStructure my_struct;
 
@@ -70,10 +58,6 @@ public:
 class TermASin : public TermArith
 {
 protected:
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) override;
-#endif
-
 public:
    const static OperatorStructure my_struct;
 
@@ -89,10 +73,6 @@ public:
 class TermACos : public TermArith
 {
 protected:
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) override;
-#endif
-
 public:
    const static OperatorStructure my_struct;
 
@@ -108,10 +88,6 @@ public:
 class TermATan : public TermArith
 {
 protected:
-#if defined(ASMJIT_ENABLED)
-   std::shared_ptr<x86::Xmm> createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p = nullptr) override;
-#endif
-
 public:
    const static OperatorStructure my_struct;
 

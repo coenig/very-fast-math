@@ -69,7 +69,7 @@ enum class NonDeterminismHandling {
     note_error_on_non_determinism_or_deadlock
 };
 
-constexpr bool USE_ASMJIT_FOR_MUTATION = true;
+constexpr bool USE_JIT_FOR_MUTATION = true;
 
 constexpr float MAX_FLOAT = 200, MIN_FLOAT = -200, STEP_FLOAT = 5;
 
@@ -1522,13 +1522,11 @@ void FSM<F>::addTransition(
    if (steps_at_last_visit_.find(trans->state_source_) == steps_at_last_visit_.end()) steps_at_last_visit_[trans->state_source_] = std::numeric_limits<int>::min();
    if (steps_at_last_visit_.find(trans->state_destination_) == steps_at_last_visit_.end()) steps_at_last_visit_[trans->state_destination_] = std::numeric_limits<int>::min();
 
-#if defined(ASMJIT_ENABLED)
    if (jit_level_ == FSMJitLevel::jit_cond)
    {
        addNote(std::string("Creating assembly for condition... ") + trans->toString());
        trans->condition_->createAssembly(data_, parser_, true);
    }
-#endif
 
    setDefaultStateNameIfUnspecified(trans->state_source_);
    setDefaultStateNameIfUnspecified(trans->state_destination_);
@@ -1979,9 +1977,7 @@ std::shared_ptr<Term> FSM<F>::generateClosedForm()
 {
    closed_form_ = resolver_->generateClosedForm();
 
-#if defined(ASMJIT_ENABLED)
    closed_form_->createAssembly(data_, parser_, true);
-#endif
 
 #if defined(FSM_DEBUG)
    std::cout << "<FSM> Generated closed-form representation: " << *closed_form_ << std::endl;
@@ -3222,9 +3218,7 @@ inline bool FSM<F>::mutateM8ComplexifyCondition()
          ? _and(_true(), rand_trans->condition_)
          : _or(_false(), rand_trans->condition_);
 
-#if defined(ASMJIT_ENABLED)
-      if (USE_ASMJIT_FOR_MUTATION) rand_trans->condition_->createAssembly(data_, parser_, true);
-#endif
+      if (USE_JIT_FOR_MUTATION) rand_trans->condition_->createAssembly(data_, parser_, true);
 
       return true;
    }
@@ -3323,9 +3317,7 @@ inline bool FSM<F>::mutateM9ChangeOperatorInCondition()
       sub_formula_father->setChildrensFathers(true, false);
       rand_trans->condition_ = rand_cond->getOperands()[0];
 
-#if defined(ASMJIT_ENABLED)
-      if (USE_ASMJIT_FOR_MUTATION) rand_trans->condition_->createAssembly(data_, parser_, true);
-#endif
+      if (USE_JIT_FOR_MUTATION) rand_trans->condition_->createAssembly(data_, parser_, true);
       return true;
    }
 
@@ -3357,9 +3349,7 @@ inline bool FSM<F>::mutateM10ChangeConstantInCondition()
          sub_formula->getFather()->replaceOperand(sub_formula->toTermIfApplicable(), _val(new_val));
          rand_trans->condition_ = rand_cond->getOperands()[0];
 
-#if defined(ASMJIT_ENABLED)
-         if (USE_ASMJIT_FOR_MUTATION) rand_trans->condition_->createAssembly(data_, parser_, true);
-#endif
+         if (USE_JIT_FOR_MUTATION) rand_trans->condition_->createAssembly(data_, parser_, true);
 
          return true;
       }
@@ -3393,9 +3383,7 @@ inline bool FSM<F>::mutateM11ChangeSensorInCondition()
          sub_formula->getFather()->replaceOperand(sub_formula->toTermIfApplicable(), new_sens);
          rand_trans->condition_ = rand_cond->getOperands()[0];
 
-#if defined(ASMJIT_ENABLED)
-         if (USE_ASMJIT_FOR_MUTATION) rand_trans->condition_->createAssembly(data_, parser_, true);
-#endif
+         if (USE_JIT_FOR_MUTATION) rand_trans->condition_->createAssembly(data_, parser_, true);
 
          return true;
       }
@@ -3416,9 +3404,7 @@ inline bool FSM<F>::helperForRandomConditionChanges(const std::function<void(con
       if (*trigger_break) {
          rand_trans->condition_ = rand_cond->getOperands()[0];
 
-#if defined(ASMJIT_ENABLED)
-         if (USE_ASMJIT_FOR_MUTATION) rand_trans->condition_->createAssembly(data_, parser_, true);
-#endif
+         if (USE_JIT_FOR_MUTATION) rand_trans->condition_->createAssembly(data_, parser_, true);
          
          return true;
       }
@@ -3463,11 +3449,9 @@ inline void FSM<F>::takeOverTopologyFrom(const std::shared_ptr<FSM<F>> other)
    for (const auto& trans : *other->transitions_plain_set_) {
       auto new_cond = trans->condition_->copy();
 
-#if defined(ASMJIT_ENABLED)
       if (trans->condition_->isAssemblyCreated()) {
          new_cond->createAssembly(data_, parser_);
       }
-#endif
 
       auto new_trans = std::make_shared<FSMTransition>(trans->state_source_, trans->state_destination_, new_cond, this->data_);
       addTransition(new_trans);

@@ -22,9 +22,7 @@ OperatorStructure TermLogicAnd::getOpStruct() const
 
 float TermLogicAnd::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    // Last three arguments: Invert only if one operand nan and another one finite and true.
    return evalSimple(varVals, std::logical_and<float>(), 1, 0, parser, suppress_sideeffects, true, true, false);
@@ -48,18 +46,6 @@ std::set<MetaRule> vfm::TermLogicAnd::getSimplificationRules(const std::shared_p
 
    return vec;
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermLogicAnd::createSubAssembly(asmjit::x86::Compiler & cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   lambda_vno lambda = [](asmjit::x86::Compiler& cc, x86::Xmm& x, x86::Xmm& y) {
-      cc.mulss(x, y);
-      xmmCompareTo(cc, x, 0, cmp_not_equal);
-   };
-
-   return subAssemblyVarnumOps(cc, d, lambda);
-}
-#endif
 
 TermLogicAnd::TermLogicAnd(const std::vector<std::shared_ptr<Term>>& opds): TermLogic(opds)
 {

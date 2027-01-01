@@ -145,13 +145,6 @@ bool Equation::resolveTo(const std::function<bool(std::shared_ptr<MathStruct>)>&
    return true;
 }
 
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> vfm::Equation::createSubAssembly(asmjit::x86::Compiler & cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   return nullptr;
-}
-#endif
-
 Equation::Equation(const std::shared_ptr<Term>& t1, const std::shared_ptr<Term>& t2) : Equation(t1, t2, std::make_shared<TermVal>(default_mod_val))
 {
 }

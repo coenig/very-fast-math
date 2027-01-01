@@ -133,6 +133,12 @@ std::string m_line(const int length, const std::string symbol = "#")
 
 //////// TEST FUNCTIONS /////////
 const auto TEST_JIT =                [](const std::set<std::set<std::string>>& operators, std::shared_ptr<DataPack> d, const int seed, const int depth, const bool print) { return MathStruct::testJitVsNojitRandom(operators, d, nullptr, seed, depth, 256, 256, 0.01, additional_measures, print); };
+const auto TEST_JIT_SIDE_EFFECTS =   [](const std::set<std::set<std::string>>& operators, std::shared_ptr<DataPack> d, const int seed, const int depth, const bool print) {
+   auto d_quiet{ std::make_shared<DataPack>() }; // Random heap accesses and frees cause lots of expected warnings.
+   d_quiet->initializeValuesBy(d);
+   d_quiet->setOutputLevels(ErrorLevelEnum::error, ErrorLevelEnum::error);
+   return TEST_JIT(operators, d_quiet, seed, depth, print);
+};
 const auto TEST_PARSING =            [](const std::set<std::set<std::string>>& operators, std::shared_ptr<DataPack> d, const int seed, const int depth, const bool print) { return MathStruct::testParsing(operators, nullptr, seed, depth, 256, 256, 0.01, additional_measures, additional_info, print); };
 const auto TEST_SIMPLIFY =           [](const std::set<std::set<std::string>>& operators, std::shared_ptr<DataPack> d, const int seed, const int depth, const bool print) { return MathStruct::testSimplifying(operators, d, nullptr, seed, depth, 256, 256, 0.01, additional_measures, additional_info, print); };
 const auto TEST_SIMPLIFY_FAST =      [](const std::set<std::set<std::string>>& operators, std::shared_ptr<DataPack> d, const int seed, const int depth, const bool print) { return MathStruct::testFastSimplifying(operators, nullptr, seed, depth, 256, 256, depth, additional_measures, additional_info, print); };
@@ -306,6 +312,8 @@ const std::set<std::string> VARS{ "a" };
 const std::set<std::string> VARS_AND_ARRAYS{ "a", ".A", ".H_f"};
 const setOfSets ARITH_TERMS =                         { TERMS_ARITH, VARS };
 const setOfSets LOGIC_TERMS =                         { TERMS_LOGIC, VARS };
+const setOfSets JIT_MATH_TERMS =                      { TERMS_ARITH, { SYMB_POW, SYMB_LN, SYMB_SIN, SYMB_COS, SYMB_TAN, SYMB_ARCSIN, SYMB_ARCCOS, SYMB_ARCTAN }, VARS };
+const setOfSets JIT_SIDE_EFFECT_TERMS =               { TERMS_ARITH, TERMS_LOGIC, TERMS_MEMORY, { SYMB_SET_VAR, SYMB_SET_ARR, SYMB_GET_ARR, SYMB_SEQUENCE, SYMB_POW }, VARS };
 const setOfSets NO_VARS =                             { TERMS_ARITH, TERMS_LOGIC, TERMS_SPECIAL };
 const setOfSets ALL_TERMS =                           { TERMS_LOGIC, TERMS_ARITH };
 const setOfSets ALL_TERMS_PLUS_SPECIAL_WITHOUT_VARS = { TERMS_LOGIC, TERMS_ARITH, TERMS_SPECIAL, VARS_AND_ARRAYS };
@@ -354,17 +362,11 @@ const mapOfFunc3 count = std::make_pair("COUNT-DISTINCT", [](const std::vector<s
    return res2; 
 });
 
-const std::vector<std::string> JIT_MEAS = { "nodes", "time reg", "time JIT" };
-const std::vector<std::vector<mapOfFunc2>> JIT_MEAS_FUNCS = {{avg, max}, {avg}, {avg}};
+const std::vector<std::string> JIT_MEAS = { "nodes", "time reg", "time JIT", "compiled" };
+const std::vector<std::vector<mapOfFunc2>> JIT_MEAS_FUNCS = {{avg, max}, {avg}, {avg}, {avg}};
 //////// EO HELPER FUNCTIONS /////////
 
-constexpr int NUM_JIT =
-#ifdef ASMJIT_ENABLED
-100
-#else
-0
-#endif // ASMJIT_ENABLED
-;
+constexpr int NUM_JIT = 100;
 
 struct TestCase {
    std::string test_name_{};
@@ -381,20 +383,22 @@ struct TestCase {
 //////// TEST CASE DESCRIPTIONS /////////
 static const std::vector<TestCase> TEST_CASES{
    // NUM            Name                     Test Function    Random [Iterations Depth Allowed-Terms]                       Measurements  Measurement-Functions Summary     Summary-Function
-   /* 0  */ TestCase{"ASMJIT ARITH",          TEST_JIT,                NUM_JIT,   8,    ARITH_TERMS,                         JIT_MEAS,     JIT_MEAS_FUNCS,       "",         id},
-   /* 1  */ TestCase{"ASMJIT LOGIC",          TEST_JIT,                NUM_JIT,   8,    LOGIC_TERMS,                         JIT_MEAS,     JIT_MEAS_FUNCS,       "",         id},
-   /* 2  */ TestCase{"ASMJIT COMBINED",       TEST_JIT,                NUM_JIT,   8,    ALL_TERMS,                           JIT_MEAS,     JIT_MEAS_FUNCS,       "",         id},
-   /* 3  */ TestCase{"PARSING",               TEST_PARSING,            100,       7,    ALL_TERMS_PLUS_SPECIAL,              {"nodes"},    {{avg, max}},         "Warnings", count},
-   /* 4  */ TestCase{"EXTRACTING",            TEST_EXTRACT,            100,       7,    ALL_TERMS_PLUS_SPECIAL_AND_SET,      {"nodes raw", "nodes enc", "encaps", "fully"}, {{avg, max},  {avg, max},  {avg},    {sum}}, "Rules applied", count},
-   /* 5  */ TestCase{"SIMPLIFYING",           TEST_SIMPLIFY,           1000,      5,    ALL_TERMS_PLUS_SPECIAL_AND_SET,      {"compression", "nodes raw", "nodes simp"}, {{min, avg, max}, {avg, max},  {avg, max}}, "Rules applied", count},
-   /* 6  */ TestCase{"FAST SIMPLIFYING",      TEST_SIMPLIFY_FAST,      100,       5,    ALL_TERMS_PLUS_SPECIAL_WITHOUT_VARS, {"compression", "nodes raw", "nodes simp", "time hardcoded", "time hardcoded (pos)", "time interpreted", "speedup", "speedup (pos)"}, {{min, avg, max}, {min, avg, max},  {min, avg, max}, {avg}, {avg}, {avg}, {avg}, {avg}}, "Rules applied", count},
-   /* 7  */ TestCase{"VERY FAST SIMPLIFYING", TEST_SIMPLIFY_VERY_FAST, 0,         2,    ALL_TERMS_PLUS_SPECIAL_WITHOUT_VARS, {"compression", "nodes raw", "nodes simp", "very fast", "fast", "speedup"}, {{min, avg, max}, {min, avg, max},  {min, avg, max}, {avg}, {avg}, {avg}}, "", id},
-   /* 8  */ TestCase{"FSM FAN-OUT",           TEST_FANNING,            0,         4,    {},                                  {},           {},                   "", id}, // Deprecated
-   /* 9  */ TestCase{"EARLEY RECOGNIZING",    TEST_EARLEY_R,           5,         5,    NO_VARS,                             {},           {},                   "Warnings", count},
-   /* 10 */ TestCase{"EARLEY PARSING",        TEST_EARLEY_P,           5,         2,    NO_VARS,                             {},           {},                   "Warnings", count},
-   /* 11 */ TestCase{"GENERAL EVALUATION",    TEST_EVAL,               50,       -1,    {},                                  {},           {},                   "Formulas tested", count},
-   /* 12 */ TestCase{"SCRIPT_EXPANSION",      TEST_SCRIPT_EXPANSION,   30,        8,    {},                                  {},           {},                   "",         id},
-   /* 13 */ TestCase{"FIXED_SIMPLIFICATION",  TEST_FIXED_SIMPL,        1,        -1,    {},                                  {},           {},                   "",         id},
+   /* 0  */ TestCase{"JIT ARITH",             TEST_JIT,                NUM_JIT,   8,    ARITH_TERMS,                         JIT_MEAS,     JIT_MEAS_FUNCS,       "",         id},
+   /* 1  */ TestCase{"JIT LOGIC",             TEST_JIT,                NUM_JIT,   8,    LOGIC_TERMS,                         JIT_MEAS,     JIT_MEAS_FUNCS,       "",         id},
+   /* 2  */ TestCase{"JIT COMBINED",          TEST_JIT,                NUM_JIT,   8,    ALL_TERMS,                           JIT_MEAS,     JIT_MEAS_FUNCS,       "",         id},
+   /* 3  */ TestCase{"JIT MATH",              TEST_JIT,                NUM_JIT,   8,    JIT_MATH_TERMS,                      JIT_MEAS,     JIT_MEAS_FUNCS,       "",         id},
+   /* 4  */ TestCase{"JIT SIDE EFFECTS",      TEST_JIT_SIDE_EFFECTS,   NUM_JIT,   8,    JIT_SIDE_EFFECT_TERMS,               JIT_MEAS,     JIT_MEAS_FUNCS,       "",         id},
+   /* 5  */ TestCase{"PARSING",               TEST_PARSING,            100,       7,    ALL_TERMS_PLUS_SPECIAL,              {"nodes"},    {{avg, max}},         "Warnings", count},
+   /* 6  */ TestCase{"EXTRACTING",            TEST_EXTRACT,            100,       7,    ALL_TERMS_PLUS_SPECIAL_AND_SET,      {"nodes raw", "nodes enc", "encaps", "fully"}, {{avg, max},  {avg, max},  {avg},    {sum}}, "Rules applied", count},
+   /* 7  */ TestCase{"SIMPLIFYING",           TEST_SIMPLIFY,           1000,      5,    ALL_TERMS_PLUS_SPECIAL_AND_SET,      {"compression", "nodes raw", "nodes simp"}, {{min, avg, max}, {avg, max},  {avg, max}}, "Rules applied", count},
+   /* 8  */ TestCase{"FAST SIMPLIFYING",      TEST_SIMPLIFY_FAST,      100,       5,    ALL_TERMS_PLUS_SPECIAL_WITHOUT_VARS, {"compression", "nodes raw", "nodes simp", "time hardcoded", "time hardcoded (pos)", "time interpreted", "speedup", "speedup (pos)"}, {{min, avg, max}, {min, avg, max},  {min, avg, max}, {avg}, {avg}, {avg}, {avg}, {avg}}, "Rules applied", count},
+   /* 9  */ TestCase{"VERY FAST SIMPLIFYING", TEST_SIMPLIFY_VERY_FAST, 0,         2,    ALL_TERMS_PLUS_SPECIAL_WITHOUT_VARS, {"compression", "nodes raw", "nodes simp", "very fast", "fast", "speedup"}, {{min, avg, max}, {min, avg, max},  {min, avg, max}, {avg}, {avg}, {avg}}, "", id},
+   /* 10 */ TestCase{"FSM FAN-OUT",           TEST_FANNING,            0,         4,    {},                                  {},           {},                   "", id}, // Deprecated
+   /* 11 */ TestCase{"EARLEY RECOGNIZING",    TEST_EARLEY_R,           5,         5,    NO_VARS,                             {},           {},                   "Warnings", count},
+   /* 12 */ TestCase{"EARLEY PARSING",        TEST_EARLEY_P,           5,         2,    NO_VARS,                             {},           {},                   "Warnings", count},
+   /* 13 */ TestCase{"GENERAL EVALUATION",    TEST_EVAL,               50,       -1,    {},                                  {},           {},                   "Formulas tested", count},
+   /* 14 */ TestCase{"SCRIPT_EXPANSION",      TEST_SCRIPT_EXPANSION,   30,        8,    {},                                  {},           {},                   "",         id},
+   /* 15 */ TestCase{"FIXED_SIMPLIFICATION",  TEST_FIXED_SIMPL,        1,        -1,    {},                                  {},           {},                   "",         id},
 };
 //////// EO TEST CASE DESCRIPTIONS /////////
 
@@ -553,7 +557,8 @@ int testTermsGeneral(
      
       bool success_temp{ f(operators, d, i + seed_init, depth, print) };
       
-      result.insert({ test_name, success_temp });
+      auto test_result{ result.insert({ test_name, true }).first };
+      test_result->second = test_result->second && success_temp;
 
       count += success_temp;
       success = success && success_temp;

@@ -35,63 +35,13 @@ OperatorStructure TermGetArr::getOpStruct() const
 
 float TermGetArr::eval(const std::shared_ptr<DataPack>& varVals, const std::shared_ptr<FormulaParser> parser, const bool suppress_sideeffects)
 {
-#if defined(ASMJIT_ENABLED)
-   if (assembly_created_ == AssemblyState::yes) return (*fast_eval_func_)();
-#endif
+   if (useAssembly(varVals, suppress_sideeffects)) return assembly_->eval();
 
    int address = getOperands()[0]->eval(varVals, parser, suppress_sideeffects);
    int index = getOperands()[1]->eval(varVals, parser, suppress_sideeffects);
 
    return varVals->getArrayVal(address, index);
 }
-
-#if defined(ASMJIT_ENABLED)
-std::shared_ptr<x86::Xmm> TermGetArr::createSubAssembly(asmjit::x86::Compiler& cc, const std::shared_ptr<DataPack>& d, const std::shared_ptr<FormulaParser>& p)
-{
-   bool contains_meta = false;
-   auto break_ptr = std::make_shared<bool>(false);
-
-   applyToMeAndMyChildren([&contains_meta, break_ptr](const MathStructPtr m) {
-      if (m->isMetaCompound()) {
-         contains_meta = true;
-         *break_ptr = true;
-      }
-   }, TraverseCompoundsType::avoid_compound_structures, nullptr, break_ptr);
-
-   if (contains_meta) {
-      return nullptr;
-   }
-
-   float optor = getOperands()[0]->eval(d, p, true);
-
-   if (d->isStaticArray(optor)) {
-      return TermArray(getOperands()[1], d->getNameOf(optor)).createSubAssembly(cc, d, p);
-   }
-#ifndef DISALLOW_EXTERNAL_ASSOCIATIONS
-   else {
-      d->precalculateExternalAddresses();
-      auto references = (float**) d->getPrecalculatedExternalAddresses().data(); // Desired value is at address pointed to by references[opnds[0] + opnds[1]].
-
-      lambda_vno lambda = [&references](asmjit::x86::Compiler& cc, x86::Xmm& x, x86::Xmm& y) {
-         x86::Xmm index = cc.newXmm();
-         cc.pxor(index, index);
-         cc.addss(index, x);
-         cc.addss(index, y);
-
-         setXmmVarToValueAtAddressFromArray(
-            cc,
-            x,
-            references,
-            index);
-      };
-
-      return subAssemblyVarnumOps(cc, d, lambda);
-   }
-#endif
-
-   return nullptr; // Only possible if no external associations.
-}
-#endif
 
 std::shared_ptr<Term> TermGetArr::copy(const std::shared_ptr<std::map<std::shared_ptr<Term>, std::shared_ptr<Term>>> already_copied) {
    std::shared_ptr<Term> ptr(new TermGetArr(getOperands()[0]->copy(already_copied), getOperands()[1]->copy(already_copied)));
