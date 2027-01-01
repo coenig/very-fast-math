@@ -51,13 +51,21 @@ evaluation describe the straight-only baseline, not the current overlay.
   A second run with 40 stopped normally after cycle 19 (369 s, cached models): no crash flags, no blind
   steps, no planned overlap over 0.1 m. Cycle 7 is clear in both. Car 0 was seen on its exit, section 3, at
   cycle 15. Car 1 was on connector 2 -> 1 until cycle 8, then recycled; its exit was not sampled directly.
-- **Open: cycle 20 has no plan, without MC timeouts.** Re-solving the saved 6x6 query to bound 40 finds no
-  plan with the zones or with all 24 zone invariants disabled, so the zones do not cause it for that size.
-  The goal needs all eight cars past their exits at once; staggered recycling is a suspect, not confirmed.
+- **Cycle 20 diagnosed: car 0 approaches its turn 1 m/s too fast.** It is not the zones or the all-cars goal.
+  At cycle 19 the plan puts car 0 at 366 with v=22 (2 units per step are 1 m/s); the simulator delivers 365
+  with v=24. The connector starts after 400 and may only be entered at v <= 16 (8 m/s). Braking by 3 per step
+  gives 21, 18, so every trace ends after step 1, for any goal. All 16 sizes returned no plan live.
+  On the 6x6 query, car 0 alone reproduces this and freeing it removes it; v=22 works, v=23 does not.
+  With v=22 the full goal has a plan at depth 9 (6x6, 8x9) or 12 (9x9). On 9x9 with v=24, raising
+  only car 0's limit to 18 gives one at depth 10.
+  Rule: `EnvModel_Behavior_Nonego.tpl`, "An observed overspeed on a connector must decrease". It tolerates
+  overspeed on the connector, but not on entry. Plans may use the last feasible braking point, without margin.
+  For 8x9 and 9x9, `main_live.smv` can hold stale INIT values; take them from `main.smv` when replaying.
 
 ### Resume here
 
-Steps 1-3 are done for seed 111 up to cycle 19. Next: diagnose cycle 20, then try other seeds.
+Steps 1-3 are done for seed 111 up to cycle 19. Next: decide how to handle entry
+overspeed (tolerate it while braking hard, or plan with a speed margin), rerun, then try other seeds.
 
 1. Use an isolated checkout of the current branch with a matching native library and executable
    nuXmv. The probe does not pass `--press` or `--force`; Morty refuses existing output directories.
