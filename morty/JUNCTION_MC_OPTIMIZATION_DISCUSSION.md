@@ -36,24 +36,21 @@ evaluation describe the straight-only baseline, not the current overlay.
   11 post-initial states. `witness_overlaps` found no penetration deeper than 0.1 m there.
 - **The probe stopped before the first simulated step**, not because of a planner failure:
   its running copy looked up `veh___609___.on_straight_section` instead of
-  `env.veh___609___.on_straight_section`. The corrected probe has not been rerun. No conclusion
-  yet about the [unprotected cycle-7 crash](JUNCTION_TURNING_EVALUATION.md#route-aware-live-loop),
-  blind steps, tracking, recycling or live performance.
+  `env.veh___609___.on_straight_section`. The restored [probe.py](../probe.py) completed one live
+  cycle on seed 111 (priority index 1, 8x9, zero planned overlaps over 0.1 m, no crash). This checks
+  the instrumentation, not the [unprotected cycle-7 crash](JUNCTION_TURNING_EVALUATION.md#route-aware-live-loop),
+  tracking, recycling or live performance.
 
 ### Resume here
 
 1. Use an isolated checkout of the current branch with a matching native library and executable
-   nuXmv. Do not overwrite existing experiment directories. The previous scratch worktree
-   `/tmp/morty-zones-6a0ba7b` has the corrected `probe.py` and `smoke.log` if still available;
-   **do not merge that checkout**. Its probe uses `--press`; run only in disposable output directories.
-2. Set `!UCD_STEPS_PER_RUN` to 12 only in the isolated root template. Run `python3 -u probe.py`
-   there, or `python3 -m morty.morty --live --num_runs 1` with equivalent instrumentation.
-   At each `env.step`, record `global_counter + 1`, `selected_cnt` (`None` means blind) and the
-   selected package. Before the next solve overwrites it, call `read_trace(debug_trace_array_text,
-   main_smv_text)` from `evaluate_location_state`, using that package's files. Require nonempty
-   future states and complete poses before counting overlaps with `Junction(d[selected_config])`.
-   Track `env.veh___6{i}9___.` fields `on_straight_section`, `traversion_from`, `traversion_to`
-   and `abs_pos` for cars 0 and 1. Separately log highway-env `crashed` flags **after** each step.
+   nuXmv. The probe does not pass `--press` or `--force`; Morty refuses existing output directories.
+2. Set `!UCD_STEPS_PER_RUN` to 12 only in the isolated [root template](envmodel_config.tpl.json).
+   From the repository root run `python3 -u probe.py`. Each `PROBE` line contains JSON with a
+   one-based `cycle`, zero-based `selected` priority (`null` on blind steps), and `crashed` car IDs
+   **after** the simulation step. For a plan, `config` names the package, `overlaps_after_init`
+   counts car-pair overlaps deeper than 0.1 m across all future states, and `cars` gives the
+   pre-step observations for cars 0 and 1 as `[on_straight_section, traversion_from, traversion_to, abs_pos]`.
 3. Compare cars 1 and 2 at cycle 7 with the no-zone run. Confirm both cars actually turn and
    reach their assigned exits. Extend through recycling if necessary. If a crash occurs, distinguish
    planned overlap, between-step contact, tracking error and blind fallback before tuning anything.
