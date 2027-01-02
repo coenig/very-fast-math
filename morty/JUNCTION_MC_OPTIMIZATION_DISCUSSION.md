@@ -29,7 +29,7 @@ the lane within one step, but it stayed between the lanes, and car 7 closed in o
 Slow cars without a lane change followed their plans exactly.
 
 Fix: `distance_to_plan_point` in `morty_helper.py` measures along the road on straight sections and along the car's
-heading in turns. Unit test: `test_slow_angled_car_still_advances_during_a_lane_change`. 
+heading in turns. Unit test: `test_slow_angled_car_still_advances_during_a_lane_change`.
 
 **Confirmed in the closed loop** (`9bbc93b`, Windows, zones on, 20 cycles each): no crash, no cycle without a new plan,
 no planned overlap over 0.1 m. Runs took 246-463 s. All other runs recorded below predate the fix.
@@ -51,12 +51,30 @@ Cars 0 (seed 114) and 1 (seed 113) were recycled after their turns without their
 Two gaps in the model are not fixed: it assumes a lane change of 2 m within one step even at walking speed, and its
 rule against jumping over another car only checks a shared lane after the step, not before it.
 
+**Volatility analysis (no code changed yet).** From the logs of seeds 111-114 after the fix, 342 car steps on straight
+sections:
+
+- **Control doubles every speed change.** Planned: 1.14 m/s per cycle on average; driven: 2.18 m/s. The model moves a
+  car by its *new* speed for the whole step (`next_abs_pos := abs_pos + next(v)`). The controller reaches that position
+  with a constant acceleration, which requires the end speed `2 * v_planned - v_old`. This formula predicts the driven
+  speed to 0.50 m/s on average; the driven speed misses the planned one by 1.09 m/s.
+- **The plans themselves are restless.** 65% of the steps plan a lane move, and 63% of consecutive lane moves go back.
+  46% of consecutive planned speed changes reverse. A new plan differs from the previous one by 1.11 m/s for the same
+  moment. The goal only asks to reach the exits; nothing in it favors steady driving.
+
+Options for the control part (position errors calculated, not measured): (a) accelerate at up to 6 m/s^2 until the
+planned speed is reached, then hold it: exact end speed, about 0.11 m short or long on average and 0.19 m at the
+planned limit of 1.5 m/s per step; needs acceleration per frame, like `FrameSteering`. (b) One constant acceleration to
+the planned speed: smoother, but about 0.29 m on average and up to 0.38 m. Recommended: (a), then rerun seeds 111-114.
+The restless plans are a separate step, for example fewer lane changes through `MIN_TIME_BETWEEN_LANECHANGES`.
+
 **Agreed order of work**
 
 1. Done: the seed 114 crash is explained and fixed.
-2. Next: run new seeds (115 and up) with zones, and a few without for comparison. If cars get too close on a straight
+2. Now: reduce the volatility, control part first (see the analysis above).
+3. Run new seeds (115 and up) with zones, and a few without for comparison. If cars get too close on a straight
    road, tighten the two model gaps above directly in `EnvModel_Behavior_Nonego.tpl`; test on a saved query first.
-3. Move the zone rules into the template. Python then only computes the intervals before generation and passes them
+4. Move the zone rules into the template. Python then only computes the intervals before generation and passes them
    as parameters without whitespace, so nothing is appended afterwards and the native cache covers the zones.
    A C++ geometry function is only needed if the model must work without Python or for other junction shapes.
 
@@ -67,7 +85,7 @@ A marker for models that allow turns but have no zones was considered and declin
 - The driven trajectories are very volatile and should become smoother. `0f22ed7` tried steering once per policy step
   with a heading adaptation of -0.5; its effect on safety was not measured. Look for a more direct solution first.
   The distance fix reduced the angle to the road a little, but not the speed changes: about 2.0 m/s per 0.5 s cycle
-  before and 2.1-2.3 m/s after. So the volatility has another main cause, still to be found.
+  before and 2.1-2.3 m/s after. See the volatility analysis above.
 - A goal of `abs_pos > 12` keeps cars on their exit section a little longer before recycling. This is cosmetic.
 
 ### What runs now
