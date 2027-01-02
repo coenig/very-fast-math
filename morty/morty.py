@@ -1351,6 +1351,9 @@ for run_id, seedo in scheduler:
         for car, hook in enumerate(frame_steering):
             if hook is not None:  # The plan points after the current one (positions holds every point twice).
                 hook.points = [step[car] for step in positions[2::2] if car < len(step)]
+                planned_distance = accel_target_dist[car]
+                hook.drive_at(None if planned_distance is None else max(0.0, planned_distance / mc_step_time),
+                              ACCEL_RANGE, 1.0 / env.unwrapped.config["simulation_frequency"])
         # Intermediate frames are only shown by a regular window or recorded video.
         if args.live or (args.headless and not args.record_video):
             env.unwrapped.enable_auto_render = False

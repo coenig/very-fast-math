@@ -51,7 +51,7 @@ Cars 0 (seed 114) and 1 (seed 113) were recycled after their turns without their
 Two gaps in the model are not fixed: it assumes a lane change of 2 m within one step even at walking speed, and its
 rule against jumping over another car only checks a shared lane after the step, not before it.
 
-**Volatility analysis (no code changed yet).** From the logs of seeds 111-114 after the fix, 342 car steps on straight
+**Volatility analysis.** From the logs of seeds 111-114 after the fix, 342 car steps on straight
 sections:
 
 - **Control doubles every speed change.** Planned: 1.14 m/s per cycle on average; driven: 2.18 m/s. The model moves a
@@ -62,16 +62,20 @@ sections:
   46% of consecutive planned speed changes reverse. A new plan differs from the previous one by 1.11 m/s for the same
   moment. The goal only asks to reach the exits; nothing in it favors steady driving.
 
-Options for the control part (position errors calculated, not measured): (a) accelerate at up to 6 m/s^2 until the
-planned speed is reached, then hold it: exact end speed, about 0.11 m short or long on average and 0.19 m at the
-planned limit of 1.5 m/s per step; needs acceleration per frame, like `FrameSteering`. (b) One constant acceleration to
-the planned speed: smoother, but about 0.29 m on average and up to 0.38 m. Recommended: (a), then rerun seeds 111-114.
-The restless plans are a separate step, for example fewer lane changes through `MIN_TIME_BETWEEN_LANECHANGES`.
+**Control part: implemented, closed-loop check pending.** With `UCD_STEER_EVERY_FRAME`, `FrameSteering.drive_at`
+changes to the planned speed (distance to the next plan point / step time) at up to 6 m/s^2 and then holds it. The end
+speed is exact; the calculated position error is about 0.11 m on average and 0.19 m at the planned limit of 1.5 m/s per
+step. One constant acceleration to the planned speed would be smoother, but up to 0.38 m off. Unit test:
+`test_frame_control_reaches_the_planned_speed_without_overshoot`. To confirm: rerun seeds 111-114 (20 cycles, zones on)
+and compare with the table above. **If it causes crashes, revert the commit that adds `drive_at`;** it is self-contained.
+
+**Plan part: open, separate step.** For example fewer lane changes through `MIN_TIME_BETWEEN_LANECHANGES` (now 0).
+This restricts the planner, so check that plans are still found.
 
 **Agreed order of work**
 
 1. Done: the seed 114 crash is explained and fixed.
-2. Now: reduce the volatility, control part first (see the analysis above).
+2. Now: confirm the control part of the volatility fix, then decide on the plan part (see above).
 3. Run new seeds (115 and up) with zones, and a few without for comparison. If cars get too close on a straight
    road, tighten the two model gaps above directly in `EnvModel_Behavior_Nonego.tpl`; test on a saved query first.
 4. Move the zone rules into the template. Python then only computes the intervals before generation and passes them
