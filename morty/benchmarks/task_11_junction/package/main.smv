@@ -1,0 +1,119 @@
+-- TASK7 INPUT CONSTANTS
+-- EO TASK7 INPUT CONSTANTS
+#include "planner.cpp_combined.k2.smv"
+#include "EnvModel.smv"
+
+MODULE Globals
+VAR
+"loc" : boolean;
+
+MODULE main
+VAR
+  globals : Globals; 
+  env : EnvModel;
+planner : "checkLCConditionsFastLane"(globals."loc");
+
+env.veh___6TEMPORARRAY19___.v : integer;
+
+--SPEC-STUFF
+-- Do not change the wording of the above line and its corresponding closing line! It is used to detect the SPEC part
+-- to be able to replace just it when running the MC without re-generating the EnvModel. It is also used for UCD.
+
+-- Working in folder "././examples/exp_config_vehlen=9_vehwidth=9".
+-- This run is based on GIT commit: 6c0affc389c46015c062537ca1b69cccb6bc6af5
+
+-- Storing patch in "././examples/exp_config_vehlen=9_vehwidth=9/git_patch.txt" in case the current state is dirty.
+
+--ADDONS
+-- UCD addons --
+INVAR env.veh___609___.is_traversing_from_sec_0_to_sec_3 = 0 & env.veh___609___.is_traversing_from_sec_2_to_sec_1 = 0;
+INVAR env.veh___609___.v >= 0;
+INVAR env.veh___619___.is_traversing_from_sec_0_to_sec_3 = 0 & env.veh___619___.is_traversing_from_sec_2_to_sec_1 = 0;
+INVAR env.veh___619___.v >= 0;
+INVAR env.veh___629___.is_traversing_from_sec_0_to_sec_3 = 0 & env.veh___629___.is_traversing_from_sec_2_to_sec_1 = 0;
+INVAR env.veh___629___.v >= 0;
+INVAR env.veh___639___.is_traversing_from_sec_0_to_sec_3 = 0 & env.veh___639___.is_traversing_from_sec_2_to_sec_1 = 0;
+INVAR env.veh___639___.v >= 0;
+INVAR env.veh___649___.is_traversing_from_sec_0_to_sec_3 = 0 & env.veh___649___.is_traversing_from_sec_2_to_sec_1 = 0;
+INVAR env.veh___649___.v >= 0;
+INVAR env.veh___659___.is_traversing_from_sec_0_to_sec_3 = 0 & env.veh___659___.is_traversing_from_sec_2_to_sec_1 = 0;
+INVAR env.veh___659___.v >= 0;
+INVAR env.veh___669___.is_traversing_from_sec_0_to_sec_3 = 0 & env.veh___669___.is_traversing_from_sec_2_to_sec_1 = 0;
+INVAR env.veh___669___.v >= 0;
+INVAR env.veh___679___.is_traversing_from_sec_0_to_sec_3 = 0 & env.veh___679___.is_traversing_from_sec_2_to_sec_1 = 0;
+INVAR env.veh___679___.v >= 0;
+
+-- EO UCD addons --
+--EO-ADDONS
+
+INVARSPEC  !(env.veh___609___.is_on_sec_1 = 1 & env.veh___609___.abs_pos > 5&env.veh___619___.is_on_sec_3 = 1 & env.veh___619___.abs_pos > 5&env.veh___629___.is_on_sec_1 = 1 & env.veh___629___.abs_pos > 5&env.veh___639___.is_on_sec_3 = 1 & env.veh___639___.abs_pos > 5&env.veh___649___.is_on_sec_1 = 1 & env.veh___649___.abs_pos > 5&env.veh___659___.is_on_sec_3 = 1 & env.veh___659___.abs_pos > 5&env.veh___669___.is_on_sec_1 = 1 & env.veh___669___.abs_pos > 5&env.veh___679___.is_on_sec_3 = 1 & env.veh___679___.abs_pos > 5) ;
+
+-- INIT CONSTRAINTS
+INIT env.veh___609___.abs_pos = 354;
+INIT env.veh___609___.v = 22;
+INIT env.veh___609___.on_straight_section = 0;
+INIT env.veh___609___.traversion_from = -1;
+INIT env.veh___609___.traversion_to = -1;
+INIT !env.veh___609___.lane_b0;
+INIT env.veh___609___.lane_b1;
+INIT env.veh___609___.lane_b2;
+INIT env.veh___619___.abs_pos = 1;
+INIT env.veh___619___.v = 33;
+INIT env.veh___619___.on_straight_section = -1;
+INIT env.veh___619___.traversion_from = 2;
+INIT env.veh___619___.traversion_to = 3;
+INIT !env.veh___619___.lane_b0;
+INIT env.veh___619___.lane_b1;
+INIT !env.veh___619___.lane_b2;
+INIT env.veh___629___.abs_pos = 334;
+INIT env.veh___629___.v = 25;
+INIT env.veh___629___.on_straight_section = 0;
+INIT env.veh___629___.traversion_from = -1;
+INIT env.veh___629___.traversion_to = -1;
+INIT env.veh___629___.lane_b0;
+INIT env.veh___629___.lane_b1;
+INIT !env.veh___629___.lane_b2;
+INIT env.veh___639___.abs_pos = 380;
+INIT env.veh___639___.v = 36;
+INIT env.veh___639___.on_straight_section = 2;
+INIT env.veh___639___.traversion_from = -1;
+INIT env.veh___639___.traversion_to = -1;
+INIT !env.veh___639___.lane_b0;
+INIT !env.veh___639___.lane_b1;
+INIT env.veh___639___.lane_b2;
+INIT env.veh___649___.abs_pos = 269;
+INIT env.veh___649___.v = 31;
+INIT env.veh___649___.on_straight_section = 0;
+INIT env.veh___649___.traversion_from = -1;
+INIT env.veh___649___.traversion_to = -1;
+INIT env.veh___649___.lane_b0;
+INIT !env.veh___649___.lane_b1;
+INIT !env.veh___649___.lane_b2;
+INIT env.veh___659___.abs_pos = 260;
+INIT env.veh___659___.v = 24;
+INIT env.veh___659___.on_straight_section = 2;
+INIT env.veh___659___.traversion_from = -1;
+INIT env.veh___659___.traversion_to = -1;
+INIT !env.veh___659___.lane_b0;
+INIT env.veh___659___.lane_b1;
+INIT !env.veh___659___.lane_b2;
+INIT env.veh___669___.abs_pos = 202;
+INIT env.veh___669___.v = 27;
+INIT env.veh___669___.on_straight_section = 0;
+INIT env.veh___669___.traversion_from = -1;
+INIT env.veh___669___.traversion_to = -1;
+INIT !env.veh___669___.lane_b0;
+INIT env.veh___669___.lane_b1;
+INIT !env.veh___669___.lane_b2;
+INIT env.veh___679___.abs_pos = 245;
+INIT env.veh___679___.v = 33;
+INIT env.veh___679___.on_straight_section = 2;
+INIT env.veh___679___.traversion_from = -1;
+INIT env.veh___679___.traversion_to = -1;
+INIT env.veh___679___.lane_b0;
+INIT !env.veh___679___.lane_b1;
+INIT !env.veh___679___.lane_b2;
+INIT env.ego.abs_pos = 354;
+
+-- EO INIT CONSTRAINTS
+--EO-SPEC-STUFF

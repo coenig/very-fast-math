@@ -223,8 +223,9 @@ INIT section_[sec]_segment_[num]_max_lane >= section_[sec]_segment_[num]_min_lan
                   -- TODO: might do even better if separating between fixed angle and additionally also fixed connection
                   @{-- Note: section [sec2] is NO successor of section [sec]. We need the variable anyway, but set it to an arbitrary value.}@.if[@{is_section_[sec2]_certainly_no_successor_of_section_[sec]}@.scriptVar]
 
+                  @{ The simulation (highway-env, y axis pointing down) draws technical lane k at the lateral coordinate lat_max - lane_width * k, which on a curve is the opposite side to the lane the native function measures for k (it offsets lane NUM_TECHNICAL_LANES - 1 - k, like the road graph painter). Passing the mirrored index makes the constant of lane k the length of the lane on which the simulation, the input mapping and the trace extraction place the car. }@**********.nil
                   @{
-                     @{arclength_from_sec_[sec]_to_sec_[sec2]_on_lane_[lane]}@*.scalingVariable[distance] := @{@{[lane]}@.arclengthCubicBezierFromEndPoints[
+                     @{arclength_from_sec_[sec]_to_sec_[sec2]_on_lane_[lane]}@*.scalingVariable[distance] := @{@{@{NUM_TECHNICAL_LANES - 1 - [lane]}@.eval[0]}@.arclengthCubicBezierFromEndPoints[
                         @{fixed_section_source_x_[sec]}@.scriptVar, @{fixed_section_source_y_[sec]}@.scriptVar,
                         @{sec_[sec]_drain_x_fixed}@.scriptVar, @{sec_[sec]_drain_y_fixed}@.scriptVar,
                         @{fixed_section_source_x_[sec2]}@.scriptVar, @{fixed_section_source_y_[sec2]}@.scriptVar,

@@ -39,7 +39,11 @@ the end of the source section, in meters. It may be negative; the default is
 before that section's end, with a default of `20.0`. Negative values prefer a
 position past the section end; stopping and collision constraints still limit
 the actual spawn position. Both settings apply to the initial wave and
-subsequent recycling.
+subsequent recycling. A vehicle has crossed the junction once it is beyond the
+start of one of its exits, which follow `NONEGO_ALLOWED_SECTIONS` (see
+[Compact Junction Location State](#compact-junction-location-state)): a car whose
+sections are 0 and 3 is recycled after its right turn, a car without an entry after
+either exit.
 
 #### Single Central Template
 
@@ -310,8 +314,19 @@ the `UCD_VISU_` prefix. Keep task-only differences in
 [master_templates](master_templates), inheriting shared settings from the central config. Do not introduce CLI overrides
 or a CLI/template precedence hierarchy for template-owned parameters.
 
-Videos are written under `<generated_path>/videos`. To reproduce a single run, set
+Videos are written under `<generated_path>/videos` as `vid_<run ID>`, with `_crashed` and/or
+`_blind<n>` inserted for runs with crashed or blind steps (`_interrupted` for an aborted run).
+Only the files recorded by that run are renamed. Run IDs restart with `--press`, so videos of earlier
+batches stay in the folder; a same-named one is replaced. To reproduce a single run, set
 `UCD_START_SEED` to its seed (shown in the status strip and in `results.txt`) and use `-n 1`.
+
+Each `results.txt` line ends with `[<n> blind; |<cycle>|...|]`, one entry per planning cycle: the
+selected configuration's priority index, or `X` if no configuration found a plan. A model-checking
+query that hits the 300-second limit (live and selective queries, including the persistent solver)
+counts as "no plan", but it is reported: a warning names the configuration, a blind cycle prints
+`No CEX found (<n> MC queries timed out)` and is logged as `T` instead of `X`, and runs with
+timeouts add `<n> MC timeouts;` after the blind count. The live native job signals a timeout with
+an `mc_timeout.txt` marker in the configuration's work folder.
 Selective queries use the live native planning
 backend in both modes; regular mode still produces visualization and diagnostic outputs. Its
 per-configuration nuXmv runtime plots have missing samples for selective queries, since the live
@@ -351,7 +366,11 @@ and snapshots. The former `--car_images` option has been removed.
 Planned positions show both circles and translucent bounding boxes by default.
 Use `--hide_planned_positions` to hide only the circles, or `--hide_planned_boxes`
 (alias `--hide-planned-boxes`) to hide only the boxes. Combine both to hide both overlays.
-The boxes are aligned with each vehicle's model section. Their dimensions come
+In task 11, the shaded areas are the junction collision zones, read from the generated model: if a car is in its
+part of a zone at the next planned step, the lane stretch that its conflict partners must keep clear is shaded in
+that car's color; where the areas of several cars overlap, their colors blend. It applies to the center of the other car, not its outline. The spacing rule for cars following
+each other on the same turn is not shown. Use `--hide_collision_zones` (alias `--hide-collision-zones`) to hide the areas.
+The boxes are aligned with each vehicle's model section, or with the curve of its turn in task 11 with zones. Their dimensions come
 from the selected solution's resolved `VEHICLE_LENGTH`
 (meters) and `VEHICLE_WIDTH` (centimeters), not the simulated car image dimensions.
 This applies to windows, videos, and snapshots; hidden overlays remain hidden.
@@ -439,7 +458,7 @@ including the starting seed. The number of runs is instead controlled by `--num_
 | `UCD_MC_SELECTION` | `"priority"` | `"all"` |
 | `UCD_START_SEED` | `0` | `0` |
 | `UCD_STEPS_PER_RUN` | `300` | `300` |
-| `UCD_HEADING_ADAPTATION` | `-0.5` | `-0.5` |
+| `UCD_HEADING_ADAPTATION` | `-0.5` (task 11: `0`, see `UCD_STEER_EVERY_FRAME`) | `-0.5` |
 | `UCD_ALLOW_BLIND_STEPS` | `0` | `1` |
 | `UCD_ALLOW_CRASHED_STEPS` | `0` | `1` |
 | `UCD_MIN_ITERATIONS` | `0` | `2` |
@@ -448,6 +467,7 @@ including the starting seed. The number of runs is instead controlled by `--num_
 | `UCD_PERSISTENT_SOLVER` | `true` | `false` |
 | `UCD_ROUND_INPUTS` | `true` | `false` (truncate observed positions) |
 | `UCD_SHIFT_TO_PLAN_LONG_POS` / `_LAT_POS` / `_VEL` | `0.0` | `0.0` (no shift) |
+| `UCD_STEER_EVERY_FRAME` | `true` for task 11 (the central config: `false`) | `false` (steering held for the policy step) |
 
 The three keys before `UCD_ROUND_INPUTS` require `priority` or `adaptive` selection. `UCD_SHORTCUT_BMC_SLACK` bounds a
 shortcut to waypoint `p` (which lies `p + 1` steps ahead) to `p + 1 + slack` BMC steps instead of
@@ -466,6 +486,16 @@ of parked cars into 1 and contradict their `v = 0` invariant).
 current step (MC step 1 of its trace) before snapping to the MC grid (`convertHEToMC`), which makes
 shortcuts succeed more often. No shift is applied when the car is not on the planned section/arc,
 on the first cycle or after recycling.
+`UCD_STEER_EVERY_FRAME` recomputes the steering at each of the 30 simulation frames of a policy step
+instead of holding it: every forward-driving car aims at its next plan point (the one it is to reach at
+the end of the step) with the same pure-pursuit law in its own frame, and at a point 0.25 m ahead on the plan
+once it has nearly reached that point (`FrameSteering` in [morty_helper.py](morty_helper.py)). The
+acceleration and the pure-pursuit formulas of the policy step are unchanged, and the per-frame steering
+does not apply them. Offline, this cuts the tracking error on the task-11 turns from about 1 m to 0.2 m
+(see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md#steering-at-every-frame)).
+It needs `UCD_HEADING_ADAPTATION: 0`. The input mapping adds the heading adaptation times the lateral velocity
+to the observed lateral position, which compensates for the lag of the held steering but pushes a car that reaches
+its plan point into the neighbouring lane. Task 11 sets both.
 
 Keep `UCD_USE_SHORTCUT: true` and the full 16-entry `UCD_CONFIG_PRIOS` list. The failure
 limits stop at the first blind or crashed step; `UCD_MIN_ITERATIONS: 0` retains early
@@ -480,8 +510,10 @@ For a single run starting at the template's seed:
 python3 -m morty.morty --live --num_runs 1
 ```
 
-For task 11, input mapping assumes the existing straight-through routes (0 to 1 and
-2 to 3); it does not support turning through the junction. If an observed vehicle
+For task 11, the input mapping considers only the seclets of each car's route
+(`NONEGO_ALLOWED_SECTIONS`, see [Compact Junction Location State](#compact-junction-location-state))
+and measures the position on a connector along the car's own lane, as the model and the trace
+extraction count it. The task overlay fixes two turns; the other cars continue straight. If an observed vehicle
 is already above the connector speed limit, the model requires it to slow down
 while remaining on that connector; entering above the limit is still forbidden.
 
@@ -627,6 +659,39 @@ model completion condition, not the continuous Python goal. Median cycles were
 0.36-0.50 s: this does not meet the 100 ms target or certify rare-event safety.
 Build/run instructions, supported settings, measurements, and reproduction commands
 are in [morty/SMV_ENCODING_EVALUATION.md](morty/SMV_ENCODING_EVALUATION.md).
+
+#### Compact Junction Location State
+Task 11 also enables three opt-in template parameters that stop the model from carrying
+structure no vehicle can use. They are set in
+[master_templates/task_11.tpl.json](master_templates/task_11.tpl.json) and default to off in the
+native parameter template, so every other task generates the same model as before.
+
+- `COMPACT_LOCATION_STATE`: a location flag is declared only for seclets a car can occupy.
+  Connections that are certainly absent from the fixed road graph and, per car, sections outside
+  `NONEGO_ALLOWED_SECTIONS` become constant 0 (no variable, no transition rules, no constraints).
+  Cars without a section in common are never on the same seclet, which removes their collision and
+  ordering constraints. Requires `ALLOW_ZEROLENGTH_SECTIONS` to be `false`.
+- `NONEGO_ALLOWED_SECTIONS`: optional map from car id to the sections that car can ever occupy,
+  in the nesting of `FIXED_SECTION_CONNECTORS`. Task 11 sends car 0 from 0 to 3 and car 1 from 2 to 1.
+  Cars 2, 4 and 6 use 0 to 1; cars 3, 5 and 7 use 2 to 3. The goal, input mapping and recycling
+  follow these sections. Cars without an entry
+  stay unrestricted, so raising `NONEGOS` stays correct, only less pruned. The input mapping places an observed car
+  on the nearest seclet of its own sections; a car outside them would have no initial state, so such a query would
+  be infeasible (a blind step) rather than unsafe.
+- `FINITE_LANE_COORDINATE`: with `UCD_COMPACT_ENCODING`, declares the lane coordinate as `0 .. 2 * (lanes - 1)`
+  instead of an unbounded integer with bounds.
+
+On eight cars this is about 5-6x faster per solve at identical first witness depths; see
+[LOCATION_STATE_EVALUATION.md](LOCATION_STATE_EVALUATION.md) for measurements, validation,
+limitations and the evaluator ([evaluate_location_state.py](evaluate_location_state.py)), and
+[JUNCTION_MC_PROFILE_AND_ABLATIONS.md](JUNCTION_MC_PROFILE_AND_ABLATIONS.md) for the profile, the ablations and the
+dead ends behind it. Keep compact location state enabled for fixed routes.
+
+**Experimental turns:** Use the Python driver. Native generation alone does not install the turn constraints.
+Before solving, [junction_zones.py](junction_zones.py) adds size-specific bounding-box conflict zones to each
+task-11 package with live turn connectors. nuXmv checks them at future model steps, not between steps.
+Task 11 uses per-frame steering and an 8 m/s turn limit. See the [offline evaluation](JUNCTION_TURNING_EVALUATION.md)
+and [live validation status](JUNCTION_MC_OPTIMIZATION_DISCUSSION.md#handoff-live-collision-zones-first-witness).
 
 #### Safety and Configuration-Pool Evaluation
 The subsequent 40-trial study found blind initial states even with all 16 configurations,

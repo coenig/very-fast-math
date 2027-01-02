@@ -9,5 +9,9 @@
         }
       }
     ]
-  }
+  },
+  "github.copilot.chat.otel.enabled": true,
+  "github.copilot.chat.otel.captureContent": true,
+  "github.copilot.chat.otel.exporterType": "file",
+  "github.copilot.chat.otel.outfile": "/home/okl2abt/very-fast-math/copilot-otel.jsonl"
 }

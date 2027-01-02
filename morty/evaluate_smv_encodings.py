@@ -119,7 +119,9 @@ def freeze_parked(source, main, count, scalar=False, projected=False):
             continue
         lane_hold = (r'TRANS\s+' + re.escape(vehicle)
                      + r'\.time_since_last_lc\s*<\s*min_time_between_lcs\s*\|\s*abs\('
-                     + re.escape(vehicle) + r'\.v\)\s*<\s*[1-9]\d*\s*->\s*'
+                     + re.escape(vehicle) + r'\.v\)\s*<\s*([1-9]\d*)\s*'
+                     + r'(?:&\s*\(\s*' + re.escape(vehicle) + r'\.lane_single\s*\|\s*abs\(next\('
+                     + re.escape(vehicle) + r'\.v\)\)\s*<\s*\1\s*\)\s*)?->\s*'
                      + re.escape(vehicle) + r'\.lane_unchanged;')
         if not re.search(lane_hold, source):
             raise ValueError('Parked specialization requires the stationary lane-hold constraint')
