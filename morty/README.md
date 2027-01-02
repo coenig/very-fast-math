@@ -489,10 +489,9 @@ on the first cycle or after recycling.
 `UCD_STEER_EVERY_FRAME` recomputes the steering at each of the 30 simulation frames of a policy step
 instead of holding it: every forward-driving car aims at its next plan point (the one it is to reach at
 the end of the step) with the same pure-pursuit law in its own frame, and at a point 0.25 m ahead on the plan
-once it has nearly reached that point (`FrameSteering` in [morty_helper.py](morty_helper.py)). These cars also
-change to the planned speed as fast as allowed (6 m/s^2) and then hold it, like the model, which uses the new
-speed for the whole step. One constant acceleration to the planned point would double every planned speed change.
-The pure-pursuit formulas of the policy step are unchanged, and the per-frame steering does not apply them. Offline, this cuts the tracking error on the task-11 turns from about 1 m to 0.2 m
+once it has nearly reached that point (`FrameSteering` in [morty_helper.py](morty_helper.py)). The
+acceleration and the pure-pursuit formulas of the policy step are unchanged, and the per-frame steering
+does not apply them. Offline, this cuts the tracking error on the task-11 turns from about 1 m to 0.2 m
 (see [JUNCTION_TURNING_EVALUATION.md](JUNCTION_TURNING_EVALUATION.md#steering-at-every-frame)).
 It needs `UCD_HEADING_ADAPTATION: 0`. The input mapping adds the heading adaptation times the lateral velocity
 to the observed lateral position, which compensates for the lag of the held steering but pushes a car that reaches

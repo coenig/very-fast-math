@@ -62,12 +62,27 @@ sections:
   46% of consecutive planned speed changes reverse. A new plan differs from the previous one by 1.11 m/s for the same
   moment. The goal only asks to reach the exits; nothing in it favors steady driving.
 
-**Control part: implemented, closed-loop check pending.** With `UCD_STEER_EVERY_FRAME`, `FrameSteering.drive_at`
-changes to the planned speed (distance to the next plan point / step time) at up to 6 m/s^2 and then holds it. The end
-speed is exact; the calculated position error is about 0.11 m on average and 0.19 m at the planned limit of 1.5 m/s per
-step. One constant acceleration to the planned speed would be smoother, but up to 0.38 m off. Unit test:
-`test_frame_control_reaches_the_planned_speed_without_overshoot`. To confirm: rerun seeds 111-114 (20 cycles, zones on)
-and compare with the table above. **If it causes crashes, revert the commit that adds `drive_at`;** it is self-contained.
+**Control part: tried in `c04f9d6`, smoother but unsafe, therefore reverted.** `FrameSteering.drive_at` changed to the
+planned speed at up to 6 m/s^2 and held it. Same seeds, 20 cycles, zones on:
+
+| | Before (`9bbc93b`) | With `c04f9d6` |
+|---|---|---|
+| Crashes | none in 4 seeds | 112 (cycle 9, cars 0 and 5), 113 (cycle 6, 4 and 7), 114 (cycle 16, 3 and 7) |
+| Speed change per cycle, driven / planned | 2.21 / 1.14 m/s | 1.28 / 1.11 m/s |
+| Mean speed error | 1.15 m/s | 0.47 m/s |
+| Mean position error along / across the road | 0.38 / 0.17 m | 0.32 / 0.08 m |
+| Cycles planned with the smallest length (5 m) | 0 of 80 | 15 of 51 |
+
+- **The crashes come from plans without a margin, not from worse tracking.** `vehlen` is an index: 6, 7, 8, 9 mean 5, 9,
+  12, 16 m (`VEHICLE_LENGTH`). The simulated cars are 5 m long, so the smallest size has no reserve. All three crashes
+  happened on `vehlen=6`; the plans brought the real cars to gaps of 0.25-0.75 m, and errors of 0.2-0.6 m did the rest.
+- After falling back to `vehlen=6`, those three runs never returned to a larger size: cars planned that close already
+  violate the larger sizes. Why the fallback happens more often with this control is not established. A likely
+  reason: a following car that brakes ends up further ahead than planned, whereas the old formula reached the planned
+  position and overshot the braking, which gave additional distance.
+- The old control hides this gap rather than closing it. Proposed next: give the smallest size a reserve (for example
+  6.5 m instead of 5 m, or drop it, so that a cycle without a plan keeps the previous one), then try `c04f9d6` again
+  (`git cherry-pick -n c04f9d6`). Check how often no plan is found.
 
 **Plan part: open, separate step.** For example fewer lane changes through `MIN_TIME_BETWEEN_LANECHANGES` (now 0).
 This restricts the planner, so check that plans are still found.
@@ -75,7 +90,7 @@ This restricts the planner, so check that plans are still found.
 **Agreed order of work**
 
 1. Done: the seed 114 crash is explained and fixed.
-2. Now: confirm the control part of the volatility fix, then decide on the plan part (see above).
+2. Now: give the smallest vehicle size a reserve, then retry the smoother control (see above). Plan part afterwards.
 3. Run new seeds (115 and up) with zones, and a few without for comparison. If cars get too close on a straight
    road, tighten the two model gaps above directly in `EnvModel_Behavior_Nonego.tpl`; test on a saved query first.
 4. Move the zone rules into the template. Python then only computes the intervals before generation and passes them

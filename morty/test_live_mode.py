@@ -1721,24 +1721,6 @@ class LiveModeTests(unittest.TestCase):
             vehicle.step(1.0 / 60.0)
         self.assertLess(float(np.hypot(vehicle.position[0] - 4.0, vehicle.position[1] - 1.0)), 0.15)
 
-    def test_frame_control_reaches_the_planned_speed_without_overshoot(self):
-        try:
-            from highway_env.vehicle.kinematics import Vehicle
-        except ImportError as error:
-            self.skipTest(f'highway_env is not installed: {error}')
-
-        for old, new in ((10.0, 11.5), (10.0, 8.5), (1.0, 0.0)):
-            with self.subTest(old=old, new=new):
-                vehicle = Vehicle(None, [0.0, 0.0], heading=0.0, speed=old)
-                hook = helper.FrameSteering(vehicle, 2.5, 1.0, 0.25)
-                hook.drive_at(new, 6.0, 1 / 60)
-                vehicle.act({'steering': 0.0, 'acceleration': 0.0})
-                for _ in range(30):
-                    vehicle.act()
-                    vehicle.step(1 / 60)
-                self.assertAlmostEqual(vehicle.speed, new)
-                self.assertLess(abs(vehicle.position[0] - new * 0.5), 0.21)
-
     def test_slow_angled_car_still_advances_during_a_lane_change(self):
         junction = self.junction_geometry()
         measure = lambda x, y, heading, point: helper.distance_to_plan_point(

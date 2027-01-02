@@ -541,19 +541,12 @@ class FrameSteering:
     replaces the steering by the pure-pursuit law in the car's own frame aimed at its next plan point (the one to reach
     at the end of the policy step); once that point is less than `min_ahead` m ahead of the car, it aims at the point
     that far ahead on the polyline through the following plan points. Without plan `points` the steering of the
-    policy action is kept. After `drive_at`, the stored acceleration is replaced as well: the car changes to the given
-    speed as fast as allowed and then holds it."""
+    policy action is kept."""
 
     def __init__(self, vehicle, wheelbase, min_lookahead, min_ahead):
         self.vehicle, self.wheelbase, self.min_lookahead, self.min_ahead = vehicle, wheelbase, min_lookahead, min_ahead
         self.points = []  # Plan points after the current one, in world coordinates.
-        self.target_speed = None
         vehicle.act = self.act
-
-    def drive_at(self, speed, max_acceleration, frame_seconds):
-        """Follow the model's motion, which uses the new speed for the whole step. Reaching the same point with one
-        constant acceleration would end at 2 * new - old speed, doubling every planned change. None: keep the action."""
-        self.target_speed, self.max_acceleration, self.frame_seconds = speed, max_acceleration, frame_seconds
 
     def act(self, action=None):
         type(self.vehicle).act(self.vehicle, action)
@@ -562,9 +555,6 @@ class FrameSteering:
             ahead, lateral = world_to_frame(frame, *frame_steering_target(frame, self.points, self.min_ahead), 0.0)
             self.vehicle.action['steering'] = pure_pursuit_steering(lateral, 0.0, 0.0, ahead, self.wheelbase,
                                                                     self.min_lookahead)
-        if self.target_speed is not None:
-            self.vehicle.action['acceleration'] = float(np.clip(
-                (self.target_speed - self.vehicle.speed) / self.frame_seconds, -self.max_acceleration, self.max_acceleration))
 
 def same_future_point(first, second):
     """Whether two stored waypoints agree in everything but their velocity tolerance lines."""
