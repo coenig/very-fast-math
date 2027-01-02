@@ -74,7 +74,7 @@ planned speed at up to 6 m/s^2 and held it. Same seeds, 20 cycles, zones on:
 | Cycles planned with the smallest length (5 m) | 0 of 80 | 15 of 51 |
 
 - **The crashes come from plans without a margin, not from worse tracking.** `vehlen` is an index: 6, 7, 8, 9 mean 5, 9,
-  12, 16 m (`VEHICLE_LENGTH`). The simulated cars are 5 m long, so the smallest size has no reserve. All three crashes
+  12, 16 m (`VEHICLE_LENGTH`). The simulated cars are 5 m long, so the smallest size had no reserve. All three crashes
   happened on `vehlen=6`; the plans brought the real cars to gaps of 0.25-0.75 m, and errors of 0.2-0.6 m did the rest.
 - After falling back to `vehlen=6`, those three runs never returned to a larger size: cars planned that close already
   violate the larger sizes. Why the fallback happens more often with this control is not established. A likely
@@ -82,14 +82,31 @@ planned speed at up to 6 m/s^2 and held it. Same seeds, 20 cycles, zones on:
   position and overshot the braking, which gave additional distance.
 - The old control hides this gap rather than closing it.
 
-**Reserve for the smallest size (in the configuration now).** The `VEHICLE_LENGTH` formula of task 11 gives 7, 9, 12 and
-16 m instead of 5, 9, 12 and 16 m. The measurements above used 5 m. With the unchanged control, seeds 111, 112 and 114
-complete 20 cycles without a crash and without a cycle that lacks a plan.
+**Reserve for the smallest size (`a0f34ce`, in the configuration now).** The `VEHICLE_LENGTH` formula of task 11 gives 7, 9,
+12 and 16 m instead of 5, 9, 12 and 16 m. Seeds 111-114, 20 cycles, zones on:
 
-**Running at the time of this commit:** seed 113 with the reserve, then seeds 111-114 with the reserve and the control of
-`c04f9d6`. In `E:/Bosch/vfm-zones-probe`: `batch_arm.py reserve`, then `batch_arm.py both`; logs `reserve_s*_zones.log` and
-`both_s*_zones.log`. If `both` has no crash, bring the control back with `git cherry-pick -n c04f9d6` (conflicts only in
-this document).
+| Seed | Reserve, current control | Reserve and the control of `c04f9d6` |
+|---|---|---|
+| 111 | no crash | no crash |
+| 112 | no crash | no crash (without the reserve: crash at cycle 9) |
+| 113 | no crash | **crash at cycle 5, cars 4 and 7** |
+| 114 | no crash | **no plan at cycle 13** (without the reserve: crash at cycle 16) |
+
+The current control never used the smallest size in these runs, so its column does not test the reserve. The smoother
+control stays out until the two model gaps below are closed. Neither is caused by the control; it only leads into them.
+
+- **Gap A, seed 113: two straight cars cross within one step.** Car 4 (0 -> 1) goes from 34 to 57, car 7 (2 -> 3) from 67
+  to 97. Both planned states are free, but with linear motion the real 5 m cars overlap by up to 0.5 m at 60-70% of the
+  step. The crossing rule (`..._lanes_[kk]_overlapping`) and the turn zones only check the ends of a step. Idea: forbid
+  that both cars sweep through their conflict intervals in the same step. This is conservative, so check that plans
+  are still found. Start with the straight crossing, then consider the zones.
+- **Gap B, seed 114: wrong lane at the junction entry.** The plan put car 7 at 400, the last position of section 2, halfway
+  between two lanes, and on the middle lane afterwards. It arrived at 1 on the connector instead. Connectors only know
+  whole lanes, and the observation chose the outer lane (`lane_b0`), 57 units behind car 3, which is 11 m/s slower.
+  From there, no trace is longer than 2 steps. With `lane_b1`, the size 6x9 has a full plan at depth 7; 8x9 has
+  none on any lane. Idea: let the input mapping prefer the planned lane, or require a whole lane before the entry.
+
+Logs: `reserve_s*_zones.log` and `both_s*_zones.log` in `E:/Bosch/vfm-zones-probe`; packages in `batch_both/`.
 
 **Plan part: open, separate step.** For example fewer lane changes through `MIN_TIME_BETWEEN_LANECHANGES` (now 0).
 This restricts the planner, so check that plans are still found.
@@ -97,7 +114,8 @@ This restricts the planner, so check that plans are still found.
 **Agreed order of work**
 
 1. Done: the seed 114 crash is explained and fixed.
-2. Now: evaluate the smoother control together with the reserve (see above). Plan part afterwards.
+2. Now: close gap A, then gap B, then retry the smoother control (`git cherry-pick -n c04f9d6`; conflicts only in this
+   document). Plan part of the volatility afterwards.
 3. Run new seeds (115 and up) with zones, and a few without for comparison. If cars get too close on a straight
    road, tighten the two model gaps above directly in `EnvModel_Behavior_Nonego.tpl`; test on a saved query first.
 4. Move the zone rules into the template. Python then only computes the intervals before generation and passes them
