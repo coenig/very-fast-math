@@ -31,7 +31,7 @@
       "NUMLANES": 3,
       "SECTIONS": 4,
       "VEHICLE_WIDTH": "#{ vehwidth * 42 - 20 }#",
-      "VEHICLE_LENGTH": "#{ trunc(0.1 * vehlen * vehlen + 1.85 * vehlen - 8.75) }#",
+      "VEHICLE_LENGTH": "#{ trunc(0.5 * vehlen * vehlen - 4.5 * vehlen + 16) }#",
       "MAXSPEEDNONEGO": 20,
       "SECTIONSMAXLENGTH": "#{100}#",
       "SECTIONSMINLENGTH": "#{100}#",

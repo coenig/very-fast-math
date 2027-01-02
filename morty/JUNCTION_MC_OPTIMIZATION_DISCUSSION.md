@@ -80,9 +80,16 @@ planned speed at up to 6 m/s^2 and held it. Same seeds, 20 cycles, zones on:
   violate the larger sizes. Why the fallback happens more often with this control is not established. A likely
   reason: a following car that brakes ends up further ahead than planned, whereas the old formula reached the planned
   position and overshot the braking, which gave additional distance.
-- The old control hides this gap rather than closing it. Proposed next: give the smallest size a reserve (for example
-  6.5 m instead of 5 m, or drop it, so that a cycle without a plan keeps the previous one), then try `c04f9d6` again
-  (`git cherry-pick -n c04f9d6`). Check how often no plan is found.
+- The old control hides this gap rather than closing it.
+
+**Reserve for the smallest size (in the configuration now).** The `VEHICLE_LENGTH` formula of task 11 gives 7, 9, 12 and
+16 m instead of 5, 9, 12 and 16 m. The measurements above used 5 m. With the unchanged control, seeds 111, 112 and 114
+complete 20 cycles without a crash and without a cycle that lacks a plan.
+
+**Running at the time of this commit:** seed 113 with the reserve, then seeds 111-114 with the reserve and the control of
+`c04f9d6`. In `E:/Bosch/vfm-zones-probe`: `batch_arm.py reserve`, then `batch_arm.py both`; logs `reserve_s*_zones.log` and
+`both_s*_zones.log`. If `both` has no crash, bring the control back with `git cherry-pick -n c04f9d6` (conflicts only in
+this document).
 
 **Plan part: open, separate step.** For example fewer lane changes through `MIN_TIME_BETWEEN_LANECHANGES` (now 0).
 This restricts the planner, so check that plans are still found.
@@ -90,7 +97,7 @@ This restricts the planner, so check that plans are still found.
 **Agreed order of work**
 
 1. Done: the seed 114 crash is explained and fixed.
-2. Now: give the smallest vehicle size a reserve, then retry the smoother control (see above). Plan part afterwards.
+2. Now: evaluate the smoother control together with the reserve (see above). Plan part afterwards.
 3. Run new seeds (115 and up) with zones, and a few without for comparison. If cars get too close on a straight
    road, tighten the two model gaps above directly in `EnvModel_Behavior_Nonego.tpl`; test on a saved query first.
 4. Move the zone rules into the template. Python then only computes the intervals before generation and passes them
