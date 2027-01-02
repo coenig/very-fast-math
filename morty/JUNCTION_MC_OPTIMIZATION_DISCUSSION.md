@@ -97,9 +97,15 @@ control stays out until the two model gaps below are closed. Neither is caused b
 
 - **Gap A, seed 113: two straight cars cross within one step.** Car 4 (0 -> 1) goes from 34 to 57, car 7 (2 -> 3) from 67
   to 97. Both planned states are free, but with linear motion the real 5 m cars overlap by up to 0.5 m at 60-70% of the
-  step. The crossing rule (`..._lanes_[kk]_overlapping`) and the turn zones only check the ends of a step. Idea: forbid
-  that both cars sweep through their conflict intervals in the same step. This is conservative, so check that plans
-  are still found. Start with the straight crossing, then consider the zones.
+  step. The crossing rule (`..._lanes_[kk]_overlapping`) and the turn zones only check the ends of a step.
+  **Closed for straight crossings in the template; live check pending.** With `FACTORED_CROSSING_CHECKS`, the crossing is
+  also checked at 1/3 and 2/3 of each step with linear motion (`..._first_at_1_of_3` and so on, `TRANS`). With a model
+  length of at least 7 m, an overlap of real 5 m x 2 m cars cannot slip between the checks up to 20 m/s. A pair that
+  already overlaps when observed is exempt. Test: `test_straight_cars_may_not_cross_within_a_step`. On saved queries, the
+  fatal state of seed 113 has no plan anymore, those of seed 112 keep theirs, and solving takes about twice as long.
+  The turn zones and straight crossings without the factored checks still only check the ends of a step.
+  Running: `batch_arm.py crosscalm` (with the control of `c04f9d6`), then `batch_arm.py cross` (current control); logs
+  `crosscalm_s*_zones.log` and `cross_s*_zones.log`.
 - **Gap B, seed 114: wrong lane at the junction entry.** The plan put car 7 at 400, the last position of section 2, halfway
   between two lanes, and on the middle lane afterwards. It arrived at 1 on the connector instead. Connectors only know
   whole lanes, and the observation chose the outer lane (`lane_b0`), 57 units behind car 3, which is 11 m/s slower.
@@ -114,7 +120,7 @@ This restricts the planner, so check that plans are still found.
 **Agreed order of work**
 
 1. Done: the seed 114 crash is explained and fixed.
-2. Now: close gap A, then gap B, then retry the smoother control (`git cherry-pick -n c04f9d6`; conflicts only in this
+2. Now: confirm gap A live and extend it to the turn zones, then close gap B, then retry the smoother control (`git cherry-pick -n c04f9d6`; conflicts only in this
    document). Plan part of the volatility afterwards.
 3. Run new seeds (115 and up) with zones, and a few without for comparison. If cars get too close on a straight
    road, tighten the two model gaps above directly in `EnvModel_Behavior_Nonego.tpl`; test on a saved query first.

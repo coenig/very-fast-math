@@ -481,6 +481,22 @@ DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second :=
    veh___6[i]9___.on_straight_route_[c]_to_[e]
    & veh___6[i]9___.on_normalized_lane = @{jx_kj_[a]_[b]_[c]_[e]_[kk]}@.eval[0]
    & abs(veh___6[i]9___.station_on_straight_route_[c]_to_[e] - @{jx_s_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst) < @{jx_s_r_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst;
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first_at_1_of_3 :=
+   veh___6[i]9___.on_straight_route_[a]_to_[b] & next(veh___6[i]9___.on_straight_route_[a]_to_[b])
+   & (veh___6[i]9___.on_normalized_lane = @{jx_ki_[a]_[b]_[c]_[e]_[kk]}@.eval[0] | next(veh___6[i]9___.on_normalized_lane) = @{jx_ki_[a]_[b]_[c]_[e]_[kk]}@.eval[0])
+   & abs(2 * veh___6[i]9___.station_on_straight_route_[a]_to_[b] + 1 * next(veh___6[i]9___.station_on_straight_route_[a]_to_[b]) - 3 * @{jx_t_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst) < 3 * @{jx_t_r_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst;
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first_at_2_of_3 :=
+   veh___6[i]9___.on_straight_route_[a]_to_[b] & next(veh___6[i]9___.on_straight_route_[a]_to_[b])
+   & (veh___6[i]9___.on_normalized_lane = @{jx_ki_[a]_[b]_[c]_[e]_[kk]}@.eval[0] | next(veh___6[i]9___.on_normalized_lane) = @{jx_ki_[a]_[b]_[c]_[e]_[kk]}@.eval[0])
+   & abs(1 * veh___6[i]9___.station_on_straight_route_[a]_to_[b] + 2 * next(veh___6[i]9___.station_on_straight_route_[a]_to_[b]) - 3 * @{jx_t_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst) < 3 * @{jx_t_r_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst;
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second_at_1_of_3 :=
+   veh___6[i]9___.on_straight_route_[c]_to_[e] & next(veh___6[i]9___.on_straight_route_[c]_to_[e])
+   & (veh___6[i]9___.on_normalized_lane = @{jx_kj_[a]_[b]_[c]_[e]_[kk]}@.eval[0] | next(veh___6[i]9___.on_normalized_lane) = @{jx_kj_[a]_[b]_[c]_[e]_[kk]}@.eval[0])
+   & abs(2 * veh___6[i]9___.station_on_straight_route_[c]_to_[e] + 1 * next(veh___6[i]9___.station_on_straight_route_[c]_to_[e]) - 3 * @{jx_s_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst) < 3 * @{jx_s_r_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst;
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second_at_2_of_3 :=
+   veh___6[i]9___.on_straight_route_[c]_to_[e] & next(veh___6[i]9___.on_straight_route_[c]_to_[e])
+   & (veh___6[i]9___.on_normalized_lane = @{jx_kj_[a]_[b]_[c]_[e]_[kk]}@.eval[0] | next(veh___6[i]9___.on_normalized_lane) = @{jx_kj_[a]_[b]_[c]_[e]_[kk]}@.eval[0])
+   & abs(1 * veh___6[i]9___.station_on_straight_route_[c]_to_[e] + 2 * next(veh___6[i]9___.station_on_straight_route_[c]_to_[e]) - 3 * @{jx_s_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst) < 3 * @{jx_s_r_[a]_[b]_[c]_[e]_[kk]}@.distanceWorldToEnvModelConst;
 }@.for[[i], 0, @{NONEGOS - 1}@.eval]
 }@.if[@{jx_factor_[a]_[b]_[c]_[e]}@.eval]
 )@
@@ -489,6 +505,10 @@ DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second :=
 @{
 DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first := FALSE;
 DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second := FALSE;
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first_at_1_of_3 := FALSE;
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first_at_2_of_3 := FALSE;
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second_at_1_of_3 := FALSE;
+DEFINE veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second_at_2_of_3 := FALSE;
 }@.for[[i], 0, @{NONEGOS - 1}@.eval]
 }@.if[@{jx_factor_[a]_[b]_[c]_[e]}@.eval]
 )@
@@ -533,6 +553,15 @@ DEFINE veh_[i]_on_[a]_to_[b]_and_veh_[j]_on_[c]_to_[e]_overlapping := FALSE
    | (veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first & veh_[j]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second)
 }@.for[[kk], 0, @{(2 * NUM_TECHNICAL_LANES - 1) ** 2 - 1}@.eval];
 INVAR cnt = 0 | !veh_[i]_on_[a]_to_[b]_and_veh_[j]_on_[c]_to_[e]_overlapping;
+-- Cars must not cross within a step either. Checked at 1/3 and 2/3 of linear motion, unless they already overlap (observed state).
+TRANS veh_[i]_on_[a]_to_[b]_and_veh_[j]_on_[c]_to_[e]_overlapping | !(FALSE
+@{
+   | (veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first_at_1_of_3 & veh_[j]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second_at_1_of_3)
+}@.for[[kk], 0, @{(2 * NUM_TECHNICAL_LANES - 1) ** 2 - 1}@.eval]);
+TRANS veh_[i]_on_[a]_to_[b]_and_veh_[j]_on_[c]_to_[e]_overlapping | !(FALSE
+@{
+   | (veh_[i]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_first_at_2_of_3 & veh_[j]_crossing_[a]_[b]_[c]_[e]_lane_[kk]_second_at_2_of_3)
+}@.for[[kk], 0, @{(2 * NUM_TECHNICAL_LANES - 1) ** 2 - 1}@.eval]);
 }@.for[[j], 0, @{NONEGOS - 1}@.eval]
 }@.for[[i], 0, @{NONEGOS - 1}@.eval]
 }@.if[@{jx_factor_[a]_[b]_[c]_[e]}@.eval]

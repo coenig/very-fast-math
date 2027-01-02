@@ -1721,6 +1721,47 @@ class LiveModeTests(unittest.TestCase):
             vehicle.step(1.0 / 60.0)
         self.assertLess(float(np.hypot(vehicle.position[0] - 4.0, vehicle.position[1] - 1.0)), 0.15)
 
+    @unittest.skipUnless(Path('bin/VFM_MAIN_LIB.dll' if os.name == 'nt' else 'lib/libvfm.so').exists()
+                         and Path('external/win32/nuXmv.exe' if os.name == 'nt' else 'external/linux64/nuXmv').exists(),
+                         'native library or nuXmv not available')
+    def test_straight_cars_may_not_cross_within_a_step(self):
+        from .evaluate_location_state import generate_model, load_library
+        from .evaluate_turn_encodings import FIXTURE, allowed_sections_heap
+        from .persistent_solver import PersistentSolverPool
+
+        config = json.loads((FIXTURE / 'expanded_config.json').read_text())['_config_vehlen=9_vehwidth=9']
+        config = dict(config, NONEGOS=2, NONEGO_ALLOWED_SECTIONS=allowed_sections_heap({0: [0, 1], 1: [2, 3]}), VEHICLE_LENGTH=7)
+        generated = generate_model(load_library(), config, compact=True)
+        begin = generated.index('DEFINE veh_0_crossing_0_1_2_3_lane_0_first')
+        rules = generated[begin:generated.index(';', generated.rindex('_second_at_2_of_3)')) + 1]
+        model = 'MODULE EnvModel\nVAR cnt : integer;\nINIT cnt = 0;\nTRANS next(cnt) = cnt + 1;\n'
+        for car, own, other in ((0, '0_to_1', '2_to_3'), (1, '2_to_3', '0_to_1')):
+            prefix = f'veh___6{car}9___.'
+            model += (f'DEFINE {prefix}on_straight_route_{own} := TRUE;\nDEFINE {prefix}on_straight_route_{other} := FALSE;\n'
+                      f'VAR {prefix}station_on_straight_route_{own} : integer;\n'
+                      f'DEFINE {prefix}station_on_straight_route_{other} := 0;\nVAR {prefix}on_normalized_lane : 0..4;\n')
+        with TemporaryDirectory() as folder:
+            package = Path(folder)
+            (package / 'EnvModel.smv').write_text(model + rules)
+            pool = PersistentSolverPool('external')
+            self.addCleanup(pool.close)
+
+            def possible(first, second):
+                value = lambda car, position, lane, route: (
+                    f'env.veh___6{car}9___.station_on_straight_route_{route} = {position} & env.veh___6{car}9___.on_normalized_lane = {lane}')
+                both = lambda step: value(0, first[step], 0, '0_to_1') + ' & ' + value(1, second[step], 2, '2_to_3')
+                (package / 'main.smv').write_text(
+                    '#include "EnvModel.smv"\nMODULE main\nVAR env : EnvModel;\n'
+                    '-- INIT CONSTRAINTS\n' + ''.join(f'INIT {term};\n' for term in both(0).split(' & ')) + '-- EO INIT CONSTRAINTS\n'
+                    f'INVARSPEC !(env.cnt = 1 & {both(1)});\n')
+                output = pool.check(package, 'msat_check_invar_bmc -i -a falsification -k 1')
+                self.assertTrue('is false' in output or 'no counterexample found' in output, output)
+                return 'is false' in output
+
+            self.assertFalse(possible((34, 57), (67, 98)))  # Cars 4 and 7 of seed 113: clear at both ends, not in between.
+            self.assertTrue(possible((0, 20), (67, 98)))  # The first car is still far enough away.
+            self.assertTrue(possible((55, 90), (60, 99)))  # Already overlapping when observed: they may separate.
+
     def test_slow_angled_car_still_advances_during_a_lane_change(self):
         junction = self.junction_geometry()
         measure = lambda x, y, heading, point: helper.distance_to_plan_point(
